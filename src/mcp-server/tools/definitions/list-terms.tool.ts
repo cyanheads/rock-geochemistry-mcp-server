@@ -38,6 +38,7 @@ import { emptyTexts, notices } from '../shared/notices.js';
 import {
   type Column,
   cell,
+  joinSections,
   renderResolved,
   renderSimilar,
   tableOf,
@@ -413,6 +414,6 @@ export const listTerms = tool('rockchem_list_terms', {
       terms.length > 0 ? tableOf(COLUMNS, terms) : '',
       similar_not_included ? renderSimilar(similar_not_included) : '',
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

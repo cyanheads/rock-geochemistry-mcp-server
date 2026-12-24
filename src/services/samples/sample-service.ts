@@ -16,7 +16,7 @@ import type {
 import { distanceKm, isInArea, planSearch, returnsMoreThan } from '../earthchem/query-planner.js';
 import type { ScanService } from '../earthchem/scan-service.js';
 import { ambiguousTerm, MAX_SCAN_ANALYSES, unknownTerm } from '../errors.js';
-import { compareText, rankByCount } from '../measurements/order.js';
+import { compareText, countEach, distinct, rankByCount } from '../measurements/order.js';
 import { countPublications } from '../publications/publication-index.js';
 import {
   activeFilters,
@@ -45,7 +45,7 @@ import { joinedNumber, otherNameHint } from './name-parts.js';
 import { toSampleProfile } from './sample-profile.js';
 
 /** Samples of one database. */
-export interface SampleService {
+interface SampleService {
   /**
    * Finds one sample with its profile. Input in the form of an ID is tried as one first, case
    * preserved. Otherwise, and on a miss, it is a name: samples with that very name come first, then
@@ -107,11 +107,10 @@ const LISTING_TTL_MS = 3_600_000;
 /** Samples kept over all cached listings. */
 const MAX_CACHED_SAMPLES = 200_000;
 
-const AT_LOOKUP_LIMIT = {
-  exact: false,
-  limit: MAX_LOOKUP_NAMES,
-  reason: 'limit',
-} as const satisfies SampleListing['coverage'];
+/** The coverage of a source that returned as many entries as it was asked for. */
+function atLimit(limit: number): SampleListing['coverage'] {
+  return { exact: false, limit, reason: 'limit' };
+}
 
 const SHARED_NAMES = {
   exact: false,
@@ -192,7 +191,7 @@ export function createSampleService(
       entries = wider.entries.filter(({ names }) => names.some((known) => holds(known, text)));
     }
     return {
-      coverage: complete ? { exact: true } : AT_LOOKUP_LIMIT,
+      coverage: complete ? { exact: true } : atLimit(MAX_LOOKUP_NAMES),
       recorded: distinct(entries.flatMap(({ names }) => names)),
       samples: mergeEntries(entries, database),
       text,
@@ -317,7 +316,7 @@ export function createSampleService(
     });
     return {
       ...named,
-      coverage: complete ? named.coverage : { exact: false, limit, reason: 'limit' },
+      coverage: complete ? named.coverage : atLimit(limit),
       samples: [...listed, ...unlisted].toSorted(byValues),
     };
   }
@@ -332,8 +331,9 @@ export function createSampleService(
     const { area } = query;
     const readAt = new Date().toISOString();
     const { complete, entries, limit } = await client.locationSamples(filters, call);
+    const isWider = area !== undefined && returnsMoreThan(area);
     const samples = toListedSamples(entries, database).filter(({ latitude, longitude }) => {
-      if (area === undefined || !returnsMoreThan(area)) return true;
+      if (!isWider) return true;
       if (latitude === undefined || longitude === undefined) return false;
       return isInArea({ latitude, longitude }, area);
     });
@@ -341,9 +341,7 @@ export function createSampleService(
       source: 'listing',
       readAt,
       publications: [],
-      coverage: complete
-        ? (named?.coverage ?? { exact: true })
-        : { exact: false, limit, reason: 'limit' },
+      coverage: complete ? (named?.coverage ?? { exact: true }) : atLimit(limit),
       samples: inOrder(samples.flatMap(namedOnly(named)), area, named?.text),
     };
   }
@@ -536,10 +534,6 @@ function holds(name: string, text: string): boolean {
   return wanted !== '' && runs(name).includes(wanted);
 }
 
-function distinct(texts: readonly string[]): string[] {
-  return [...new Set(texts)];
-}
-
 /** Names equal to the input first, then those alike, then the rest. */
 function bestFirst(names: readonly string[], input: string): string[] {
   const rank = (name: string) => [undefined, 'loose', 'exact'].indexOf(matchName(input, name));
@@ -636,10 +630,7 @@ function toListedSample(
   hasVariables: boolean,
 ): ListedSample {
   const samples = analyses.map(({ sample }) => sample);
-  const uses = new Map<string, number>();
-  for (const { name } of samples) {
-    if (name !== undefined) uses.set(name, (uses.get(name) ?? 0) + 1);
-  }
+  const uses = countEach(samples.map(({ name }) => name));
   const id = samples[0]?.id;
   const parent = samples.find((sample) => sample.parent !== undefined)?.parent;
   const type = samples.find(({ typePath }) => typePath.length > 0)?.typePath;

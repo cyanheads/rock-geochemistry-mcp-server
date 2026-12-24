@@ -6,6 +6,7 @@
 
 import {
   type FilterName,
+  type Material,
   type ResolvedQuery,
   type ResolvedTerm,
   TERM_FILTERS,
@@ -18,6 +19,28 @@ export const PATH_SEPARATOR = ' > ';
 /** A node's full path as one string: `igneous > volcanic > mafic`. A flat name comes back alone. */
 export function nodePath(node: VocabularyNode): string {
   return node.path.join(PATH_SEPARATOR);
+}
+
+/** A node's own name, the last of its path. */
+export function nodeName({ path }: VocabularyNode): string {
+  return path.at(-1) ?? path[0];
+}
+
+/** The filter that names what a material covers: `minerals` for minerals, else `components`. */
+export function materialFilter(kind: Material): 'components' | 'minerals' {
+  return kind === 'mineral' ? 'minerals' : 'components';
+}
+
+/** The IDs of the query's samples, each once, sorted. */
+export function sampleIdsOf({ samples }: ResolvedQuery): string[] {
+  return [...new Set(samples.map(({ id }) => id))].sort();
+}
+
+/** The citation numbers of the query's papers, each once, ascending. */
+export function citationNumbersOf({ publications }: ResolvedQuery): number[] {
+  return [...new Set(publications.map(({ citationNumber }) => citationNumber))].sort(
+    (a, b) => a - b,
+  );
 }
 
 function sortedPaths(nodes: readonly VocabularyNode[]): string[] {
@@ -34,14 +57,12 @@ function selectedPaths(terms: readonly ResolvedTerm[] = []): string[] {
  * cursor. Add whatever else a cached value depends on, such as scan options.
  */
 export function queryKey(query: ResolvedQuery): string {
-  const sampleIds = new Set(query.samples.map(({ id }) => id));
-  const citationNumbers = new Set(query.publications.map(({ citationNumber }) => citationNumber));
   return JSON.stringify([
     query.database,
     query.material.kind === 'any' ? [] : sortedPaths(query.material.nodes),
     TERM_FILTERS.map((filter) => selectedPaths(query.terms[filter])),
-    [...sampleIds].sort(),
-    [...citationNumbers].sort((a, b) => a - b),
+    sampleIdsOf(query),
+    citationNumbersOf(query),
     query.area ?? null,
     [query.years?.from ?? null, query.years?.to ?? null],
     query.variables.map(({ code, groups }) => JSON.stringify([code, ...[...groups].sort()])).sort(),
@@ -55,10 +76,10 @@ export function queryKey(query: ResolvedQuery): string {
  */
 export function activeFilters(query: ResolvedQuery): FilterName[] {
   const { area, material, publications, sampleName, samples, terms, variables, years } = query;
-  const givenMaterial: FilterName = material.kind === 'mineral' ? 'minerals' : 'components';
   const active: (FilterName | false | undefined)[] = [
     ...TERM_FILTERS.map((filter) => (terms[filter]?.length ? filter : false)),
-    material.kind !== 'any' && (material.given.length > 0 ? givenMaterial : 'material'),
+    material.kind !== 'any' &&
+      (material.given.length > 0 ? materialFilter(material.kind) : 'material'),
     samples.length > 0 && 'samples',
     area?.kind,
     publications.length > 0 && 'publication',

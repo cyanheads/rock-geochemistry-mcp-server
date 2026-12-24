@@ -10,7 +10,7 @@ import { ranOutOfTime } from './errors.js';
 import type { Call } from './types.js';
 
 /** Limits of one cache. */
-export interface SharedCacheOptions<T> {
+interface SharedCacheOptions<T> {
   /** Total weight kept. The least recently used entries go first. */
   readonly maxWeight: number;
   /** How long an entry is served, counted from the end of its load. */

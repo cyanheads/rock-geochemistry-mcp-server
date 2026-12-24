@@ -3,12 +3,13 @@
  * @module services/vocabulary/variable-matching
  */
 
+import { mostValuesFirst } from '../measurements/order.js';
 import { bareForm, editDistance, plainText } from './name-folding.js';
 import { expandVariableAlias, namesList } from './variable-aliases.js';
 import type { CatalogVariable, VariableCatalog } from './variable-catalog.js';
 
 /** What an input matched. `ambiguous` holds every variable that could be meant. */
-export type VariableMatch =
+type VariableMatch =
   | {
       /** True when the input names a list, so that each variable was asked for and not any of them. */
       readonly isList?: true;
@@ -89,10 +90,6 @@ export function matchVariable(input: string, catalog: VariableCatalog): Variable
   return alias.outcome === 'none' ? ignoringCase(name, scope) : alias;
 }
 
-function byValues(one: CatalogVariable, other: CatalogVariable): number {
-  return other.approxValues - one.approxValues;
-}
-
 /**
  * The variables closest to an input that matched nothing, by edit distance to the code or its plain
  * meaning, then most values first.
@@ -105,7 +102,7 @@ export function nearestVariables(
   const code = GROUP_AND_CODE.exec(plainText(input))?.[2] ?? input;
   const wanted = bareForm(expandVariableAlias(code)?.[0] ?? code);
   return catalog.variables
-    .toSorted(byValues)
+    .toSorted(mostValuesFirst)
     .map((variable) => {
       const names = [variable.name, ...(variable.label ? [variable.label] : [])];
       const distances = names.map((name) => editDistance(wanted, bareForm(name)));
@@ -136,6 +133,6 @@ export function similarVariables(
     });
   return catalog.variables
     .filter((candidate) => !taken.has(candidate.id) && isClose(candidate))
-    .toSorted(byValues)
+    .toSorted(mostValuesFirst)
     .slice(0, count);
 }

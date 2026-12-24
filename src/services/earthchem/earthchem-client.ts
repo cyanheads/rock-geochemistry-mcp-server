@@ -98,7 +98,7 @@ const CITATION_PARTS = {
 } as const satisfies Record<DatabaseId, readonly string[]>;
 
 /** One part of the publication list. `component` exists on Astromat only. */
-export type CitationPart = (typeof CITATION_PARTS)[DatabaseId][number];
+type CitationPart = (typeof CITATION_PARTS)[DatabaseId][number];
 
 /** One page of `/search/results`. */
 export interface ResultsPage {

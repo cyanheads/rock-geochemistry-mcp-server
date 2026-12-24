@@ -6,7 +6,7 @@
 import type { DatabaseId } from './types.js';
 
 /** What a response says about a database without asking it. */
-export interface DatabaseInfo {
+interface DatabaseInfo {
   /** How to cite the database, from its terms of use. */
   readonly citation: string;
   readonly coverage: string;

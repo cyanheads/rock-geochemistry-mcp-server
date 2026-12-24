@@ -5,6 +5,7 @@
  */
 
 import { invalidArea, SCOPED_COUNT_HINTS, unsupportedFilter } from '../errors.js';
+import { citationNumbersOf, sampleIdsOf } from '../resolved-query.js';
 import type {
   Area,
   DatabaseId,
@@ -29,7 +30,7 @@ import {
 import { isSendableName, type SearchFilters, type TaxonTerm } from './earthchem-parameters.js';
 
 /** A filter the API can't apply, or applies too loosely. */
-export type LocalCheck =
+type LocalCheck =
   | { readonly area: Area; readonly check: 'area' }
   /** At least one variable's code can't be sent, so none was, and an analysis needs one of them. */
   | { readonly check: 'variables'; readonly variables: readonly ResolvedVariable[] }
@@ -136,17 +137,15 @@ function commonFilters(query: ResolvedQuery, checks: readonly LocalCheck[]): Sea
  * samples found.
  */
 export function planSearch(query: ResolvedQuery): QueryPlan {
-  const { area, publications, sampleName, samples } = query;
+  const { area, sampleName } = query;
   if (sampleName !== undefined) {
     throw new Error('A search for analyses has no filter for part of a sample name.');
   }
   if (area) checkArea(area);
   const checks = planChecks(query);
   const common = commonFilters(query, checks);
-  const sampleIds = [...new Set(samples.map(({ id }) => id))].sort();
-  const citations = [...new Set(publications.map(({ citationNumber }) => citationNumber))].sort(
-    (a, b) => a - b,
-  );
+  const sampleIds = sampleIdsOf(query);
+  const citations = citationNumbersOf(query);
   const bySample =
     sampleIds.length > 0 ? sampleIds.map((sample) => ({ ...common, sample })) : [common];
   const requests =

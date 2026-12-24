@@ -32,6 +32,11 @@ export function table(headers: readonly string[], rows: readonly (readonly strin
   return [line(headers), line(headers.map(() => '---')), ...rows.map(line)].join('\n');
 }
 
+/** A response's sections, a blank line apart. One that is absent or empty is left out. */
+export function joinSections(sections: readonly (string | undefined)[]): string {
+  return sections.filter(Boolean).join('\n\n');
+}
+
 /** One column of a Markdown table: its heading, and its cell in a row, written with `cell`. */
 export interface Column<T> {
   readonly heading: string;

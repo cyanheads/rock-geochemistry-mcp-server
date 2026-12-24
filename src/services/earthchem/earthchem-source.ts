@@ -6,6 +6,7 @@
 
 import { unsupportedFilter } from '../errors.js';
 import { createPublicationService } from '../publications/publication-index.js';
+import { materialFilter } from '../resolved-query.js';
 import { createListingCache, createSampleService } from '../samples/sample-service.js';
 import {
   type Call,
@@ -108,7 +109,7 @@ export function createEarthchemSource(
     const { kind } = selection;
     if (kind === 'any') return { material: { kind, given: [], nodes: [] }, similar: [] };
     if ('names' in selection && selection.names.length > 0) {
-      const filter = selection.kind === 'mineral' ? 'minerals' : 'components';
+      const filter = materialFilter(selection.kind);
       const { resolved, similar } = await vocabulary.resolveTerms(filter, selection.names, call);
       const nodes = resolved.flatMap((term) => term.nodes);
       return { material: { kind, given: resolved, nodes }, similar };

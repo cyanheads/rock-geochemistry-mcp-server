@@ -4,6 +4,8 @@
  * @module services/vocabulary/term-matching
  */
 
+import { mostValuesFirst } from '../measurements/order.js';
+import { nodeName } from '../resolved-query.js';
 import type { VocabularyNode } from '../types.js';
 import {
   bareForm,
@@ -72,7 +74,7 @@ export function indexNodes(nodes: readonly VocabularyNode[]): readonly IndexedNo
   const known = indexes.get(nodes);
   if (known) return known;
   const index = nodes.map((node): IndexedNode => {
-    const name = node.path.at(-1) ?? node.path[0];
+    const name = nodeName(node);
     return {
       bare: bareForm(name),
       key: exactForm(name),
@@ -220,7 +222,7 @@ export function nearestNames(
 ): MatchedNodes[] {
   const wanted = bareForm(input);
   const byName = new Map<string, [IndexedNode, ...IndexedNode[]]>();
-  for (const node of index.toSorted((a, b) => b.node.approxValues - a.node.approxValues)) {
+  for (const node of index.toSorted((a, b) => mostValuesFirst(a.node, b.node))) {
     const sharing = byName.get(node.key);
     if (sharing) sharing.push(node);
     else byName.set(node.key, [node]);

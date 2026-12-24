@@ -9,7 +9,7 @@ import type { Measurement, NumberProblem } from '../types.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
 
 /** Reported text as a number, or why it has none. */
-export type NumberReading =
+type NumberReading =
   | { readonly problem?: never; readonly value: number }
   | { readonly problem: NumberProblem; readonly value: null };
 

@@ -6,7 +6,7 @@
 
 import type { DatabaseId, Measurement, PerUnit, ReducedAnalysis } from '../types.js';
 import { type AttributedValue, attributeValues } from './counted-values.js';
-import { compareText, rankByCount } from './order.js';
+import { compareText, countEach, rankByCount } from './order.js';
 import { ppmPerUnit, roundNoise } from './values.js';
 
 /** How to split rows beyond variable, database, substance, and unit. */
@@ -333,17 +333,13 @@ function findUnlikelyUnits(values: readonly AttributedValue[]): UnlikelyUnit[] {
   });
   return [...Map.groupBy(sized, ({ substance }) => substance)].flatMap(([substance, own]) => {
     const [usual, ...others] = [...Map.groupBy(own, ({ size }) => size).values()]
-      .map((group) => {
-        const units = new Map<string, number>();
-        for (const { unit } of group) units.set(unit, (units.get(unit) ?? 0) + 1);
-        return {
-          count: group.length,
-          median: median(group.map(({ value }) => value)),
-          unit: rankByCount(units)
-            .map(([unit]) => unit)
-            .join(' or '),
-        };
-      })
+      .map((group) => ({
+        count: group.length,
+        median: median(group.map(({ value }) => value)),
+        unit: rankByCount(countEach(group.map(({ unit }) => unit)))
+          .map(([unit]) => unit)
+          .join(' or '),
+      }))
       .sort((a, b) => b.count - a.count || compareText(a.unit, b.unit));
     if (!usual) return [];
     return others.flatMap((other) => {
@@ -357,11 +353,10 @@ function findUnlikelyUnits(values: readonly AttributedValue[]): UnlikelyUnit[] {
 }
 
 function describeVariable(variable: string, values: readonly AttributedValue[]): VariableFacts {
-  const units = new Map<string, number>();
+  const units = countEach(values.map(({ measurement }) => measurement.unit));
   const byRecord = new Map<string, Set<number>>();
   for (const { measurement, recordedIn } of values) {
     const { unit, value } = measurement;
-    units.set(unit, (units.get(unit) ?? 0) + 1);
     getOrAdd(byRecord, JSON.stringify([recordedIn.analysisId, unit]), () => new Set()).add(value);
   }
   const withSeveral = [...byRecord].filter(([, different]) => different.size > 1);

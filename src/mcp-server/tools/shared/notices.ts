@@ -13,7 +13,7 @@ function forCount(count: number, one: string, several: string): string {
 }
 
 /** How many values or analyses of one variable a notice is about. */
-export interface VariableCount {
+interface VariableCount {
   readonly count: number;
   readonly variable: string;
 }
@@ -66,7 +66,7 @@ export const notices = {
 
   /** A scan read part of the matches. */
   sampled: (scan: { readonly matching: number; readonly read: number }) =>
-    `Read ${scan.read} of about ${scan.matching} matching analyses. The figures are estimates from that sample; standard_error is given.`,
+    `Read ${scan.read} of about ${scan.matching} matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1.`,
 
   /** Reprinted analyses were found. */
   reprinted: (count: number) =>
@@ -205,7 +205,7 @@ export const notices = {
 
   /** A page was filtered after reading and stopped before it was full. */
   partialPage: (page: { readonly matches: number; readonly read: number }) =>
-    `Read ${page.read} analyses to find ${page.matches} ${page.matches === 1 ? 'match' : 'matches'}. More may follow; continue with cursor.`,
+    `Read ${page.read} analyses to find ${page.matches} ${forCount(page.matches, 'match', 'matches')}. More may follow; continue with cursor.`,
 
   /** A sample listing came back at its request limit. */
   listingAtLimit: (limit: number) =>

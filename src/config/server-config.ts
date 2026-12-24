@@ -19,7 +19,7 @@ const ServerConfigSchema = z.object({
 });
 
 /** Parsed server configuration. */
-export type ServerConfig = z.output<typeof ServerConfigSchema>;
+type ServerConfig = z.output<typeof ServerConfigSchema>;
 
 let config: ServerConfig | undefined;
 

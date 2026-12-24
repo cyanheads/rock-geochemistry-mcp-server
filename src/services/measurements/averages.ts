@@ -37,7 +37,7 @@ function isAverageComment(comment: string): boolean {
 }
 
 /** The recorded text that can say so. */
-export interface AverageWording {
+interface AverageWording {
   readonly comment?: string | undefined;
   /** Of the sample. */
   readonly name?: string | undefined;

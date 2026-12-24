@@ -8,7 +8,7 @@
 import type { Measurement, ReducedAnalysis } from '../types.js';
 
 /** A measurement that has a number. */
-export type NumberedMeasurement = Extract<Measurement, { readonly value: number }>;
+type NumberedMeasurement = Extract<Measurement, { readonly value: number }>;
 
 /** A value and the analysis it belongs to. */
 export interface AttributedValue {
@@ -20,7 +20,7 @@ export interface AttributedValue {
 }
 
 /** The readable values of some variables. */
-export interface AttributedValues {
+interface AttributedValues {
   /** Values to use, in the order of the analyses. */
   readonly counted: readonly AttributedValue[];
   /** Values left out because the original, or an earlier reprint of it, holds them. */

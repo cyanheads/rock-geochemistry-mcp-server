@@ -6,7 +6,7 @@
  */
 
 /** A variable: its group and code, as the vocabulary spells them. */
-export interface VariableTerm {
+interface VariableTerm {
   readonly code: string;
   readonly group: string;
 }
@@ -19,13 +19,13 @@ export interface TaxonTerm {
 }
 
 /** A named place and its feature type. */
-export interface GeoFeatureTerm {
+interface GeoFeatureTerm {
   readonly name: string;
   readonly type: string;
 }
 
 /** A whole analysis type (`rock`), or one of its subtypes (`rock`, `GLASS`). */
-export interface AnalysisTypeTerm {
+interface AnalysisTypeTerm {
   readonly group: string;
   readonly name?: string;
 }

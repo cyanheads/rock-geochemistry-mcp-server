@@ -13,7 +13,7 @@ import { isUnavailable, MAX_SCAN_ANALYSES, ranOutOfTime } from '../../../service
 import { attributeValues } from '../../../services/measurements/counted-values.js';
 import { compareText, rankByCount } from '../../../services/measurements/order.js';
 import { describeAnalyses, summarize } from '../../../services/measurements/statistics.js';
-import { countPublications } from '../../../services/publications/publication-index.js';
+import { countSources } from '../../../services/publications/publication-index.js';
 import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import { otherNameHint } from '../../../services/samples/name-parts.js';
 import type {
@@ -35,6 +35,7 @@ import {
   type Column,
   cell,
   idSpan,
+  joinSections,
   renderResolved,
   renderScan,
   renderSimilar,
@@ -524,7 +525,7 @@ function renderResult(result: ResultOutput): string {
       : [`**Measured:** ${measured?.length ?? 0} of ${total_variables} lines`]),
     ...(next_offset === undefined ? [] : [`**next_offset:** ${next_offset}`]),
   ];
-  return [
+  return joinSections([
     `## ${text(result.input)}`,
     `**found:** ${found}`,
     guidance === undefined ? '' : text(guidance),
@@ -533,9 +534,7 @@ function renderResult(result: ResultOutput): string {
     counts.join(' | '),
     measured && measured.length > 0 ? tableOf(LINE_COLUMNS, measured) : '',
     scan ? renderScan([scan]) : '',
-  ]
-    .filter((section) => section !== '')
-    .join('\n\n');
+  ]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -686,10 +685,7 @@ export const getSamples = tool('rockchem_get_samples', {
           : [
               buildCitation({
                 database: base.database,
-                // A reprint is a source only for what it adds to its original.
-                publications: countPublications([
-                  ...new Set(counted.map(({ recordedIn }) => recordedIn)),
-                ]),
+                publications: countSources(counted),
                 query: describeQuery({
                   ...base,
                   samples: found.flatMap(({ query }) => query.samples),
@@ -709,6 +705,6 @@ export const getSamples = tool('rockchem_get_samples', {
       renderSimilar(similar_not_included),
       renderCitations(citation),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

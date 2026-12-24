@@ -34,7 +34,9 @@ import {
   type SearchFilters,
 } from '../src/services/earthchem/earthchem-parameters.js';
 import { distanceKm, planSearch } from '../src/services/earthchem/query-planner.js';
+import { countEach } from '../src/services/measurements/order.js';
 import { summarize } from '../src/services/measurements/statistics.js';
+import { nodeName, nodePath } from '../src/services/resolved-query.js';
 import type {
   Call,
   DatabaseId,
@@ -139,7 +141,7 @@ function filtersFor(
     terms:
       filter === 'analysisTypes' || filter === 'variables'
         ? {}
-        : { [filter]: nodes.map((node) => ({ input: node.path.join(' > '), nodes: [node] })) },
+        : { [filter]: nodes.map((node) => ({ input: nodePath(node), nodes: [node] })) },
     variables:
       filter === 'variables'
         ? nodes.map(({ path: [variableGroup, code = ''] }) => ({
@@ -184,7 +186,7 @@ async function checkForms(client: EarthchemClient): Promise<void> {
       const least = isExclusive ? sum * (1 - COUNT_TOLERANCE) : most;
       report(
         Math.min(first, second) > 0 && both >= least && both <= sum * (1 + COUNT_TOLERANCE),
-        `${a.path.join(' > ')} || ${b.path.join(' > ')}`,
+        `${nodePath(a)} || ${nodePath(b)}`,
         `${first} and ${second}, together ${both}`,
       );
       const parent = nodes.find(
@@ -193,11 +195,7 @@ async function checkForms(client: EarthchemClient): Promise<void> {
       );
       if (filter !== 'sample_types' || !parent) return;
       const branch = await within([parent]);
-      report(
-        branch >= first,
-        `the branch ${parent.path.join(' > ')}`,
-        `${branch}, a leaf ${first}`,
-      );
+      report(branch >= first, `the branch ${nodePath(parent)}`, `${branch}, a leaf ${first}`);
     });
   }
 
@@ -331,9 +329,7 @@ async function checkNames(): Promise<void> {
         { ...NO_FILTERS, terms: { [filter]: [input] } },
         newCall(),
       );
-      const names = query.terms[filter]?.flatMap(({ nodes }) =>
-        nodes.map(({ path }) => path.at(-1)),
-      );
+      const names = query.terms[filter]?.flatMap(({ nodes }) => nodes.map(nodeName));
       report(names?.includes(expected) ?? false, `${database} ${input}`, names?.join(', '));
     }
     const typed = ['⁸⁷Sr/⁸⁶Sr', 'εNd', 'mgo', 'FeO*'];
@@ -551,11 +547,8 @@ const FIXED_UNITS = new Set(['Ma', 'ppm', 'unitless', 'wt%']);
 
 function survey(name: string, analyses: readonly ReducedAnalysis[]): void {
   const values = analyses.flatMap(({ measurements }) => measurements);
-  const tally = (list: readonly string[]) => {
-    const counts = new Map<string, number>();
-    for (const text of list) counts.set(text, (counts.get(text) ?? 0) + 1);
-    return [...counts].map(([text, count]) => `${text} (${count})`).join(', ') || 'none';
-  };
+  const tally = (list: readonly string[]) =>
+    [...countEach(list)].map(([text, count]) => `${text} (${count})`).join(', ') || 'none';
   const show = ({ code, reportedUnit, reportedValue }: Measurement) =>
     `${code} "${reportedValue}" ${reportedUnit}`;
   look(name, `${analyses.length} analyses, ${values.length} values`);

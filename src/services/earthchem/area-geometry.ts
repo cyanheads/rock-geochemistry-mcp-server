@@ -29,7 +29,7 @@ const POLAR_LATITUDE = 70;
 const ON_EDGE_DEG = 1e-9;
 
 /** A polygon's points with each edge joining its two the shorter way round. */
-export interface UnwrappedRing {
+interface UnwrappedRing {
   /** True for a ring that comes back to its start a whole turn away, as one around a pole does. */
   readonly isAroundPole: boolean;
   /** Longitudes are unwrapped. */

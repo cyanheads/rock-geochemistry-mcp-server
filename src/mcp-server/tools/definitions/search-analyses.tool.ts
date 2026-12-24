@@ -27,6 +27,7 @@ import {
   cell,
   doiLink,
   idSpan,
+  joinSections,
   renderResolved,
   renderSimilar,
   tableOf,
@@ -276,16 +277,14 @@ function renderAnalysis(analysis: AnalysisOutput): string {
       title: orAbsent(publication.title),
       doi: publication.doi && doiLink(publication.doi),
     });
-  return [
+  return joinSections([
     `## Analysis ${idSpan(analysis.analysis_id)}`,
     sampleLine,
     materialLine,
     publicationLine,
     comment && `> ${text(comment)}`,
     values.length > 0 ? tableOf(VALUE_COLUMNS, values) : 'No values are recorded.',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
+  ]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -486,6 +485,6 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       renderSimilar(similar_not_included),
       renderCitations(citation),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

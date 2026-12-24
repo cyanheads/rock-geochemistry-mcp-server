@@ -6,7 +6,7 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import { nodePath } from '../../../services/resolved-query.js';
+import { materialFilter, nodePath } from '../../../services/resolved-query.js';
 import {
   type Area,
   DATABASE_IDS,
@@ -336,7 +336,7 @@ export function toResolved(query: ResolvedQuery): ResolvedOutput {
     material: material.kind,
     filters: [
       ...TERM_FILTERS.flatMap((filter) => echoTerms(filter, query.terms[filter])),
-      ...echoTerms(material.kind === 'mineral' ? 'minerals' : 'components', material.given),
+      ...echoTerms(materialFilter(material.kind), material.given),
       ...query.samples.map(({ id, input, names: [name] }) => ({
         filter: 'samples',
         input,

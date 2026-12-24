@@ -65,7 +65,8 @@ function singular(word: string): string {
   return word.replace(/(?<=ss)es$|(?<=\p{L}{2})(?<!s)s$/u, '');
 }
 
-function letterRuns(name: string): string[] {
+/** The runs of letters and digits, without accents and as they are written, plural and all. */
+export function letterRuns(name: string): string[] {
   return unaccented(name).match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 

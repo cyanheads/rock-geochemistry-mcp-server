@@ -22,8 +22,8 @@ import type {
 import {
   bareForm,
   exactForm,
+  letterRuns,
   plainWords,
-  unaccented,
 } from '../../../services/vocabulary/name-folding.js';
 import { wordTest } from '../../../services/vocabulary/word-test.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
@@ -37,7 +37,7 @@ import {
   readFilters,
 } from '../shared/filters.js';
 import { emptyTexts, notices } from '../shared/notices.js';
-import { renderResolved, renderSimilar, text } from '../shared/render.js';
+import { joinSections, renderResolved, renderSimilar, text } from '../shared/render.js';
 import {
   blankAsUnset,
   databaseField,
@@ -90,7 +90,7 @@ function journalTest(
   asked: string,
   papers: readonly Publication[],
 ): { readonly isInitials: boolean; readonly test: PaperTest } {
-  const words = (unaccented(asked).match(/[\p{L}\p{N}]+/gu) ?? [])
+  const words = letterRuns(asked)
     .filter((letters) => !LINKING_WORDS.has(letters))
     // AJS is no plural.
     .map((letters) => ({ letters, word: plainWords(letters).join('') }));
@@ -541,6 +541,6 @@ export const searchPublications = tool('rockchem_search_publications', {
       ...publications.map(renderPublication),
       renderSimilar(result.similar_not_included),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

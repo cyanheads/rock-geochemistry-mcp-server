@@ -22,6 +22,7 @@ import {
   type Column,
   cell,
   idSpan,
+  joinSections,
   renderResolved,
   renderSimilar,
   tableOf,
@@ -299,6 +300,6 @@ export const searchSamples = tool('rockchem_search_samples', {
       renderSimilar(similar_not_included),
       renderCitations(citation),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

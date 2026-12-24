@@ -14,11 +14,11 @@ import type {
   ResolvedVariable,
 } from '../types.js';
 import { type AttributedValue, attributeValues } from './counted-values.js';
-import { compareText, rankByCount } from './order.js';
+import { compareText, countEach, distinct, rankByCount } from './order.js';
 import { median } from './statistics.js';
 
 /** A variable that was asked for, and what else answers the same input. */
-export type TableVariable = Pick<ResolvedVariable, 'alternatives' | 'id'>;
+type TableVariable = Pick<ResolvedVariable, 'alternatives' | 'id'>;
 
 /** One variable of one row. */
 export interface RowValue {
@@ -98,18 +98,9 @@ export interface SampleTable {
 /** One variable in one unit: a column of the table. */
 type ValueColumn = SampleTable['samplesPerVariable'][number];
 
-/** Distinct texts, in the order first seen. Absent ones are left out. */
-function distinct(texts: readonly (string | undefined)[]): string[] {
-  return [...new Set(texts)].filter((text) => text !== undefined);
-}
-
 /** The text given most often, equal counts by name. */
 function mostCommon(texts: readonly (string | undefined)[]): string | undefined {
-  const counts = new Map<string, number>();
-  for (const text of texts) {
-    if (text !== undefined) counts.set(text, (counts.get(text) ?? 0) + 1);
-  }
-  return rankByCount(counts)[0]?.[0];
+  return rankByCount(countEach(texts))[0]?.[0];
 }
 
 function samplesOf(values: readonly AttributedValue[]): Set<string> {

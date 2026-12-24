@@ -7,6 +7,7 @@
 import type { EarthchemClient } from '../earthchem/earthchem-client.js';
 import type { AnalysisRecord, CitationRow, MethodRow } from '../earthchem/earthchem-schemas.js';
 import { unknownTerm } from '../errors.js';
+import type { AttributedValue } from '../measurements/counted-values.js';
 import { withoutPlaceholder } from '../measurements/values.js';
 import { createSharedCache } from '../shared-cache.js';
 import type {
@@ -24,7 +25,7 @@ import type {
 import { plainText, tidySpaces } from '../vocabulary/name-folding.js';
 
 /** Papers of one database. */
-export interface PublicationService {
+interface PublicationService {
   /**
    * Every paper, read as one request for each of the client's `citationParts` and merged by citation
    * number. Kept for 24 hours. A load takes about 15 seconds.
@@ -192,7 +193,7 @@ export function doiUrl(doi: string): string {
 /* ------------------------------------------------------------------ */
 
 /** The citation fields that analysis records and publication rows share. */
-export type CitationFields = Pick<
+type CitationFields = Pick<
   AnalysisRecord,
   | 'citationCode'
   | 'citationId'
@@ -246,6 +247,14 @@ export function countPublications(analyses: readonly ReducedAnalysis[]): Publica
     (a, b) =>
       b.analyses - a.analyses || a.publication.citationNumber - b.publication.citationNumber,
   );
+}
+
+/**
+ * {@link countPublications} over the analyses whose records hold the values. A reprint is a source
+ * only for what it adds to its original.
+ */
+export function countSources(values: readonly AttributedValue[]): PublicationUse[] {
+  return countPublications([...new Set(values.map(({ recordedIn }) => recordedIn))]);
 }
 
 /* ------------------------------------------------------------------ */

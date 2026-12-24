@@ -425,7 +425,7 @@ Rows are ordered by variable as given, then group (given order, or most samples 
 | A row counts whole rock and glass together | Whole-rock and glass analyses are combined. Use group_by material to separate them. |
 | `per: sample` and every value of a variable's only row comes from one sample, in more than one analysis | {variable}: all {n_analyses} analyses are of one sample, so this row is a single value with no spread. Set per to analysis to see the scatter. |
 | The same, where the variable has several rows | Rows with n_samples 1 are a single value with no spread, however many analyses they rest on. Set per to analysis to see the scatter. |
-| `sampled` | Read {read} of about {matching} matching analyses. The figures are estimates from that sample; standard_error is given. |
+| `sampled` | Read {read} of about {matching} matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1. |
 | `n_reprinted` > 0 | {n} analyses repeat an earlier paper's analysis of the same sample and were counted once. rockchem_search_analyses still lists them. |
 | `n_averages` > 0 | {n} of the analyses are recorded as averages, which may summarize others counted here. |
 | Values with the method code `CALC` | Some values are calculated, not measured (method CALC): {n} of {variable}, … |

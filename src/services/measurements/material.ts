@@ -130,7 +130,7 @@ export function substanceOf(material: AnalyzedMaterial): string {
 }
 
 /** What a sample's merge key is made from. */
-export interface SampleKeyFields {
+interface SampleKeyFields {
   readonly analysisId: string;
   readonly citationNumber?: number;
   readonly database: DatabaseId;

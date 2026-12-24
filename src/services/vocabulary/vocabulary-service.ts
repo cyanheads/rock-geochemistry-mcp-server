@@ -15,7 +15,8 @@ import {
   tooManyVariables,
   unknownTerm,
 } from '../errors.js';
-import { nodePath } from '../resolved-query.js';
+import { mostValuesFirst } from '../measurements/order.js';
+import { nodeName, nodePath } from '../resolved-query.js';
 import { createSharedCache } from '../shared-cache.js';
 import type {
   Call,
@@ -53,7 +54,7 @@ export interface Vocabulary {
 }
 
 /** Every input resolved, with the near misses that were left out. */
-export interface TermResolution {
+interface TermResolution {
   /** One per input, in the caller's order. */
   readonly resolved: readonly ResolvedTerm[];
   /** At most five, most values first. */
@@ -61,7 +62,7 @@ export interface TermResolution {
 }
 
 /** Every variable input resolved. */
-export interface VariableResolution {
+interface VariableResolution {
   /**
    * At most five, most values first: other forms of a requested ratio, such as `(I)`, `(T)`, and
    * `(0)`, other codes with the same meaning, and the same code in a group that makes it another
@@ -265,10 +266,6 @@ const NESTED: ReadonlySet<string> = new Set([
   'sample_types',
 ] satisfies NamedFilter[]);
 
-function byValues(one: VocabularyNode, other: VocabularyNode): number {
-  return other.approxValues - one.approxValues;
-}
-
 /**
  * Looks up each input in stages: path, common name, exact, loose, path words, partial. The first
  * stage that matches wins, and one bad input fails the call. Authors are looked up by family name and initials
@@ -297,9 +294,9 @@ export function resolveTerms(
 
   function ambiguous(input: string, nodes: readonly VocabularyNode[]) {
     const candidates = nodes
-      .toSorted(byValues)
+      .toSorted(mostValuesFirst)
       .slice(0, MAX_CANDIDATES)
-      .map((node) => toCandidate(node, node.path.at(-1) ?? node.path[0]));
+      .map((node) => toCandidate(node, nodeName(node)));
     return ambiguousTerm({ candidates, database, field: filter, input, total: nodes.length });
   }
 
@@ -396,7 +393,7 @@ function similarTerms(
   return index
     .filter((node) => isClose(node) && !isIncluded(node))
     .map(({ node }) => node)
-    .toSorted(byValues)
+    .toSorted(mostValuesFirst)
     .slice(0, MAX_SIMILAR)
     .map((node) => ({ approxValues: node.approxValues, filter, term: nodePath(node) }));
 }
@@ -470,7 +467,7 @@ export function matchName(input: string, name: string): 'exact' | 'loose' | unde
 
 /**
  * Turns nodes into listed terms, unordered. `materials` isn't here, because its terms are this
- * server's own: `EarthchemSource.terms` makes them from `materialNodes`.
+ * server's own: the source's `terms` makes them from `materialNodes`.
  *
  * @param nodes - Nodes of the field's vocabulary: `taxons` for `sample_types`, `analysisTypes` for
  * `minerals` and `components`, `citationTitles` for `publication_titles`. Those for `components` are
@@ -505,6 +502,6 @@ function toTerm(field: TermField, node: VocabularyNode): Term {
   return {
     approxValues: node.approxValues,
     ...(NESTED.has(field) && { path: nodePath(node) }),
-    term: node.path.at(-1) ?? node.path[0],
+    term: nodeName(node),
   };
 }

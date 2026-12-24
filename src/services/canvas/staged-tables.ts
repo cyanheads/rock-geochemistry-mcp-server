@@ -16,7 +16,7 @@ import type {
 import { type NamedSeries, nameSeries, type ValueSeries } from './column-names.js';
 
 /** One column of a staged table, filled from a source of type `T`. */
-export interface StagedColumn<T> {
+interface StagedColumn<T> {
   readonly name: string;
   /** An absent value and a blank string are both stored as NULL. */
   readonly read: (source: T) => boolean | number | string | undefined;
@@ -44,7 +44,7 @@ function joinNames(features: readonly GeoFeature[]): string {
 /* ------------------------------------------------------------------ */
 
 /** A row with its values by series. */
-export interface RowSource {
+interface RowSource {
   readonly row: SampleRow;
   readonly values: ReadonlyMap<string, RowValue>;
 }
@@ -171,7 +171,7 @@ export function rowsContents(options: {
 /* ------------------------------------------------------------------ */
 
 /** One value and the analysis it belongs to. */
-export interface MeasurementSource {
+interface MeasurementSource {
   readonly analysis: ReducedAnalysis;
   readonly measurement: Measurement;
 }

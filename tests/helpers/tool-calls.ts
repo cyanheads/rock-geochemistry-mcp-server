@@ -8,7 +8,7 @@ import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { expect } from 'vitest';
 import { textOf } from './canvas.js';
 import { type Answer, type FakeNetwork, finish } from './fake-network.js';
-import { readBack } from './markdown.js';
+import { cellsOf, readBack } from './markdown.js';
 
 type Tool = Parameters<typeof runToolContract>[0];
 
@@ -146,11 +146,6 @@ export type Table = readonly Readonly<Record<string, string>>[];
 
 /** Every Markdown table of a text, each row by its headings. */
 export function tablesOf(text: string): Table[] {
-  const cellsOf = (line: string) =>
-    line
-      .slice(1, -1)
-      .split(/(?<!\\)\|/)
-      .map((cell) => readBack(cell.slice(1, -1)));
   const blocks = text.split('\n\n').map((block) => block.split('\n'));
   return blocks
     .filter(([, rule = '']) => /^\|(?: --- \|)+$/.test(rule))

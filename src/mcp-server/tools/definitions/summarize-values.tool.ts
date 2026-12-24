@@ -21,7 +21,7 @@ import {
   type StatisticRow,
   summarize,
 } from '../../../services/measurements/statistics.js';
-import { countPublications } from '../../../services/publications/publication-index.js';
+import { countSources } from '../../../services/publications/publication-index.js';
 import { nodePath, omitFilters, PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import {
   type Call,
@@ -49,6 +49,7 @@ import { notices } from '../shared/notices.js';
 import {
   type Column,
   cell,
+  joinSections,
   renderResolved,
   renderScan,
   renderSimilar,
@@ -259,15 +260,14 @@ function groupBy(
   query: ResolvedQuery,
   values: readonly AttributedValue[],
 ): Grouping {
-  const given = new Map(givenGroups(field, query).map((group) => [group.name, group]));
-  if (given.size > 0) {
+  const byName = new Map(givenGroups(field, query).map((group) => [group.name, group]));
+  if (byName.size > 0) {
+    const given = [...byName.values()];
     return {
-      order: [...given.keys()],
+      order: given.map(({ name }) => name),
       groupsOf: (analysis, measurement) =>
         orUnnamed(
-          [...given.values()]
-            .filter(({ includes }) => includes(analysis, measurement))
-            .map(({ name }) => name),
+          given.filter(({ includes }) => includes(analysis, measurement)).map(({ name }) => name),
         ),
     };
   }
@@ -767,8 +767,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       citation: [
         buildCitation({
           database: query.database,
-          // A reprint is a source only for what it adds to its original.
-          publications: countPublications([...new Set(values.map(({ recordedIn }) => recordedIn))]),
+          publications: countSources(values),
           query: describeQuery(query),
           readAt,
         }),
@@ -805,6 +804,6 @@ export const summarizeValues = tool('rockchem_summarize_values', {
         : []),
       renderCitations(citation),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

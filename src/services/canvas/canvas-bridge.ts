@@ -21,7 +21,7 @@ import type { PerUnit, ReducedAnalysis, ResolvedVariable } from '../types.js';
 import { measurementsContents, rowsContents, type TableContents } from './staged-tables.js';
 
 /** Canvas failures a tool words for itself. */
-export type CanvasFailure =
+type CanvasFailure =
   'canvas_capacity_exhausted' | 'canvas_not_found' | 'canvas_unavailable' | 'missing_table';
 
 /**
@@ -61,7 +61,7 @@ export interface StagedTables {
 }
 
 /** One column of a staged table. */
-export interface DescribedColumn {
+interface DescribedColumn {
   /** Rows without a value, counted when the table was staged. */
   readonly missing: number;
   readonly name: string;
@@ -73,7 +73,7 @@ export interface DescribedColumn {
 }
 
 /** One staged table. */
-export interface DescribedTable {
+interface DescribedTable {
   readonly columns: readonly DescribedColumn[];
   /** ISO 8601. */
   readonly createdAt: string;
@@ -83,14 +83,14 @@ export interface DescribedTable {
 }
 
 /** A canvas and its tables. */
-export interface CanvasDescription {
+interface CanvasDescription {
   /** ISO 8601. */
   readonly expiresAt: string;
   readonly tables: readonly DescribedTable[];
 }
 
 /** The result of one query. */
-export interface CanvasRows {
+interface CanvasRows {
   readonly columns: readonly string[];
   readonly rowCount: number;
   readonly rows: readonly Readonly<Record<string, unknown>>[];

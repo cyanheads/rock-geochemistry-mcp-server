@@ -22,7 +22,7 @@ import {
   type SampleTable,
 } from '../../../services/measurements/sample-rows.js';
 import { describeAnalyses } from '../../../services/measurements/statistics.js';
-import { countPublications } from '../../../services/publications/publication-index.js';
+import { countSources } from '../../../services/publications/publication-index.js';
 import {
   PER_UNITS,
   type PerUnit,
@@ -46,6 +46,7 @@ import {
   cell,
   doiLink,
   idSpan,
+  joinSections,
   renderResolved,
   renderScan,
   renderSimilar,
@@ -508,8 +509,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     const citation = [
       buildCitation({
         database: query.database,
-        // A reprint is a source only for what it adds to its original.
-        publications: countPublications([...new Set(counted.map(({ recordedIn }) => recordedIn))]),
+        publications: countSources(counted),
         query: describeQuery(query),
         readAt,
       }),
@@ -624,6 +624,6 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       renderSimilar(result.similar_not_included),
       renderCitations(citation),
     ];
-    return [{ type: 'text', text: sections.filter((section) => section !== '').join('\n\n') }];
+    return [{ type: 'text', text: joinSections(sections) }];
   },
 });

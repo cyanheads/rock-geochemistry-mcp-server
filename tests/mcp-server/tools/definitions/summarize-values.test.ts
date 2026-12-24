@@ -932,7 +932,7 @@ describe('a scan that reads part of the matches', () => {
     ]);
     expect(tablesOf(text)[0]?.[0]?.standard_error).toBe('1.73205080757');
     expect(notices).toEqual([
-      'Read 4 of about 5 matching analyses. The figures are estimates from that sample; standard_error is given.',
+      'Read 4 of about 5 matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1.',
     ]);
   });
 
@@ -970,7 +970,7 @@ describe('a scan that reads part of the matches', () => {
     expect(row?.sd).toBeCloseTo(Math.sqrt(166.65 / 1_999), 10);
     expect(row?.standard_error).toBeCloseTo(Math.sqrt(166.65 / 1_999 / 2_000), 10);
     expect(notices).toEqual([
-      'Read 2000 of about 2001 matching analyses. The figures are estimates from that sample; standard_error is given.',
+      'Read 2000 of about 2001 matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1.',
     ]);
   });
 

@@ -32,7 +32,7 @@ describe('notices read as the design words them', () => {
     [
       'sampled',
       notices.sampled({ matching: 772_804, read: 10_000 }),
-      'Read 10000 of about 772804 matching analyses. The figures are estimates from that sample; standard_error is given.',
+      'Read 10000 of about 772804 matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1.',
     ],
     [
       'reprinted',

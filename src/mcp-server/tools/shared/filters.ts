@@ -7,7 +7,7 @@
 import { z } from '@cyanheads/mcp-ts-core';
 import { losesLongitudes } from '../../../services/earthchem/area-geometry.js';
 import { conflictingFilters, noFilter } from '../../../services/errors.js';
-import { nodePath } from '../../../services/resolved-query.js';
+import { materialFilter, nodePath } from '../../../services/resolved-query.js';
 import {
   type Area,
   DATABASE_IDS,
@@ -175,7 +175,7 @@ export type FilterFields = Partial<
 };
 
 /** What `readFilters` returns. */
-export interface ReadFilters {
+interface ReadFilters {
   readonly filters: FilterInput;
   /** True when `rock` was filled in, which calls for `notices.materialDefaulted`. */
   readonly materialDefaulted: boolean;
@@ -314,7 +314,7 @@ export function filterNotices(
   const { database, material, terms } = query;
   const given = [
     ...TERM_FILTERS.map((filter) => [filter, terms[filter] ?? []] as const),
-    [material.kind === 'mineral' ? 'minerals' : 'components', material.given] as const,
+    [materialFilter(material.kind), material.given] as const,
   ];
   const narrower = given.flatMap(([filter, resolved]) =>
     resolved.flatMap(({ input, isNarrower, nodes: [node] }) =>
