@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="rock-geochemistry-mcp-server"
-LABEL org.opencontainers.image.description="Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/rock-geochemistry-mcp-server"

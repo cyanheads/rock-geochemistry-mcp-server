@@ -1,12 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/rock-geochemistry-mcp-server",
-  "description": "Measured chemistry of rocks, minerals, and meteorites, with statistics and source papers.",
+  "description": "Search PetDB and Astromat for published chemical analyses of rocks, minerals, and meteorites.",
   "repository": {
     "url": "https://github.com/cyanheads/rock-geochemistry-mcp-server",
     "source": "github"
   },
   "version": "0.1.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://rock-geochemistry.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

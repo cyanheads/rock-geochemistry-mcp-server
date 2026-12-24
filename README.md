@@ -1,13 +1,13 @@
 <div align="center">
   <h1>@cyanheads/rock-geochemistry-mcp-server</h1>
-  <p><b>Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.</b>
+  <p><b>Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP.</b>
   <div>9 Tools (+1 opt-in)</div>
   </p>
 </div>
 
 <div align="center">
 
-[![npm](https://img.shields.io/npm/v/@cyanheads/rock-geochemistry-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/rock-geochemistry-mcp-server) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/rock-geochemistry-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.1-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/rock-geochemistry-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/rock-geochemistry-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/rock-geochemistry-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -19,108 +19,139 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://rock-geochemistry.caseyjhand.com/mcp](https://rock-geochemistry.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-Published chemistry of rocks, minerals, and meteorites: the measured values that scientific papers reported, as compiled by [PetDB](https://earthchem.org/petdb) for Earth and by [Astromat](https://www.astromat.org) for lunar samples, meteorites, and asteroid returns. Ask for the typical MgO of East Pacific Rise basalt, everything measured on the Allende meteorite, or the papers behind a number. This is a Model Context Protocol (MCP) server, which means an AI assistant or any other MCP client can call its tools. It reads both databases live over STDIO or Streamable HTTP and needs no API key.
-
-| `database` | Holds | Covers best | Lacks or holds little of |
-|:---|:---|:---|:---|
-| `petdb` (default) | Published chemistry of Earth's rocks, minerals, and inclusions | Mid-ocean ridges, mantle xenoliths, and kimberlites | Much that is published on volcanic arcs; detection limits |
-| `astromat` | Published chemistry of lunar samples, meteorites, and asteroid returns | Apollo samples, and chondrites with their chondrules and other components | Coordinates, tectonic settings, detection limits |
-
-One call reads one database. Neither holds every paper, so an empty result means the compilation has no match, not that nobody measured it. Unpublished data, Earth soils, and the authors' interpretations are not here.
+More than 9 million published measurements of rocks, minerals, meteorites, and lunar samples, read live from [PetDB](https://earthchem.org/petdb) and [Astromat](https://www.astromat.org). Ask for the typical MgO of East Pacific Rise basalt, everything measured on the Allende meteorite, or the papers behind a number. No API key needed.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `rockchem_summarize_values` | Median, percentiles, mean, and spread of variables over a filtered set of analyses, whole or by group |
-| `rockchem_build_sample_table` | Variables side by side, one row per sample or per analysis, staged for SQL |
-| `rockchem_search_analyses` | Individual analyses as published, with units, methods, laboratories, and papers |
-| `rockchem_search_samples` | Samples by part of a name, area, rock type, paper, or other filter |
-| `rockchem_get_samples` | What is recorded about named samples, and what has been measured on each |
-| `rockchem_search_publications` | Source papers by their reference or by what they measured, with method notes |
-| `rockchem_list_terms` | The names the filters accept, what has been measured under filters, and what each database covers |
-| `rockchem_dataframe_describe` | Tables staged on a canvas: columns, units, filters, and citation |
-| `rockchem_dataframe_query` | One read-only SQL `SELECT` over staged tables |
+| `rockchem_summarize_values` | Get the median, percentiles, mean, and spread of any variable for a place, rock type, or sample, and compare groups |
+| `rockchem_build_sample_table` | Put variables side by side, one row per sample or per analysis, staged for SQL |
+| `rockchem_search_analyses` | Read individual analyses as published, with units, methods, laboratories, and papers |
+| `rockchem_search_samples` | Find samples by part of a name, area, rock type, or paper |
+| `rockchem_get_samples` | Get what is on record about named samples and everything measured on each |
+| `rockchem_search_publications` | Find source papers by title, author, DOI, or what they measured, with method notes |
+| `rockchem_list_terms` | Look up the names the filters accept, or what has been measured for a place, rock type, sample, or paper |
+| `rockchem_dataframe_describe` | List staged tables with their columns, units, filters, and citation |
+| `rockchem_dataframe_query` | Run one read-only SQL `SELECT` over staged tables |
 | `rockchem_dataframe_drop` | Delete a staged table; opt-in via `ROCKCHEM_DATAFRAME_DROP_ENABLED=true` |
 
-### Skills
+Ships the [`rock-geochemistry-guide`](./skills/rock-geochemistry-guide/SKILL.md) agent skill, served as `skill://rock-geochemistry-guide/SKILL.md`.
 
-| Skill | Description |
-|:---|:---|
-| `rock-geochemistry-guide` | How to compare like with like, when a median is not ready to quote, what an empty result proves, and SQL over staged tables |
+### Databases
 
-The skill ships in [`skills/rock-geochemistry-guide/SKILL.md`](./skills/rock-geochemistry-guide/SKILL.md). Plugin hosts load it from the package, and MCP clients that support the Skills extension read it from the server as `skill://rock-geochemistry-guide/SKILL.md`.
+Each call reads one database, chosen with `database`.
+
+| `database` | Holds | Strongest on | Missing |
+|:---|:---|:---|:---|
+| `petdb` (default) | Earth's rocks, minerals, and inclusions (770,000+ analyses, 3,800+ papers) | Mid-ocean ridges, mantle xenoliths, kimberlites | Much of what is published on volcanic arcs; detection limits |
+| `astromat` | Lunar samples, meteorites, and asteroid returns (9,000+ samples, 5,300+ papers) | Apollo samples, chondrites and their chondrules | Coordinates, tectonic settings, detection limits |
+
+Neither holds every paper, so an empty result means the database has no match, not that nobody measured it.
 
 ## Capability reference
 
+### Shared filters
+
+The statistics, table, and search tools and `rockchem_list_terms` share these filters:
+
+| Filter | Takes |
+|:---|:---|
+| `sample_types` | Rock and meteorite types, or an asteroid: `basalt`, `CI chondrite`, `Bennu` |
+| `features` | Places: `East Pacific Rise` or `EPR`, `Iceland`, `Kaapvaal craton` |
+| `tectonic_settings` | `spreading center`, `ocean island`, `volcanic arc`; `petdb` only |
+| `bbox`, `near`, `polygon` | One area in decimal degrees; `petdb` only |
+| `material` | What was analyzed: `rock`, `whole_rock`, `glass`, `mineral`, `inclusion`, `melt_inclusion`, `component`, or `any` |
+| `minerals` | Mineral grains: `olivine`, `garnet` |
+| `components` | Parts of a sample: `chondrule`, `CAI`, `matrix`; `astromat` only |
+| `samples` | Up to 50 sample names or IDs |
+| `publication` | One paper, by DOI or citation number |
+| `authors`, `laboratories`, `expeditions` | Names, such as `APOLLO 15` |
+| `methods` | Analytical method names or codes: `TIMS`, `EMP`, `ELECTRON MICROPROBE`; on `astromat`, combine with another narrowing filter |
+| `year_from`, `year_to` | Publication years |
+
+`rockchem_summarize_values`, `rockchem_build_sample_table`, and `rockchem_search_analyses` need at least one filter besides `material` and the years. They read `rock` (whole rock and glass, and on `astromat` soil) unless `material`, `minerals`, or `components` is set.
+
+---
+
 ### `rockchem_summarize_values` <sub>tool</sub>
 
-- `variables` (1 to 20 codes or common names: `MgO`, `87Sr/86Sr`, `REE`) plus at least one narrowing filter: `sample_types`, `features`, `tectonic_settings`, `samples`, `minerals`, `components`, an area, `expeditions`, `authors`, `laboratories`, or `publication`. `group_by` splits the rows, and `per` picks one value per sample (default) or per analysis
-- A broad `petdb` question is answered from a sample of the matching analyses: `scan.status` is `sampled` and rows carry `standard_error`. `max_analyses` defaults to 10,000 (20,000 at most), and one call has time to read about 6,000 to 10,000 from `petdb`. More matches than `max_analyses` fail as `too_broad` on `astromat`, or in a call that names several `samples`
-- Each row has its unit, median, percentiles, mean, `sd`, range, counts of samples, analyses, and papers, and the methods behind it; 25 rows by default, up to 1,000, paged by `offset`
+- `variables` takes 1 to 20 codes or common names (`MgO`, `87Sr/86Sr`, `REE`), 40 at most once groups expand
+- `group_by` splits the rows by `feature`, `sample_type`, `tectonic_setting`, `material`, `sample`, `method`, `laboratory`, `expedition`, `publication`, or `year`
+- `per: "sample"` (default) counts a much-studied sample once; `per: "analysis"` uses every value
+- Each row has its unit, median, percentiles, mean, `sd`, range, methods, and counts of samples, analyses, and papers; 25 rows by default, 1,000 at most, paged by `offset`
 
 ---
 
 ### `rockchem_build_sample_table` <sub>tool</sub>
 
-- `variables` and filters as above. One row per sample and substance by default, where each value is a median that can join different papers; `per: "analysis"` keeps values measured together; `require_all` keeps only complete rows
-- The response previews 10 rows (200 at most). With the SQL workspace on, the full table and one row per measurement are staged on a canvas (`canvas_id`), which expires 24 hours after its last use and at most 7 days after it was made. A busy server can drop one sooner, after 10 minutes without use. Without the SQL workspace, page with `offset`
-- Sampling and `too_broad` behave as in `rockchem_summarize_values`
+- One row per sample and substance by default, each value a median that can join different papers. `per: "analysis"` keeps values measured together, such as one garnet grain
+- `require_all` keeps only complete rows. For a ratio such as `La/Sm`, request both variables and divide them row by row
+- Previews 10 rows (200 at most), paged by `offset`, and stages the full table and one row per measurement on a canvas (`canvas_id`) for SQL
 
 ---
 
 ### `rockchem_search_analyses` <sub>tool</sub>
 
-- The shared filters, at least one of them narrowing, plus optional `variables`; 10 analyses by default, 100 at most, continued with `next_cursor`
-- Each value comes with its reported number and unit, method, and laboratory, and each analysis with its sample and paper. An analysis that a later paper reprinted is listed again here
+- Shared filters plus optional `variables`; 10 analyses by default, 100 at most, continued with `next_cursor`
+- Each value has its reported number and unit, method, and laboratory; each analysis has its sample, paper, and any recorded mineral or inclusion metadata (`spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, `mineral_size`)
+- An analysis that a later paper reprinted is listed under both papers
 
 ---
 
 ### `rockchem_search_samples` <sub>tool</sub>
 
-- `name` (part of a sample name), a narrowing filter, or both; 25 samples by default, 2,000 at most, paged by `offset`; `near` sorts by `distance_km`
-- `total_is_exact: false` means more samples match than were found. A `petdb` filter search can leave out samples without coordinates, and an `astromat` one that matches over 20,000 analyses fails as `too_broad`
+- `name` (part of a sample name), a filter, or both; 25 samples by default, 2,000 at most, paged by `offset`; `near` sorts by `distance_km`
+- `total_is_exact: false` means more samples match than were found
+- A `petdb` filter search can leave out samples without coordinates. An `astromat` one that matches over 20,000 analyses fails as `too_broad`
 
 ---
 
 ### `rockchem_get_samples` <sub>tool</sub>
 
-- `samples` takes up to 50 names or IDs; the first 5 are read and the rest come back in `deferred`. An ID belongs to one database
-- Returns each sample's names, classifications, location, and identifiers, and one line per measured variable with its count, median, and range: 40 lines per sample by default, 500 at most, paged by `offset`
+- `samples` takes up to 50 names or IDs; the first 5 are read and the rest come back in `deferred`
+- Returns names, classifications, location, identifiers, and one line per measured variable with its count, median, and range; 40 lines per sample by default, 500 at most, paged by `offset`
 - A name that several samples share returns up to 10 `candidates` to choose from by ID
 
 ---
 
 ### `rockchem_search_publications` <sub>tool</sub>
 
-- Search by `query` (words in a title or short citation), `publication` (DOI or citation number), `journal`, `authors`, years, or what was measured; 10 papers by default, 500 at most
+- Search by `query` (words in a title or short citation), `publication` (DOI or citation number), `journal`, `authors`, years, or what was measured; 10 papers by default, 500 at most, paged by `offset`
 - `include_methods` adds laboratory and method notes to the first 5 papers of a page
-- The first search of a database in 24 hours loads its list of papers, which takes about 15 seconds
+- The first search of a database is slower, because it loads the list of papers, which is then kept for 24 hours
 
 ---
 
 ### `rockchem_list_terms` <sub>tool</sub>
 
-- `field` is `variables`, `sample_types`, `features`, `tectonic_settings`, `materials`, `minerals`, `components`, `expeditions`, `authors`, `laboratories`, `publication_years`, or `databases`; `query` narrows by words; 25 names by default, 2,000 at most
-- With filters, `field: "variables"` shows what has been measured for a place, rock type, sample, or paper. Counts are of values and approximate
-- `field: "databases"` returns each database's coverage, gaps, totals, and citation
+- `field` is `variables`, `sample_types`, `features`, `tectonic_settings`, `materials`, `minerals`, `components`, `expeditions`, `authors`, `laboratories`, `methods` (`petdb` only), `publication_years`, or `databases`
+- `query` narrows by words; 25 names by default, 2,000 at most, paged by `offset`, each with an approximate count of values
+- `field: "variables"` with filters shows what has been measured there; `field: "databases"` returns each database's coverage, gaps, totals, and citation
 
 ---
 
 ### `rockchem_dataframe_describe` <sub>tool</sub>
 
-- `canvas_id`, and optionally one `table`; returns columns with units and missing counts, row counts, the filters used, whether the scan was complete, and the citation
+- `canvas_id`, and optionally one `table`; returns row counts, columns with units and missing counts, the filters used, whether the scan was complete, and the citation
+- A canvas expires 24 hours after its last use, and at most 7 days after it was made; `expires_at` gives the time. A busy server can drop one after 10 minutes without use. Calls then fail as `canvas_not_found`
 
 ---
 
 ### `rockchem_dataframe_query` <sub>tool</sub>
 
 - `canvas_id` and one read-only DuckDB `SELECT`; 100 rows by default, 2,000 at most, with `truncated` set when more matched
-- A result holds at most 4 MB and 500 columns, and a query runs for at most 30 seconds. Past a limit, the error says what to change
+- A result holds at most 4 MB and 500 columns, and a query runs for at most 30 seconds
 - `BIGINT`, `HUGEINT`, and `DECIMAL` results, `COUNT(*)` among them, come back as strings
 
 ---
@@ -136,21 +167,28 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 PetDB- and Astromat-specific:
 
-- Filters take names such as `East Pacific Rise` or `CI chondrite`; `rockchem_list_terms` lists them. Areas (`bbox`, `near`, `polygon`) and `tectonic_settings` work on `petdb` only, `components` on `astromat` only
-- `rockchem_summarize_values`, `rockchem_build_sample_table`, and `rockchem_search_analyses` read `material: "rock"` (whole rock and glass, and on `astromat` soil) unless told otherwise; the other tools cover every material
-- Requests to each database are paced at one a second and shared by every caller of a server process, and a call that reads them has 50 seconds in all, so one call with several variables beats several calls
-- Tools that read analyses or samples from a database return a `citation`: database, URL, access date, and the query, plus, where analyses were read, up to 25 source papers and the total count. Cite the database and the papers' authors
+- Units are converted to match across papers: elements to ppm, other mass fractions to wt%. Values in a unit that can't be converted are kept apart, as recorded
+- Large sets: statistics and tables read up to `max_analyses` (10,000 by default, 20,000 at most), and one call has time for 6,000 or more from `petdb`
+- Past that, `petdb` answers from a sample of the matches, with `scan.status: "sampled"` and a `standard_error`. `astromat` fails as `too_broad`, because its first matches are not a fair sample
+- Requests to each database go out one a second, shared by every caller of the server, and a call has 50 seconds. One call with several variables beats several calls
+- Statistics, tables, analyses, and samples come with a `citation`: the database, access date, and query, plus up to 25 source papers and their total count where analyses were read. Both databases ask to be cited along with the papers' authors
 
 Agent-friendly output:
 
-- Completeness is stated: `scan.status` (`complete`, `sampled`, or `empty`), `total_is_exact`, `filtered_here`, and `notices` that name what was defaulted, sampled, or left out
-- Statistics count a reprinted analysis once and keep what is doubtful visible: `n_zero` for zeros that may mean "not detected", and notices for likely unit errors, calculated values, and recorded averages
+- Completeness is stated: `scan.status` (`complete`, `sampled`, or `empty`), `total_is_exact`, and `notices` that name what was defaulted, sampled, or left out
+- Statistics count a reprinted analysis once. `n_zero` counts zeros that may mean "not detected", and notices flag likely unit errors, calculated values, and recorded averages
 - Iron forms (`FeO`, `FeOT`, `Fe2O3`, `Fe2O3T`) are never converted or added together; `rockchem_summarize_values` lists the other forms on record in `iron_forms`
-- An empty result names the filter to remove or says that only the variables are missing, where that can be counted
+- A place, rock type, or variable that matches no name fails with the nearest names on record. An empty result names the filter to remove, or says that only the variables are missing, where that can be counted
 
 ## Getting started
 
-Requires Node.js 24 or newer. Add it to Claude Code:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http rock-geochemistry-mcp-server https://rock-geochemistry.caseyjhand.com/mcp
+```
+
+Or run it locally. Add it to Claude Code:
 
 ```sh
 claude mcp add rock-geochemistry-mcp-server -- npx -y @cyanheads/rock-geochemistry-mcp-server
@@ -169,7 +207,9 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-No account or key is needed. The Claude Desktop bundle has no SQL workspace: `rockchem_build_sample_table` returns its tables inline, paged by `offset`, and the `rockchem_dataframe_*` tools are not listed. For Docker or a source build, see [Running the server](#running-the-server).
+`npx` needs Node.js 24 or newer. For Docker or a source build, see [Running the server](#running-the-server).
+
+The Claude Desktop bundle has no SQL workspace: page `rockchem_build_sample_table` with `offset`. The `rockchem_dataframe_*` tools are not listed there.
 
 ## Configuration
 
@@ -179,15 +219,15 @@ No account or key is needed. The Claude Desktop bundle has no SQL workspace: `ro
 | `ROCKCHEM_DATAFRAME_DROP_ENABLED` | Set `true` to expose `rockchem_dataframe_drop`, the only destructive tool. | `false` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
+| `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
 | `MCP_AUTH_MODE` | Authentication: `none`, `jwt`, or `oauth`. With `none`, anyone who holds a `canvas_id` can read its tables. | `none` |
 | `MCP_LOG_LEVEL` | Log level (`debug`, `info`, `warning`, `error`, etc.). | `info` |
-| `LOG_TOOL_FAILURE_PAYLOADS` | Log each failed tool call's arguments and result, redacted by key name and capped at `LOG_TOOL_FAILURE_PAYLOAD_MAX_BYTES` (default `16384`). A secret inside a free-form value is not redacted. | `false` |
-| `OTEL_ENABLED` | Enable [OpenTelemetry instrumentation](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry) (spans, metrics, completion logs). | `false` |
+| `LOGS_DIR` | Directory for log files (Node.js only). A relative path resolves against the application root, which for an installed server is the server package's own directory. | `<app-root>/logs` |
+| `STORAGE_PROVIDER_TYPE` | Storage backend: `in-memory`, `filesystem`, `supabase`, `cloudflare-kv/r2/d1`. | `in-memory` |
+| `OTEL_ENABLED` | Enable [OpenTelemetry](https://github.com/cyanheads/mcp-ts-core/tree/main/docs/telemetry). | `false` |
 | `MCP_USAGE_REPORTING` | **Off unless set to `true`.** Opt in to a daily summary of tool-call counts, failure types, and latency, sent to the server's author. Never includes argument values, results, or error messages. Respects `DO_NOT_TRACK`. See [Usage reports](#usage-reports). | unset (off) |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP base URL for traces and metrics. | — |
-| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | OTLP log export endpoint (e.g. `http://localhost:4318/v1/logs`). | — |
 
-See [`.env.example`](./.env.example) for the full list of optional overrides.
+See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
 
 ### Usage reports
 

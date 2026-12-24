@@ -4,7 +4,7 @@ description: Turn published rock, mineral, and meteorite analyses into numbers t
 license: Apache-2.0
 metadata:
   author: cyanheads
-  version: "1.0"
+  version: "1.2"
 ---
 
 ## Scope
@@ -17,7 +17,7 @@ Not here: unpublished data, soils of Earth, detection limits, and any interpreta
 
 | Identifier | Comes from | Goes to |
 |:-----------|:-----------|:--------|
-| Name of a place, rock type, mineral, variable, author, or laboratory | rockchem_list_terms. A returned path such as `SPREADING_CENTER > GAKKEL RIDGE` is accepted as written, and settles a name that several kinds of place share | the filter of the same name on every tool |
+| Name of a place, rock type, mineral, variable, author, laboratory, or method | rockchem_list_terms. A returned path such as `SPREADING_CENTER > GAKKEL RIDGE` is accepted as written, and settles a name that several kinds of place share. `methods` is listed on `petdb`; on `astromat`, pass method codes or names such as `EMP` or `TIMS` directly | the filter of the same name on every tool |
 | Variable (`MgO`, `Nd143_Nd144`, `Nd143_Nd144(I)`) | rockchem_list_terms with field variables, under the filters of the question | `variables` |
 | Sample ID | rockchem_search_samples, the candidates of rockchem_get_samples, or `sample_id` in a table | `samples`. Prefer it to a name: nine PetDB samples are called `13-2` |
 | Citation number, DOI | rockchem_search_publications, or any citation in a result | `publication`. Many papers have no DOI on record, and the number always works |
@@ -28,7 +28,7 @@ Not here: unpublished data, soils of Earth, detection limits, and any interpreta
 ### Before comparing two values
 
 - **Same material.** Glass is a quenched melt. A whole rock can hold crystals that settled into it, so it runs higher in MgO and Ni, or in Al2O3 and Sr. Compare glass with glass, or give both with `group_by` material.
-- **Same iron.** `FeO`, `FeOT`, `Fe2O3`, and `Fe2O3T` are different quantities, and papers differ in which one they fill. An electron microprobe (`EMP` in `methods`) can't tell the two states of iron apart, so its `FeO` is total iron as FeO. Compare one convention, name it, and read `iron_forms` for how much data the other forms hold.
+- **Same iron.** `FeO`, `FeOT`, `Fe2O3`, and `Fe2O3T` are different quantities, and papers differ in which one they fill. An electron microprobe (`EMP` in `methods`) can't tell the two states of iron apart, so its `FeO` is total iron as FeO. Compare one convention, name it, and read `iron_forms` for how much data the other forms hold. To restrict a query to one technique, pass `methods` (on `astromat`, combine it with another narrowing filter).
 - **Same grain.** For minerals, `per` sample takes a median over grains that never sat together, and a cross-plot of those medians shows no real crystal. Use `per` analysis for anything that pairs two elements of one mineral.
 - **Same evolution.** Lavas with less MgO have more of every element that crystals leave behind. Compare TiO2, Na2O, or trace elements within a narrow band of MgO or SiO2.
 - **Same ratio.** Isotope ratios are listed as measured and as corrected to an age (`(I)` or `(T)` at the end of the name). Never put both in one column.
@@ -42,6 +42,7 @@ Quote the median with `n_samples` and `n_publications`. Look further when any of
 - **A notice about a recorded unit.** Some wt% values are filed as ppm, and the reverse. They pull medians too. Leave that unit out in SQL (`reported_unit`), and say so.
 - **A minimum thousands of times below the median**, without such a notice. The same mistake, made on values that share their unit with right ones.
 - **One paper far from all others.** Columns get mixed up at entry too: an `FeO` of 0.2 wt% in basalt glass is no iron content. `group_by` publication shows it, and so does the rest of the analysis.
+- **An age.** On Astromat `AGE` holds cosmic-ray exposure ages, often under 500 Ma, beside crystallization ages of billions of years. Take the median of one kind only: the paper's title, the method, and the comment tell them apart.
 - **Many zeros in a trace element.** Zero often stands for "not detected", so the median is too low and the lowest values mean nothing.
 - **One sample behind a row.** A much-studied meteorite can fill a group by itself. `per` analysis shows the scatter, and it says nothing about the group.
 - **A scan that is `sampled`.** The figures are estimates. Narrow the filters if the answer depends on the third digit.
@@ -77,9 +78,9 @@ If all four hold, say that the compilation has no such data. Neither database ho
 
 ### SQL on a staged table
 
-rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas lasts 24 hours after its last use, and on a busy server at least 10 minutes: after `canvas_not_found`, build the table again. A result holds at most 4 MB, so name the columns you need, and page with `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
+rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas lasts 24 hours after its last use and 7 days at most, and on a busy server at least 10 minutes after its last use: after `canvas_not_found`, build the table again. A result holds at most 4 MB, so name the columns you need, and page with `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
 
-One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. In that table, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
+One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. Both `analyses_…` and `measurements_…` also carry `spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, and `mineral_size` where recorded, for separating rehomogenized inclusions, rims from cores, or phenocrysts from groundmass. In `measurements_…`, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
 
 | To get | Write |
 |:-------|:------|

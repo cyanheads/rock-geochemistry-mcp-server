@@ -1,7 +1,7 @@
 {
   "name": "rock-geochemistry-mcp-server",
   "version": "0.1.1",
-  "description": "Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
+  "description": "Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -25,6 +25,7 @@
     "cosmochemistry",
     "geology",
     "petrology",
+    "mineralogy",
     "geoscience",
     "petdb",
     "astromat",
@@ -34,7 +35,7 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "rock-geochemistry-mcp-server",
-    "shortDescription": "Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
+    "shortDescription": "Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP.",
     "longDescription": "Read-only access to published chemistry from two databases: PetDB for Earth's rocks, minerals, and inclusions, and Astromat for lunar samples, meteorites, and asteroid returns. Summarize a variable with its median, percentiles, and sample and paper counts, and compare groups such as glass and whole rock. Put several variables side by side for each sample or each analysis, with SQL over the staged table. Read individual analyses with their reported units, methods, and laboratories, find samples by name, rock type, or place, and look up the papers behind a value. A broad PetDB question is answered from a sample of the matching analyses, and the response says so. No API key required.",
     "developerName": "cyanheads",
     "category": "science",

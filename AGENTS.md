@@ -217,17 +217,17 @@ Handlers throw — the framework catches, classifies, and formats.
 ```ts
 errors: [
   {
-    reason: 'invalid_cursor',
-    code: JsonRpcErrorCode.InvalidParams,
-    when: 'The cursor was made under other filters or variables, or is not one this tool returned',
+    reason: 'no_filter',
+    code: JsonRpcErrorCode.ValidationError,
+    when: 'Nothing to search by is set',
     recovery:
-      'Repeat the call with the filters that produced this cursor, or omit cursor to start again.',
+      'Pass query, publication, authors, journal, a year, or a content filter such as features with variables.',
   },
 ],
 async handler(input, ctx) {
-  const position = cursor === undefined ? { query: 0 } : decodeCursor(cursor, query);
-  if (!position) {
-    throw ctx.fail('invalid_cursor', 'This cursor does not fit these filters: …');
+  // … search-publications.tool.ts
+  if (!named && !hasFilters(filters)) {
+    throw ctx.fail('no_filter', 'Nothing to search by was given.');
   }
 }
 ```
@@ -367,7 +367,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
 | `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
-| `bun run check:upstream` | Check the live PetDB and Astromat APIs against what the client relies on (about 110 requests, five minutes) |
+| `bun run check:upstream` | Check the live PetDB and Astromat APIs against what the client relies on (about 130 requests, five minutes) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |

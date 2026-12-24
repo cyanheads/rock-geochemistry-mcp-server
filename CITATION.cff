@@ -1,7 +1,7 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite it as below."
 title: rock-geochemistry-mcp-server
-abstract: "Model Context Protocol (MCP) server for the measured chemistry of rocks, minerals, and meteorites, read from PetDB and Astromat: statistics over filtered sets of analyses, tables with several variables per sample, individual analyses as published with units, methods, and laboratories, and the source papers behind the values."
+abstract: "Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP."
 type: software
 authors:
   - family-names: Hand
