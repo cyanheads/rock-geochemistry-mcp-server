@@ -702,6 +702,21 @@ describe('what the notices report', () => {
     expect(onlyRow(analyses).nAverages).toBe(1);
   });
 
+  it('counts calculated values, and none that a reprint repeats', () => {
+    const calculated = { method: 'CALC' };
+    const analyses = [
+      analysed('a', 'A', [measurement('MgO', 16.15, calculated)]),
+      analysed('b', 'A', [measurement('MgO', 16.15, { ...calculated, repeatsAnalysis: 'a' })], {
+        paper: 2,
+        repeatsAnalysis: 'a',
+      }),
+      analysed('c', 'C', [measurement('MgO', 11, { method: 'XRF' }), measurement('MgO', 12)]),
+      analysed('d', 'D', [measurement('CO2', 1, calculated)]),
+    ];
+    expect(facts(analyses).calculated).toBe(1);
+    expect(facts(analyses, 'CO2').calculated).toBe(1);
+  });
+
   it('counts analyses that hold several values, not equal ones', () => {
     const analyses = [
       analysed('a', 'A', [measurement('MgO', 1), measurement('MgO', 2)]),
@@ -827,6 +842,7 @@ describe('what the notices report', () => {
     expect(facts([], 'MgO')).toEqual({
       aboveWhole: 0,
       averages: 0,
+      calculated: 0,
       reprinted: 0,
       unlikelyUnits: [],
       unequalRepeats: 0,

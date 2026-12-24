@@ -31,6 +31,7 @@ import {
   type ScanStatus,
 } from '../../../services/types.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
+import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
 import { explainEmpty } from '../shared/empty-result.js';
 import {
@@ -255,8 +256,8 @@ function partialTable({ analysesRead, matchingApprox }: ScanStatus): string {
 const ROCK_AND_GLASS_IN_ONE_ROW =
   'Whole-rock and glass analyses of one sample are combined in its row. Set material to whole_rock or glass, or per to analysis, to keep them apart.';
 
-function unitsKeptApart(variable: string): string {
-  return `${variable} has values in units that cannot be converted to each other, each kept as its own value.`;
+function unitsKeptApart(variables: readonly string[]): string {
+  return `These have values in units that cannot be converted to each other, each kept as its own value: ${variables.join(', ')}.`;
 }
 
 /** Whether any sample row merges whole rock and glass. */
@@ -275,6 +276,9 @@ function mergesRockAndGlass(analyses: Iterable<ReducedAnalysis>): boolean {
 /* ------------------------------------------------------------------ */
 /* Tool                                                                */
 /* ------------------------------------------------------------------ */
+
+/** Time kept back from reading, to stage and write out the table. */
+const STAGING_MS = 5_000;
 
 /**
  * The analyses that the rows are made from, with their reprints. After `require_all` the others are
@@ -487,7 +491,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
         measurements: 'requested',
         overflow: 'sample',
       },
-      call,
+      { ...call, deadline: call.deadline - STAGING_MS },
     );
     const { readAt, status } = scanned;
 
@@ -529,6 +533,9 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     const found = new Set(table.samplesPerVariable.map(({ variable }) => variable));
     const missing = variables.filter((variable) => !found.has(variable));
     const facts = describeAnalyses(analyses, variables);
+    const inSeveralUnits = facts.variables
+      .filter(({ units }) => units.length > 1)
+      .map(({ variable }) => variable);
     const aboutRows = () => [
       ...(status.status === 'sampled' ? [partialTable(status)] : []),
       ...(missing.length > 0 ? [notices.groupsWithoutValues(missing)] : []),
@@ -542,9 +549,8 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       ...(per === 'sample' && rows.some(({ substance }) => substance !== ROCK_SUBSTANCE)
         ? [notices.mixedGrains]
         : []),
-      ...facts.variables.flatMap(({ units, variable }) =>
-        units.length > 1 ? [unitsKeptApart(variable)] : [],
-      ),
+      ...(inSeveralUnits.length > 0 ? [unitsKeptApart(inSeveralUnits)] : []),
+      ...coordinateNotices(rows),
     ];
     const said = [
       ...(staged ? [notices.tableStaged(staged)] : []),
@@ -590,7 +596,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     const counts = [
       `**Rows:** ${rows.length} of ${result.total_rows}`,
       ...(next_offset === undefined ? [] : [`**next_offset:** ${next_offset}`]),
-      `**total_samples:** ${result.total_samples}`,
+      `**total_samples, before require_all:** ${result.total_samples}`,
       `**samples_with_all:** ${result.samples_with_all}`,
       `**total_measurements:** ${result.total_measurements}`,
     ];

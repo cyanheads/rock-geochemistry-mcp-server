@@ -5,11 +5,22 @@
  */
 
 import type { UnlikelyUnit } from '../../../services/measurements/statistics.js';
-import type { DatabaseId } from '../../../services/types.js';
+import type { DatabaseId, Material } from '../../../services/types.js';
 
 /** Picks the wording for one or for several. */
 function forCount(count: number, one: string, several: string): string {
   return count === 1 ? one : several;
+}
+
+/** How many values or analyses of one variable a notice is about. */
+export interface VariableCount {
+  readonly count: number;
+  readonly variable: string;
+}
+
+/** `4 of Ta, 1 of Ni`. One notice names every variable, since a call can ask for 30 of them. */
+function tally(counts: readonly VariableCount[], preposition = 'of'): string {
+  return counts.map(({ count, variable }) => `${count} ${preposition} ${variable}`).join(', ');
 }
 
 /** Notices, by condition. Those with arguments take the numbers and names they report. */
@@ -30,6 +41,10 @@ export const notices = {
   /** Material is `rock` on Astromat, given or defaulted. */
   astromatRockParts:
     'Leachates, residues, separates, matrix, and clasts are left out. Set material to component to read them.',
+
+  /** Material is `component`, which only Astromat has. */
+  partsAsMinerals:
+    'astromat files some leachates, residues, separates, and matrix as minerals without a name. Set minerals to INDETERMINATE to read those.',
 
   /** A name was matched by its words or a part, and the name on record says more. */
   narrowerName: (match: {
@@ -77,29 +92,25 @@ export const notices = {
       `${count} analyses have no sample ID and were each treated by paper and sample name.`,
     ),
 
-  /** A variable has values equal to zero. */
-  zeros: (values: { readonly count: number; readonly variable: string }) =>
-    forCount(
-      values.count,
-      `1 value of ${values.variable} is zero and may mean "not detected".`,
-      `${values.count} values of ${values.variable} are zero and may mean "not detected".`,
-    ),
+  /** Values recorded with the method code `CALC`. */
+  calculated: (values: readonly VariableCount[]) =>
+    `Some values are calculated, not measured (method CALC): ${tally(values)}.`,
 
-  /** A variable has rows in units that can't be converted to each other. */
-  severalUnits: (variable: string) =>
-    `${variable} has values in units that cannot be converted to each other, shown as separate rows.`,
+  /** Values equal to zero. */
+  zeros: (values: readonly VariableCount[]) =>
+    `Some values are zero, which may mean "not detected": ${tally(values)}.`,
 
-  /** The maximum is over 100 times a median above zero. */
-  farMaximum: (variable: string) =>
-    `The largest ${variable} value is over 100 times the median, so prefer the median to the mean.`,
+  /** Variables with rows in units that can't be converted to each other. */
+  severalUnits: (variables: readonly string[]) =>
+    `These have values in units that cannot be converted to each other, shown as separate rows: ${variables.join(', ')}.`,
+
+  /** Variables whose maximum is over 100 times a median above zero. */
+  farMaximum: (variables: readonly string[]) =>
+    `Prefer the median to the mean for ${variables.join(', ')}: the largest value is over 100 times the median.`,
 
   /** Mass fractions above 100 wt%. */
-  aboveWhole: (values: { readonly count: number; readonly variable: string }) =>
-    forCount(
-      values.count,
-      `1 value of ${values.variable} exceeds 100 wt%, which no composition can. It is recorded that way and is included.`,
-      `${values.count} values of ${values.variable} exceed 100 wt%, which no composition can. They are recorded that way and are included.`,
-    ),
+  aboveWhole: (values: readonly VariableCount[]) =>
+    `Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: ${tally(values)}.`,
 
   /** Values recorded in one unit are far from those recorded in another. */
   unlikelyUnit: ({
@@ -143,13 +154,9 @@ export const notices = {
       `${count} records from the database could not be read and are left out.`,
     ),
 
-  /** Analyses hold different values of one variable. */
-  unequalRepeats: (values: { readonly count: number; readonly variable: string }) =>
-    forCount(
-      values.count,
-      `1 analysis records more than one value of ${values.variable} without saying how they differ.`,
-      `${values.count} analyses record more than one value of ${values.variable} without saying how they differ.`,
-    ),
+  /** Analyses hold different values of one variable. The counts are of analyses. */
+  unequalRepeats: (analyses: readonly VariableCount[]) =>
+    `Some analyses record more than one value of a variable without saying how they differ: ${tally(analyses, 'for')}.`,
 
   /** Sample rows of minerals, inclusions, or components. */
   mixedGrains:
@@ -167,6 +174,10 @@ export const notices = {
 
   /** A count was scoped by a circle or polygon. */
   boundingBoxCounts: "Counts cover the area's bounding box.",
+
+  /** A count was scoped by an area whose longitudes the database ignores. */
+  everyLongitudeCounts:
+    'Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.',
 
   /** `rockchem_list_terms` returned counts. */
   approximateCounts: 'Counts are values, not analyses or samples, and are approximate.',
@@ -204,6 +215,14 @@ export const notices = {
   sharedNames:
     'In petdb several samples can have the same name. Too many names match to look for all of them, so any name other than the one given is listed with one sample and the values of all that share it. Use a longer part of the name to see each sample.',
 
+  /** Samples with a latitude beyond 90 degrees. */
+  impossibleLatitudes: (count: number) =>
+    forCount(
+      count,
+      '1 sample has a latitude beyond 90 degrees, which no place has. Its latitude and longitude may be swapped on record.',
+      `${count} samples have a latitude beyond 90 degrees, which no place has. Their latitudes and longitudes may be swapped on record.`,
+    ),
+
   /** The samples come from the location listing. */
   coordinatesOnly: 'Samples without coordinates are not listed.',
 
@@ -220,8 +239,8 @@ export const notices = {
     'No time was left in this call to read its measurements. Call again with this sample alone, or name the variables you need.',
 
   /** `include_methods` covers the first papers of a page only. */
-  methodsDeferred: (citationNumbers: readonly string[]) =>
-    `Method notes cover the first papers of the page. For the rest, call again with publication or limit and offset: ${citationNumbers.join(', ')}.`,
+  methodsDeferred:
+    'Method notes cover the first papers of the page. For those in methods_deferred, call again with publication, or with limit and offset.',
 
   /** Method notes that were asked for and didn't come. */
   methodsUnread: (citationNumbers: readonly string[]) =>
@@ -267,23 +286,31 @@ function withoutFilter(filter: string): string {
   return 'remove it';
 }
 
-/** `rockchem_list_terms` covers every material unless one is given. */
-const OTHER_FILTERS = 'the other filters, and the material shown in resolved,';
+/** What to list variables under. `rockchem_list_terms` covers every material unless one is given. */
+function variablesUnder(filters: string, material: Material): string {
+  return material === 'any'
+    ? `rockchem_list_terms with field variables and ${filters}`
+    : `rockchem_list_terms with field variables, ${filters}, and material ${material}`;
+}
 
 /** Texts for results with nothing in them. They go out as notices. */
 export const emptyTexts = {
   /**
    * No analysis matched.
    *
-   * @param mostRestrictive - The filter whose removal leaves the most values. Leave it out when the
-   * filters can't be counted, as with a year range or a variable that can't be sent.
+   * @param cause - `mostRestrictive` is the filter whose removal leaves the most values. Leave the
+   * cause out when the filters can't be counted, as with a year range or a variable that can't be sent.
    */
-  noAnalyses: (mostRestrictive?: string) => {
-    if (mostRestrictive === undefined) {
+  noAnalyses: (cause?: { readonly material: Material; readonly mostRestrictive: string }) => {
+    if (cause === undefined) {
       return 'No analyses match all filters together. Remove one, or call rockchem_list_terms with field variables and fewer filters to see what exists.';
     }
-    const others = mostRestrictive === 'material' ? 'the other filters' : OTHER_FILTERS;
-    return `No analyses match all filters together. ${mostRestrictive} is the most restrictive; ${withoutFilter(mostRestrictive)}, or call rockchem_list_terms with field variables and ${others} to see what exists.`;
+    const { material, mostRestrictive } = cause;
+    const others = variablesUnder(
+      'the other filters',
+      mostRestrictive === 'material' ? 'any' : material,
+    );
+    return `No analyses match all filters together. ${mostRestrictive} is the most restrictive; ${withoutFilter(mostRestrictive)}, or call ${others} to see what exists.`;
   },
 
   /** A scan read part of the matches, and none of those passed the filters applied after reading. */
@@ -295,8 +322,8 @@ export const emptyTexts = {
     `Read ${scan.read} of about ${scan.matching} analyses, and none passed ${scan.filteredHere.join(' and ')}, which can only be checked after reading. Others may, so add a filter that narrows the search and call again.`,
 
   /** The filters match analyses, but none holds the variables. */
-  noVariables: (variables: readonly string[]) =>
-    `These filters match data, but none for ${variables.join(', ')}. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.`,
+  noVariables: (search: { readonly material: Material; readonly variables: readonly string[] }) =>
+    `These filters match data, but none for ${search.variables.join(', ')}. ${variablesUnder('the same filters', search.material)} lists what was measured.`,
 
   /** `rockchem_search_samples` found nothing. */
   noSamples:
@@ -309,6 +336,10 @@ export const emptyTexts = {
   /** `rockchem_list_terms` found no name for a query. */
   noTermsForQuery: (search: { readonly field: string; readonly query: string }) =>
     `No ${search.field} name contains ${search.query}. Try one word or a broader term.`,
+
+  /** The query is a name in common use for what other names on record cover. */
+  otherFilters: (search: { readonly query: string; readonly settings: string }) =>
+    `For ${search.query}, set ${search.settings}.`,
 
   /** The same, under filters: a name without data there wasn't searched. */
   searchedUnderFilters:
@@ -324,6 +355,4 @@ export const sampleGuidance = {
     `No sample matches ${miss.input} in ${miss.database}. Try rockchem_search_samples with a shorter part of the name, or the other database.`,
   several: (match: { readonly count: number; readonly input: string }) =>
     `${match.count} samples match ${match.input}. Call again with one of the candidate IDs.`,
-  /** Follows `none` for a name such as `15555,950` on Astromat, which knows a rock by its main name. */
-  split: (rock: string) => `A split is recorded under the name of its rock, so try ${rock} first.`,
 } as const;

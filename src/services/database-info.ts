@@ -24,7 +24,7 @@ export const DATABASE_INFO: Readonly<Record<DatabaseId, DatabaseInfo>> = {
     title: 'PetDB',
     coverage: "Published chemistry of Earth's rocks, minerals, and inclusions.",
     strengths: 'Mid-ocean ridges, mantle xenoliths, and kimberlites.',
-    gaps: 'Thin on volcanic arcs. No detection limits.',
+    gaps: 'Much that is published on volcanic arcs. No detection limits.',
     url: 'https://earthchem.org/petdb',
     citation:
       'Cite PetDB (https://earthchem.org/petdb) with the access date and the query, and cite the authors of the source papers.',

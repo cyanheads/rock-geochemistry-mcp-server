@@ -342,6 +342,16 @@ describe('whether an analysis is an average', () => {
     expect(one.isAverage).toBe(expected);
     expect(Object.hasOwn(one, 'isAverage')).toBe(expected !== undefined);
   });
+
+  it.each([
+    ['sample name', { sampleName: 'ORGUEIL MEAN' }],
+    ['comment', { analysisComment: 'batch 2 acid, averge' }],
+    ['spot', { spotId: 'Ol average' }],
+  ])('is told by its %s where the fields for it do not say so', (_what, words) => {
+    for (const calcAvg of ['Cannot be averaged', 'N', null]) {
+      expect(reduce({ ...melt(), calcAvg, ...words }).isAverage).toBe(true);
+    }
+  });
 });
 
 describe('a sample without an ID', () => {

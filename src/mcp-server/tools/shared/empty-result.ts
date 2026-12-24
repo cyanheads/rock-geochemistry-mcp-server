@@ -73,11 +73,17 @@ export async function explainEmpty(
     const { analysesRead, filteredHere, matchingApprox } = read;
     return emptyTexts.noneInSample({ filteredHere, matching: matchingApprox, read: analysesRead });
   }
-  const missingVariables = emptyTexts.noVariables(query.variables.map(({ id }) => id));
+  const { kind: material } = query.material;
+  const missingVariables = emptyTexts.noVariables({
+    material,
+    variables: query.variables.map(({ id }) => id),
+  });
   if (read.analysesRead > 0) {
     const [only, ...others] = new Set(read.filteredHere.map(nameOf));
     if (only === undefined || others.length > 0) return emptyTexts.noAnalyses();
-    return only === 'variables' ? missingVariables : emptyTexts.noAnalyses(only);
+    return only === 'variables'
+      ? missingVariables
+      : emptyTexts.noAnalyses({ material, mostRestrictive: only });
   }
 
   try {
@@ -99,7 +105,7 @@ export async function explainEmpty(
       (most, count) => (count.values > (most?.values ?? 0) ? count : most),
       undefined,
     );
-    return emptyTexts.noAnalyses(best?.name);
+    return emptyTexts.noAnalyses(best && { material, mostRestrictive: best.name });
   } catch (error) {
     if (call.ctx.signal.aborted || !isUnexplained(error)) throw error;
     return emptyTexts.noAnalyses();

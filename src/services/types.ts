@@ -346,7 +346,12 @@ export type Measurement = MeasurementBase &
 /** What was analyzed, as this server classifies it. */
 export type AnalyzedMaterial =
   | { readonly kind: 'glass' | 'soil' | 'unspecified_rock' | 'whole_rock' }
-  | { readonly kind: 'mineral'; readonly mineral?: string }
+  | {
+      readonly kind: 'mineral';
+      readonly mineral?: string;
+      /** What was analyzed, when no mineral was determined: `LEACHATE`, `MATRIX`. */
+      readonly part?: string;
+    }
   | {
       readonly kind: 'inclusion';
       /** As recorded, often a short code: `PLAG`. */

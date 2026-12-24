@@ -22,7 +22,7 @@ import {
 } from '@/services/vocabulary/vocabulary-service.js';
 import {
   type Answer,
-  after,
+  answerAfter,
   finish,
   installFakeNetwork,
   json,
@@ -263,7 +263,7 @@ describe('a vocabulary under several sets of filters', () => {
 });
 
 describe('callers that wait for one vocabulary', () => {
-  const slow = (answer = counts({ RIFT: 1 })): Answer => after(5_000, answer);
+  const slow = (answer = counts({ RIFT: 1 })): Answer => answerAfter(5_000, answer);
   const reason = new Error('The caller closed the connection.');
 
   it('share one request, whatever they look up in it', async () => {

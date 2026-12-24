@@ -26,7 +26,7 @@ import {
   scanOptions,
 } from '../../helpers/fake-database.js';
 import {
-  after,
+  answerAfter,
   finish,
   hangs,
   makeCall,
@@ -387,7 +387,7 @@ describe('a scan that runs out of time', () => {
   const paced =
     (...milliseconds: [number, ...number[]]): NonNullable<FakeDatabaseOptions['search']> =>
     (page, index) =>
-      after(milliseconds[index] ?? milliseconds[0], page);
+      answerAfter(milliseconds[index] ?? milliseconds[0], page);
 
   it('is a sample of the full pages read, on PetDB', async () => {
     const { scan, sizes } = setUp('petdb', { analyses: rawRecords(9_000), search: paced(16_000) });
@@ -682,7 +682,7 @@ describe('a set that takes several requests', () => {
     async (database) => {
       const { fake, scan } = setUp(database, {
         ...bySample({ a: 6, b: 6, c: 6 }),
-        search: (page) => after(16_000, page),
+        search: (page) => answerAfter(16_000, page),
       });
       const { error } = await finish(() => scan({}, { samples: samples('a', 'b', 'c') }));
       expect(error).toMatchObject({

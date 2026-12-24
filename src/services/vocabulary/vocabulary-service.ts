@@ -30,7 +30,7 @@ import type {
 } from '../types.js';
 import { familyForm, matchAuthor } from './author-matching.js';
 import { exactForm, looseForm, plainWords, tidySpaces } from './name-folding.js';
-import { basaltSetting, namesMeant } from './term-aliases.js';
+import { namesMeant, otherSettings } from './term-aliases.js';
 import {
   type IndexedNode,
   indexNodes,
@@ -304,10 +304,9 @@ export function resolveTerms(
   }
 
   function unknown(input: string) {
-    const setting = basaltSetting(input);
-    // Astromat has no tectonic settings.
-    if (database === 'petdb' && setting !== undefined) {
-      const hint = `Set sample_types to basalt and tectonic_settings to ${setting}, then call this tool again.`;
+    const settings = otherSettings(database, filter, input);
+    if (settings !== undefined) {
+      const hint = `Set ${settings}, then call this tool again.`;
       return unknownTerm({ database, field: filter, hint, input });
     }
     const nearest = nearestNames(input, index, MAX_NEAREST).map(([{ name, node }, ...sharing]) =>

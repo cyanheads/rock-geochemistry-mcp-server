@@ -26,6 +26,7 @@ const status = (setAside: ScanStatus['setAside'] = []): ScanStatus => ({
 
 const own = (overrides: Partial<VariableFacts> = {}): VariableFacts => ({
   aboveWhole: 0,
+  calculated: 0,
   unequalRepeats: 0,
   units: ['wt%'],
   unlikelyUnits: [],
@@ -79,12 +80,17 @@ describe('valueNotices', () => {
     [
       'zeros',
       { variables: [own({ zeros: 4 })] },
-      '4 values of MgO are zero and may mean "not detected".',
+      'Some values are zero, which may mean "not detected": 4 of MgO.',
+    ],
+    [
+      'calculated values',
+      { variables: [own({ calculated: 3 })] },
+      'Some values are calculated, not measured (method CALC): 3 of MgO.',
     ],
     [
       'mass fractions above the whole',
       { variables: [own({ aboveWhole: 2 })] },
-      '2 values of MgO exceed 100 wt%, which no composition can. They are recorded that way and are included.',
+      'Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: 2 of MgO.',
     ],
     [
       'units recorded wrongly',
@@ -94,7 +100,7 @@ describe('valueNotices', () => {
     [
       'several values in one analysis',
       { variables: [own({ unequalRepeats: 6 })] },
-      '6 analyses record more than one value of MgO without saying how they differ.',
+      'Some analyses record more than one value of a variable without saying how they differ: 6 for MgO.',
     ],
   ])('names %s, and nothing else', (_what, found, notice) => {
     expect(valueNotices(status(), facts(found))).toEqual([notice]);
@@ -110,26 +116,22 @@ describe('valueNotices', () => {
     expect(valueNotices(status([malformed, unreadable]), facts())).toEqual([values, records]);
   });
 
-  it('speaks of each variable by itself', () => {
+  it('names every variable of a kind in one notice', () => {
     const variables = [
       own({ zeros: 1 }),
       own({ variable: 'Ni', zeros: 2 }),
       own({ variable: 'La' }),
     ];
-    const said = valueNotices(status(), facts({ variables }));
-    expect(said).toHaveLength(2);
-    expect(said[0]).toMatch(/^1 value of MgO is zero/);
-    expect(said[1]).toMatch(/^2 values of Ni are zero/);
+    expect(valueNotices(status(), facts({ variables }))).toEqual([
+      'Some values are zero, which may mean "not detected": 1 of MgO, 2 of Ni.',
+    ]);
   });
 
   it.each<[string, AnalysisFacts, ScanStatus['setAside']]>([
     ['a reprint', facts({ reprinted: 1 }), []],
     ['an average', facts({ averages: 1 }), []],
     ['an analysis without a sample ID', facts({ withoutSampleId: 1 }), []],
-    ['a zero', facts({ variables: [own({ zeros: 1 })] }), []],
-    ['a value above the whole', facts({ variables: [own({ aboveWhole: 1 })] }), []],
     ['a unit', facts({ variables: [own({ unlikelyUnits: [{ ...TOO_SMALL, count: 1 }] })] }), []],
-    ['an analysis with two values', facts({ variables: [own({ unequalRepeats: 1 })] }), []],
     ['an unread value', facts(), [{ reason: 'unreadable_number', count: 1 }]],
     ['an unread record', facts(), [{ reason: 'malformed_record', count: 1 }]],
   ])('speaks of %s in the singular', (_what, found, setAside) => {
@@ -183,12 +185,12 @@ describe('max_analyses', () => {
     for (const said of ['max_analyses', '20001', '20000']) expect(notice).toContain(said);
   });
 
-  it('is described with its default, its cap, and the time a read takes', () => {
+  it('is described with its default, its cap, and what a call has time for', () => {
     const { properties } = z.toJSONSchema(z.object({ max_analyses: schema }), { io: 'input' });
     const described = properties?.max_analyses as { description?: string; maximum?: number };
     expect(described.maximum).toBeUndefined();
     expect(described.description).toMatch(/Default 10000\b/);
     expect(described.description).toMatch(/\b20000\b/);
-    expect(described.description).toMatch(/35 seconds.*out of time/);
+    expect(described.description).toMatch(/time for about 6,000 to 10,000 on petdb/);
   });
 });

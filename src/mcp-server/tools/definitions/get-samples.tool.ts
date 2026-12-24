@@ -15,6 +15,7 @@ import { compareText, rankByCount } from '../../../services/measurements/order.j
 import { describeAnalyses, summarize } from '../../../services/measurements/statistics.js';
 import { countPublications } from '../../../services/publications/publication-index.js';
 import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
+import { otherNameHint } from '../../../services/samples/name-parts.js';
 import type {
   Call,
   DatabaseSource,
@@ -26,6 +27,7 @@ import type {
   ScanResult,
 } from '../../../services/types.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
+import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
 import { databaseInput, readFilters } from '../shared/filters.js';
 import { notices, sampleGuidance } from '../shared/notices.js';
@@ -239,7 +241,7 @@ const lineSchema = z
     max: z.number().describe('Largest.'),
     methods: z
       .array(z.string().describe('A method code.'))
-      .describe('Methods, most analyses first.'),
+      .describe('Method codes, most analyses first. CALC marks calculated values.'),
   })
   .describe('One variable in one substance and unit.');
 
@@ -380,12 +382,9 @@ function toLines(
 function toMiss(input: string, miss: Miss, base: ResolvedQuery): ResultOutput {
   if (miss.outcome === 'none') {
     const { database } = base;
-    const [rock, split] = input.split(',').map((part) => part.trim());
     const guidance = [
       sampleGuidance.none({ database, input }),
-      ...(database === 'astromat' && rock && split !== undefined
-        ? [sampleGuidance.split(rock)]
-        : []),
+      ...(database === 'astromat' ? [otherNameHint(input)] : []),
     ].join(' ');
     return { input, found: false, guidance };
   }
@@ -408,17 +407,20 @@ function toMiss(input: string, miss: Miss, base: ResolvedQuery): ResultOutput {
 
 /** What to know about one sample's measurements. Each notice starts with the input it is about. */
 function sampleNotices(
-  { input, query, scan, unread }: FoundReading,
+  { input, profile, query, scan, unread }: FoundReading,
   lines: readonly LineOutput[],
 ): string[] {
+  const aboutPlace = coordinateNotices([{ latitude: profile.latitude, sampleKey: profile.id }]);
   if (!scan) {
-    return [`${input}: ${unread === 'time' ? notices.noTimeToMeasure : notices.tooManyToMeasure}`];
+    const why = unread === 'time' ? notices.noTimeToMeasure : notices.tooManyToMeasure;
+    return [...aboutPlace, why].map((notice) => `${input}: ${notice}`);
   }
   const { analyses, status } = scan;
   const found = new Set(lines.map(({ variable }) => variable));
   const missing = query.variables.map(({ id }) => id).filter((id) => !found.has(id));
   const facts = describeAnalyses(analyses, [...byVariable(analyses).keys()]);
   return [
+    ...aboutPlace,
     ...(missing.length > 0 ? [notices.groupsWithoutValues(missing)] : []),
     // The lines show the rest of what there is to say about each variable.
     ...facts.variables.flatMap(unitNotices),

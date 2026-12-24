@@ -4,6 +4,7 @@
  * @module services/vocabulary/term-aliases
  */
 
+import type { DatabaseId, TermFilter } from '../types.js';
 import { looseForm } from './name-folding.js';
 
 const IRON_METEORITES = [
@@ -51,18 +52,102 @@ const NAMES = new Map(
   ]),
 );
 
-/** Rocks named for where they erupt. No name on record says both, and two filters together do. */
-const BASALT_SETTINGS = new Map(
-  Object.entries({
-    'mid-ocean ridge': ['MORB', 'mid-ocean ridge basalt', 'mid-oceanic ridge basalt'],
-    'ocean island': ['OIB', 'ocean island basalt', 'oceanic island basalt'],
-    'volcanic arc': ['IAB', 'island arc basalt', 'arc basalt', 'volcanic arc basalt'],
-  }).flatMap(([setting, rocks]) => rocks.map((rock) => [looseForm(rock), setting] as const)),
-);
+/** Filters, and what to set each to. */
+type FilterSettings = Readonly<Partial<Record<TermFilter | 'minerals', string>>>;
 
-/** The tectonic setting in a rock's name, as in MORB. */
-export function basaltSetting(input: string): string | undefined {
-  return BASALT_SETTINGS.get(looseForm(input));
+/** Names in common use, by the settings that cover what they mean. */
+function settingsByName(
+  groups: readonly (readonly [settings: FilterSettings, names: readonly string[]])[],
+): ReadonlyMap<string, FilterSettings> {
+  return new Map(
+    groups.flatMap(([settings, names]) => names.map((name) => [looseForm(name), settings])),
+  );
+}
+
+/** A mineral that is recorded under a wider name, and that name. */
+const WIDER_MINERALS = settingsByName([
+  [{ minerals: 'clinopyroxene' }, ['hedenbergite', 'jadeite']],
+  [
+    { minerals: 'garnet' },
+    [
+      'almandine',
+      'andradite',
+      'grossular',
+      'knorringite',
+      'majorite',
+      'pyrope',
+      'spessartine',
+      'uvarovite',
+    ],
+  ],
+  [{ minerals: 'olivine' }, ['fayalite', 'forsterite']],
+  [{ minerals: 'orthopyroxene' }, ['ferrosilite', 'hypersthene']],
+  [{ minerals: 'plagioclase' }, ['andesine', 'bytownite', 'labradorite']],
+]);
+
+/** Rocks named for where they erupt. No name on record says both, and two filters together do. */
+const BASALTS_BY_SETTING = settingsByName([
+  [
+    { sample_types: 'basalt', tectonic_settings: 'mid-ocean ridge' },
+    ['MORB', 'mid-ocean ridge basalt', 'mid-oceanic ridge basalt'],
+  ],
+  [
+    { sample_types: 'basalt', tectonic_settings: 'ocean island' },
+    ['OIB', 'ocean island basalt', 'oceanic island basalt'],
+  ],
+  [
+    { sample_types: 'basalt', tectonic_settings: 'volcanic arc' },
+    ['IAB', 'island arc basalt', 'arc basalt', 'volcanic arc basalt'],
+  ],
+]);
+
+/** Places that a mission went to. Astromat has missions as expeditions, and craters as features. */
+const MISSIONS = settingsByName([
+  [
+    { expeditions: 'APOLLO 11' },
+    ['Apollo 11', 'Mare Tranquillitatis', 'Sea of Tranquility', 'Tranquility Base'],
+  ],
+  [{ expeditions: 'APOLLO 12' }, ['Apollo 12']],
+  [{ expeditions: 'APOLLO 14' }, ['Apollo 14', 'Fra Mauro']],
+  [{ expeditions: 'APOLLO 15' }, ['Apollo 15', 'Hadley-Apennine']],
+  [{ expeditions: 'APOLLO 16' }, ['Apollo 16', 'Descartes', 'Descartes Highlands']],
+  [{ expeditions: 'APOLLO 17' }, ['Apollo 17', 'Taurus-Littrow']],
+  [{ expeditions: "CHANG'E 5" }, ["Chang'e 5"]],
+  [{ expeditions: 'HAYABUSA2' }, ['Hayabusa2', 'Ryugu']],
+  [{ expeditions: 'LUNA 16' }, ['Luna 16', 'Mare Fecunditatis', 'Sea of Fertility']],
+  [{ expeditions: 'LUNA 20' }, ['Luna 20']],
+  [{ expeditions: 'LUNA 24' }, ['Luna 24', 'Mare Crisium', 'Sea of Crises']],
+  [{ expeditions: 'OSIRIS-REX' }, ['OSIRIS-REx', 'Bennu']],
+]);
+
+function settingsFor(
+  database: DatabaseId,
+  filter: string,
+  input: string,
+): FilterSettings | undefined {
+  const name = looseForm(input);
+  if (filter === 'minerals') return WIDER_MINERALS.get(name);
+  // Astromat has no tectonic settings, and PetDB no missions.
+  if (database === 'petdb') return BASALTS_BY_SETTING.get(name);
+  return filter === 'features' ? MISSIONS.get(name) : undefined;
+}
+
+/**
+ * The filters that cover a name the database doesn't have: `sample_types to basalt and
+ * tectonic_settings to mid-ocean ridge` for MORB. Ask only once the name is known to be missing.
+ */
+export function otherSettings(
+  database: DatabaseId,
+  filter: string,
+  input: string,
+): string | undefined {
+  const settings = settingsFor(database, filter, input);
+  return (
+    settings &&
+    Object.entries(settings)
+      .map(([name, value]) => `${name} to ${value}`)
+      .join(' and ')
+  );
 }
 
 /** Names or paths on record that an input means in this filter. Empty when the table has none. */

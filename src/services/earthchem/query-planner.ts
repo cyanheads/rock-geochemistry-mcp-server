@@ -19,12 +19,18 @@ import type {
   VocabularyNode,
   YearRange,
 } from '../types.js';
-import { boundingBox, EARTH_RADIUS_KM, isInPolygon, unwrapRing } from './area-geometry.js';
+import {
+  boundingBox,
+  EARTH_RADIUS_KM,
+  isInPolygon,
+  losesLongitudes,
+  unwrapRing,
+} from './area-geometry.js';
 import { isSendableName, type SearchFilters, type TaxonTerm } from './earthchem-parameters.js';
 
 /** A filter the API can't apply, or applies too loosely. */
 export type LocalCheck =
-  | { readonly area: Extract<Area, { kind: 'near' | 'polygon' }>; readonly check: 'area' }
+  | { readonly area: Area; readonly check: 'area' }
   /** At least one variable's code can't be sent, so none was, and an analysis needs one of them. */
   | { readonly check: 'variables'; readonly variables: readonly ResolvedVariable[] }
   | { readonly check: 'years'; readonly years: YearRange };
@@ -78,9 +84,17 @@ function toAnalysisType({ path: [group, name] }: TaxonTerm) {
   return name === undefined ? { group } : { group, name };
 }
 
+/**
+ * Whether a request for an area also returns samples outside it, which have to be dropped here. An
+ * exact box is left unchecked, since a check makes a page read more analyses.
+ */
+export function returnsMoreThan(area: Area): boolean {
+  return area.kind !== 'bbox' || losesLongitudes(area);
+}
+
 function planChecks({ area, variables, years }: ResolvedQuery): LocalCheck[] {
   const checks: LocalCheck[] = [];
-  if (area && area.kind !== 'bbox') checks.push({ check: 'area', area });
+  if (area && returnsMoreThan(area)) checks.push({ check: 'area', area });
   if (years && years.from !== years.to) checks.push({ check: 'years', years });
   if (variables.some(({ code }) => !isSendableName(code))) {
     checks.push({ check: 'variables', variables });
@@ -144,7 +158,7 @@ export function planSearch(query: ResolvedQuery): QueryPlan {
 
 /**
  * Plans counts under a query's filters. Nothing can be checked on a count, so a circle or polygon
- * counts its bounding box.
+ * counts its bounding box, and an area that reaches latitude 70 counts every longitude.
  *
  * @returns Filters for one request each; the caller adds up the counts by term.
  * @throws `unsupported_filter`, with a recovery from `SCOPED_COUNT_HINTS`, for a year range or a

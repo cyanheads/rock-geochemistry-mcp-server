@@ -21,14 +21,7 @@ import {
   rawRecords,
   scanOptions,
 } from '../../helpers/fake-database.js';
-import {
-  after as answerAfter,
-  finish,
-  hangs,
-  makeCall,
-  status,
-  watch,
-} from '../../helpers/fake-network.js';
+import { answerAfter, finish, hangs, makeCall, status, watch } from '../../helpers/fake-network.js';
 
 const HOUR_MS = 3_600_000;
 

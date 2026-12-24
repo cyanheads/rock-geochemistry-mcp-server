@@ -828,6 +828,81 @@ describe('a basalt named for where it erupts', () => {
   });
 });
 
+describe('a mineral that is recorded under a wider name', () => {
+  const MINERALS = {
+    astromat: recordedVocabulary('astromat-vocabularies-analysistypes'),
+    petdb: recordedVocabulary('petdb-vocabularies-analysistypes'),
+  };
+  const mineralsOf = (database: 'astromat' | 'petdb') => ({
+    database,
+    nodes: MINERALS[database].nodes.filter(
+      ({ path }) => path.length === 2 && path[0] === 'mineral',
+    ),
+  });
+
+  it.each([
+    ['petdb', 'pyrope', 'garnet'],
+    ['petdb', 'Almandine', 'garnet'],
+    ['petdb', 'grossular', 'garnet'],
+    ['petdb', 'labradorite', 'plagioclase'],
+    ['petdb', 'bytownite', 'plagioclase'],
+    ['petdb', 'forsterite', 'olivine'],
+    ['petdb', 'fayalite', 'olivine'],
+    ['petdb', 'hypersthene', 'orthopyroxene'],
+    ['petdb', 'hedenbergite', 'clinopyroxene'],
+    ['astromat', 'pyrope', 'garnet'],
+    ['astromat', 'labradorite', 'plagioclase'],
+  ] as const)('on %s, %s is searched as %s', (database, input, wider) => {
+    const vocabulary = mineralsOf(database);
+    const { data, message } = refusal('minerals', [input], vocabulary);
+    expect(data).toMatchObject({
+      reason: 'unknown_term',
+      recovery: { hint: `Set minerals to ${wider}, then call this tool again.` },
+    });
+    // Not PYRITE, which is close to pyrope in spelling alone.
+    expect(message).not.toContain('Nearest');
+    expect(lookUp('minerals', wider, vocabulary).paths).toEqual([
+      `mineral > ${wider.toUpperCase()}`,
+    ]);
+  });
+
+  it.each(['forsterite', 'fayalite', 'bytownite', 'hedenbergite', 'hypersthene', 'majorite'])(
+    '%s is on record in Astromat, and means itself there',
+    (input) => {
+      expect(lookUp('minerals', input, mineralsOf('astromat')).paths).toEqual([
+        `mineral > ${input.toUpperCase()}`,
+      ]);
+    },
+  );
+});
+
+describe('a place that a mission went to', () => {
+  const FEATURES = recordedVocabulary('astromat-vocabularies-geofeatures-whole');
+
+  it.each([
+    ['Apollo 15', 'APOLLO 15'],
+    ['Hadley\u2013Apennine', 'APOLLO 15'],
+    ['taurus littrow', 'APOLLO 17'],
+    ['Fra Mauro', 'APOLLO 14'],
+    ['Descartes Highlands', 'APOLLO 16'],
+    ['Mare Tranquillitatis', 'APOLLO 11'],
+    ['Chang\u2019e-5', "CHANG'E 5"],
+    ['Ryugu', 'HAYABUSA2'],
+    ['Bennu', 'OSIRIS-REX'],
+    ['Mare Crisium', 'LUNA 24'],
+  ])('%s is no feature, and the error names its expedition', (input, expedition) => {
+    expect(refusal('features', [input], FEATURES).data).toMatchObject({
+      reason: 'unknown_term',
+      recovery: { hint: `Set expeditions to ${expedition}, then call this tool again.` },
+    });
+    expect(lookUp('expeditions', expedition, MISSIONS).paths).toEqual([expedition]);
+  });
+
+  it('is found itself where it is on record', () => {
+    expect(lookUp('features', 'Shorty Crater', FEATURES).paths).toEqual(['CRATER > SHORTY CRATER']);
+  });
+});
+
 it('SNC is the three kinds of Martian meteorite that its letters stand for', () => {
   expect(lookUp('sample_types', 'SNC', METEORITES).paths).toEqual([
     'METEORITE > Achondrite (Differentiated) > Martian > Martian (chassignite)',

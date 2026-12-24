@@ -511,6 +511,38 @@ async function checkSharedNames(client: EarthchemClient): Promise<void> {
 }
 
 /* ------------------------------------------------------------------ */
+/* Boxes                                                               */
+/* ------------------------------------------------------------------ */
+
+async function checkBoxes(client: EarthchemClient): Promise<void> {
+  await group('petdb boxes', async () => {
+    const outside = async (south: number, north: number) => {
+      await pause(PAUSE_MS);
+      const boundingBox = { west: -19, south, east: -18, north };
+      const { entries } = await client.locationSamples({ boundingBox }, newCall());
+      const longitudes = entries.flatMap(({ samples }) =>
+        samples.flatMap(({ sampleGeometry }) => sampleGeometry?.longitude ?? []),
+      );
+      // A box can return samples up to 0.0004° beyond its eastern edge.
+      const strays = longitudes.filter((longitude) => longitude < -19 || longitude > -17.999);
+      return { all: longitudes.length, strays: strays.length };
+    };
+    const below = await outside(64, 69.9);
+    report(
+      below.all > 0 && below.strays === 0,
+      'one up to 69.9° keeps to its longitudes',
+      `${below.all} samples`,
+    );
+    const beyond = await outside(69.5, 70);
+    report(
+      beyond.strays > 0,
+      'one up to 70° does not, which counts say in a notice',
+      `${beyond.strays} of ${beyond.all} samples outside`,
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ */
 /* Survey of what records hold                                         */
 /* ------------------------------------------------------------------ */
 
@@ -586,7 +618,10 @@ for (const database of ['petdb', 'astromat'] as const) {
   const client = createEarthchemClient(database);
   await checkForms(client);
   await checkLists(client);
-  if (database === 'petdb') await checkSharedNames(client);
+  if (database === 'petdb') {
+    await checkSharedNames(client);
+    await checkBoxes(client);
+  }
   client.dispose();
 }
 await checkNames();

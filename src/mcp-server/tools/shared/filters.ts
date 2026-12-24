@@ -5,6 +5,7 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { losesLongitudes } from '../../../services/earthchem/area-geometry.js';
 import { conflictingFilters, noFilter } from '../../../services/errors.js';
 import { nodePath } from '../../../services/resolved-query.js';
 import {
@@ -323,6 +324,14 @@ export function filterNotices(
   return [
     ...(materialDefaulted ? [notices.materialDefaulted] : []),
     ...(database === 'astromat' && material.kind === 'rock' ? [notices.astromatRockParts] : []),
+    ...(material.kind === 'component' ? [notices.partsAsMinerals] : []),
     ...narrower,
   ];
+}
+
+/** What to say about counts that cover more than the area they were asked for. */
+export function areaCountNotices({ area }: Pick<ResolvedQuery, 'area'>): string[] {
+  if (area === undefined) return [];
+  if (losesLongitudes(area)) return [notices.everyLongitudeCounts];
+  return area.kind === 'bbox' ? [] : [notices.boundingBoxCounts];
 }

@@ -9,9 +9,9 @@ metadata:
 
 ## Scope
 
-Measurements that papers have published, as two databases compiled them. PetDB holds rocks and minerals of Earth: deep for mid-ocean ridges, ocean islands, and mantle rocks, thin for volcanic arcs and continents. Astromat holds lunar samples, meteorites, and asteroid returns. Keyless and read-only.
+Measurements that papers have published, as two databases compiled them. PetDB holds rocks and minerals of Earth, most of all from mid-ocean ridges, then from cratons, rifts, volcanic arcs, and ocean islands. Much that is published on arcs isn't in it. Astromat holds lunar samples, meteorites, and asteroid returns. Keyless and read-only.
 
-Not here: unpublished data, stream sediments and soils of Earth, ore assays, detection limits, and any interpretation of the authors. A paper's argument is in the paper; this server gives its DOI.
+Not here: unpublished data, soils of Earth, detection limits, and any interpretation of the authors. A paper's argument is in the paper; this server gives its DOI.
 
 ## Identifiers
 
@@ -41,6 +41,7 @@ Quote the median with `n_samples` and `n_publications`. Look further when any of
 - **Mean far from the median, or a maximum over 100 times it.** Entry errors are in the data and stay there. Read the extremes with rockchem_search_analyses before believing either end.
 - **A notice about a recorded unit.** Some wt% values are filed as ppm, and the reverse. They pull medians too. Leave that unit out in SQL (`reported_unit`), and say so.
 - **A minimum thousands of times below the median**, without such a notice. The same mistake, made on values that share their unit with right ones.
+- **One paper far from all others.** Columns get mixed up at entry too: an `FeO` of 0.2 wt% in basalt glass is no iron content. `group_by` publication shows it, and so does the rest of the analysis.
 - **Many zeros in a trace element.** Zero often stands for "not detected", so the median is too low and the lowest values mean nothing.
 - **One sample behind a row.** A much-studied meteorite can fill a group by itself. `per` analysis shows the scatter, and it says nothing about the group.
 - **A scan that is `sampled`.** The figures are estimates. Narrow the filters if the answer depends on the third digit.
@@ -50,12 +51,12 @@ Quote the median with `n_samples` and `n_publications`. Look further when any of
 
 An empty result says that these filters together match nothing. Rule out, in this order:
 
-1. The name. rockchem_list_terms with part of it: places are filed under their type, and a seamount, its volcano, and its island can be separate entries. `similar_not_included` lists near misses.
-2. The material. Minerals, inclusions, and parts of meteorites are left out unless asked for.
+1. The name. rockchem_list_terms with part of it: places are filed under their type, and one place can have several entries: a seamount, its volcano, and its island, or a kimberlite pipe and the district it is in. Samples of a pipe can be under either, so ask for both. `similar_not_included` lists near misses.
+2. The material. rockchem_summarize_values, rockchem_build_sample_table, and rockchem_search_analyses read rock unless told otherwise, so minerals, inclusions, and parts of meteorites are left out there.
 3. The variable. rockchem_list_terms with field variables, the same filters, and the same material shows what was measured there, and iron or an isotope ratio may be under another form.
 4. The database. Rocks from space are only in Astromat.
 
-If all four hold, say that the compilation has no such data. Neither database holds every paper, and PetDB has little from arcs.
+If all four hold, say that the compilation has no such data. Neither database holds every paper.
 
 ### Before treating values as independent
 
@@ -68,11 +69,11 @@ If all four hold, say that the compilation has no such data. Neither database ho
 
 **From a sample name to its data.** rockchem_get_samples. When several samples have the name, choose by `parent`, not by order, and carry the ID from there on.
 
-**A reference value for one rock.** Ask for `material` whole_rock and the one sample, with rockchem_build_sample_table and `per` analysis, so that each row is one determination with its laboratory, method, and paper. Set aside, by name: reprints (already out), averages, calculated values (method `CALC`), and leachates or residues. On Astromat, splits of one rock are analyses of one sample. Give the median and the range, and list what you left out.
+**A reference value for one rock.** Ask for `material` whole_rock and the one sample, with rockchem_build_sample_table and `per` analysis, so that each row is one determination with its laboratory, method, and paper. Set aside, by name: reprints (already out), averages, calculated values (method `CALC`), and leachates or residues. On Astromat, splits of one rock are analyses of one sample. `comment` on some analyses says how the sample was dissolved, which matters where minerals such as chromite and zircon can survive an acid. Give the median and the range, and list what you left out.
 
 **Isotopes beside oxides.** The two are usually separate analyses, and often of separate samples. Read `samples_with_all` first. A row `per` sample may join two papers, which is sound for a hand sample and not for minerals. Regroup by `parent` only when the parent is a hand sample or a small core, never for a dredge haul.
 
-**A map or a profile.** rockchem_build_sample_table carries coordinates, so bands of latitude and the gaps between them come from SQL. An empty band is a place nobody sampled, or one that isn't compiled.
+**A map or a profile.** rockchem_build_sample_table carries coordinates, so bands of latitude and the gaps between them come from SQL. An empty band is a place nobody sampled, or one that isn't compiled. Leave out a latitude beyond 90 degrees, which is a pair swapped on record.
 
 ### SQL on a staged table
 
@@ -85,8 +86,8 @@ One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), wi
 | A ratio, one per sample | `median(Sr / nullif(Y, 0))`, only over rows that have both |
 | Rocks of comparable silica | `WHERE SiO2 BETWEEN 55 AND 70` |
 | Values without zeros | `median(Ni) FILTER (WHERE Ni > 0)`, with the count of zeros beside it |
-| Each paper counted once | median by `publication` first, then the median of those |
-| Without a suspect unit | on `measurements_…`: `WHERE NOT (variable = 'K2O' AND reported_unit = 'ppm')`, then a median by `sample_key` |
+| Each paper counted once | on `measurements_…`: `SELECT median(m) FROM (SELECT median(value) AS m FROM measurements_… WHERE variable = 'MgO' AND value IS NOT NULL AND repeats_analysis IS NULL GROUP BY citation_number)` |
+| One variable without a suspect unit | `SELECT median(m) FROM (SELECT median(value) AS m FROM measurements_… WHERE variable = 'K2O' AND reported_unit IS DISTINCT FROM 'ppm' AND value IS NOT NULL AND repeats_analysis IS NULL GROUP BY sample_key)` |
 | A correlation | `corr(MgO, Ni)` with `count(*) FILTER (WHERE MgO IS NOT NULL AND Ni IS NOT NULL)` |
 | Two places side by side | build one table for each on one canvas, then `UNION ALL` with a label |
 
@@ -94,4 +95,4 @@ The names of some columns differ from their variables: `As` becomes `As__TE`, be
 
 ## Citing
 
-Name the database with its access date, the filters, and the source papers. A value goes with its own paper, not only with the database: `citation` lists the papers by number of analyses, and rockchem_search_publications gives the rest of a reference.
+Name the database with its access date, the filters, and the source papers. A value goes with its own paper, not only with the database: `citation` lists the 25 papers with most analyses and gives the number of all in `publication_count`. rockchem_search_publications with the same filters lists every one, with the rest of its reference.

@@ -27,7 +27,7 @@ import {
 } from '../../../helpers/fake-database.js';
 import {
   type Answer,
-  after,
+  answerAfter,
   finish,
   hangs,
   json,
@@ -955,7 +955,7 @@ describe('a scan that reads part of the matches', () => {
 
   it.each<[string, NonNullable<FakeDatabaseOptions['search']>]>([
     // A call has 50 s, and a page starts only with time left for one half as slow again.
-    ['a first page that leaves no time for the next', (page) => after(25_000, page)],
+    ['a first page that leaves no time for the next', (page) => answerAfter(25_000, page)],
     ['a second page that never comes', (page, index) => (index === 0 ? page : hangs)],
   ])('ends with what it has at %s', async (_when, search) => {
     // Made up: 7.00 to 7.99, twenty times each.
@@ -1047,7 +1047,7 @@ describe('units', () => {
       ['ng', '3'],
     ]);
     expect(notices).toEqual([
-      'La has values in units that cannot be converted to each other, shown as separate rows.',
+      'These have values in units that cannot be converted to each other, shown as separate rows: La.',
     ]);
   });
 
@@ -1185,6 +1185,29 @@ describe('iron', () => {
     expect((await summarize(elsewhere)).notices).toEqual([FORMS]);
   });
 
+  it('is counted at every longitude for a box that reaches latitude 70, and says so', async () => {
+    const places = [
+      [167, -77.5],
+      [-126, -77],
+    ];
+    useDatabase({
+      analyses: rawRecords(2, (index) => ({
+        sampleGeometry: { coordinates: places[index] },
+        variables: [rawValue('FeO', 9 + index)],
+      })),
+      other: holding(HELD),
+    });
+    const bbox = { west: 165, south: -79, east: 170, north: -77 };
+    const { data, notices } = await summarize({ ...IRON, bbox });
+    // The database returned both analyses, and one is in the box.
+    expect(data.scan[0]).toMatchObject({ analyses_used: 1, filtered_here: ['bbox'] });
+    expect(data.statistics[0]).toMatchObject({ median: 9, n: 1 });
+    expect(notices).toEqual([
+      FORMS,
+      'iron_forms: Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.',
+    ]);
+  });
+
   it.each([
     ['a range of years', { year_from: 1_990, year_to: 2_020 }],
     ['a variable that cannot be sent', { variables: ['FeO', 'OL[MODE]'] }],
@@ -1313,10 +1336,12 @@ describe('notices', () => {
     await expect(said({ ...input, limit: 1 }, analyses)).resolves.toEqual([SEVERAL_SINGLES]);
   });
 
-  it('reprints and averages, as recorded for Apollo 15555', async () => {
+  it('reprints, averages, and a calculated value, as recorded for Apollo 15555', async () => {
     await expect(said({ ...APOLLO_MGO, per: 'analysis' }, APOLLO)).resolves.toEqual([
       "3 analyses repeat an earlier paper's analysis of the same sample and were counted once. rockchem_search_analyses still lists them.",
       '2 of the analyses are recorded as averages, which may summarize others counted here.',
+      // Klaver, 2021: a composition corrected for lost olivine.
+      'Some values are calculated, not measured (method CALC): 1 of MgO.',
     ]);
   });
 
@@ -1335,13 +1360,32 @@ describe('notices', () => {
 
   it('values are zero', async () => {
     await expect(said(MGO, withMgO([0], [0], [6], [7], [8]))).resolves.toEqual([
-      '2 values of MgO are zero and may mean "not detected".',
+      'Some values are zero, which may mean "not detected": 2 of MgO.',
+    ]);
+  });
+
+  it('values are calculated', async () => {
+    // Klaver, 2021 gives 15555 a composition corrected for lost olivine, beside the measured ones.
+    const calculated = { ...rawValue('MgO', 16.15), methodCode: 'CALC' };
+    const analyses = recordsOf([calculated, { ...rawValue('MgO', 11.3), methodCode: 'XRF' }]);
+    await expect(said(MGO, analyses)).resolves.toEqual([
+      'Some values are calculated, not measured (method CALC): 1 of MgO.',
+    ]);
+  });
+
+  it('several variables have one thing to say, once', async () => {
+    const analyses = rawRecords(2, (index) => ({
+      variables: [rawValue('MgO', 0), rawValue('SiO2', index), rawValue('CaO', 9)],
+    }));
+    const input = { ...MGO, variables: ['MgO', 'SiO2', 'CaO'] };
+    await expect(said(input, analyses)).resolves.toEqual([
+      'Some values are zero, which may mean "not detected": 2 of MgO, 1 of SiO2.',
     ]);
   });
 
   it('the largest is over 100 times the median, and not when it is 100 times', async () => {
     const FAR =
-      'The largest MgO value is over 100 times the median, so prefer the median to the mean.';
+      'Prefer the median to the mean for MgO: the largest value is over 100 times the median.';
     await expect(said(MGO, withMgO([0.05], [0.05], [5.1]))).resolves.toEqual([FAR]);
     await expect(said(MGO, withMgO([0.05], [0.05], [5]))).resolves.toEqual([]);
     // Nothing is a multiple of a median of zero.
@@ -1350,7 +1394,7 @@ describe('notices', () => {
 
   it('values exceed 100 wt%, in either unit, and not at 100', async () => {
     await expect(said(MGO, withMgO([100], [101], [250]))).resolves.toEqual([
-      '2 values of MgO exceed 100 wt%, which no composition can. They are recorded that way and are included.',
+      'Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: 2 of MgO.',
     ]);
     const nickel = [900_000, 1_000_000, 1_200_000, 1_300_000];
     await expect(
@@ -1359,13 +1403,13 @@ describe('notices', () => {
         recordsOf(nickel.map((value) => valueIn('Ni', value, 'ppm', 'TE'))),
       ),
     ).resolves.toEqual([
-      '2 values of Ni exceed 100 wt%, which no composition can. They are recorded that way and are included.',
+      'Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: 2 of Ni.',
     ]);
   });
 
   it('one analysis has several values, unless they are equal', async () => {
     await expect(said(MGO, withMgO([7, 8], [6, 9], [5, 5], [7]))).resolves.toEqual([
-      '2 analyses record more than one value of MgO without saying how they differ.',
+      'Some analyses record more than one value of a variable without saying how they differ: 2 for MgO.',
     ]);
   });
 
@@ -1448,7 +1492,7 @@ describe('an empty result', () => {
       citation: [{ publications: [], publication_count: 0 }],
     });
     expect(notices).toEqual([
-      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
     ]);
   });
 
@@ -1456,7 +1500,7 @@ describe('an empty result', () => {
     useDatabase({ other: countsOf(() => 1_200) });
     const { notices } = await summarize({ ...INPUT, variables: ['Os', 'Ir'] });
     expect(notices).toEqual([
-      'These filters match data, but none for Os, Ir. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.',
+      'These filters match data, but none for Os, Ir. rockchem_list_terms with field variables, the same filters, and material rock lists what was measured.',
     ]);
   });
 
@@ -2034,7 +2078,7 @@ describe('failures', () => {
   it('too_broad on Astromat when time runs out, since the part read is one end of the list', async () => {
     useDatabase({
       analyses: rawRecords(2_001),
-      search: (page, index) => (index === 0 ? after(25_000, page) : page),
+      search: (page, index) => (index === 0 ? answerAfter(25_000, page) : page),
     });
     const failure = await fail({ ...LUNAR, sample_types: ['LUNAR'] });
     expectFailure(failure, TOO_BROAD);

@@ -47,7 +47,7 @@ export const stalls: Answer = ({ signal }) => {
 };
 
 /** Gives an answer after a delay. */
-export function after(milliseconds: number, answer: Response): Answer {
+export function answerAfter(milliseconds: number, answer: Response): Answer {
   return async ({ signal }) => {
     const wait = new Promise((resolve) => setTimeout(resolve, milliseconds));
     await Promise.race([wait, untilAborted(signal)]);

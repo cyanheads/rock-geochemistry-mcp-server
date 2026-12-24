@@ -91,6 +91,7 @@ const COLUMNS_BY_UNIT: Readonly<Record<PerUnit, readonly StagedColumn<RowSource>
     { name: 'material', type: 'VARCHAR', read: ofAnalysis((row) => row.material) },
     { name: 'laboratory', type: 'VARCHAR', read: ofAnalysis((row) => row.laboratory) },
     { name: 'is_average', type: 'BOOLEAN', read: ofAnalysis((row) => row.isAverage) },
+    { name: 'comment', type: 'VARCHAR', read: ofAnalysis((row) => row.comment) },
     {
       name: 'citation_number',
       type: 'INTEGER',

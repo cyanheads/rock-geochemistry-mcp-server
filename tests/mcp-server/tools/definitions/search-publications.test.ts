@@ -45,6 +45,8 @@ const STARTED_AT = Date.parse('2026-12-23T12:00:00Z');
 const NOTHING =
   'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing.';
 const BOUNDING_BOX = "Counts cover the area's bounding box.";
+const EVERY_LONGITUDE =
+  'Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.';
 
 /** Every recorded paper of PetDB: newest first, then by citation number. */
 const NEWEST_FIRST = [
@@ -561,6 +563,13 @@ describe('what the papers measured', () => {
     expect((await search({ bbox })).notices).toEqual([]);
   });
 
+  it('in an area that reaches latitude 70 counts every longitude, and says so', async () => {
+    usePapers({ titles: LOIHI_TITLES });
+    const box = await search({ bbox: { west: 165, south: -79, east: 170, north: -77 } });
+    expect(box.notices).toEqual([EVERY_LONGITUDE]);
+    expect(box.seen).toContain(EVERY_LONGITUDE);
+  });
+
   it('names a title that the list of papers lacks', async () => {
     const strange = 'A | *NEW* PAPER';
     usePapers({ titles: [...LOIHI_TITLES, titled(strange, 7)] });
@@ -701,7 +710,10 @@ describe('notes on methods', () => {
     ]);
     const later = ['55', '251', '1591', '3761', '4811'];
     expect(data.methods_deferred).toEqual(later);
-    expect(notices).toEqual([expect.stringContaining(later.join(', '))]);
+    // The list has the numbers, up to 495 of them, so the notice doesn't repeat them.
+    expect(notices).toEqual([
+      'Method notes cover the first papers of the page. For those in methods_deferred, call again with publication, or with limit and offset.',
+    ]);
     expect(seen).toContain(`methods_deferred: ${later.join(', ')}`.replace(':', ':**'));
     expect(methodRequests()).toHaveLength(5);
   });

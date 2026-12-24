@@ -77,6 +77,34 @@ describe('a mineral', () => {
   it('without a name says so', () => {
     expect(substance({ analysisType: 'Mineral Analysis' })).toBe('unspecified mineral');
   });
+
+  // Astromat records each of these pairs, the first for acid leachates of Orgueil.
+  it.each(['LEACHATE', 'RESIDUE', 'MATRIX', 'SEPARATE', 'PRESOLAR GRAIN', 'CHONDRULE'])(
+    'recorded as INDETERMINATE in a %s goes by that part',
+    (analyzedMaterialName) => {
+      const recordedAs = { analysisType: 'Mineral Analysis', analyzedMaterialName };
+      expect(substance({ ...recordedAs, mineralName: 'INDETERMINATE' })).toBe(analyzedMaterialName);
+      expect(substance({ ...recordedAs, mineralName: undefined })).toBe(analyzedMaterialName);
+      expect(substance({ ...recordedAs, mineralName: 'OLIVINE' })).toBe('OLIVINE');
+    },
+  );
+
+  it('recorded as INDETERMINATE and as nothing more stays so', () => {
+    const recordedAs = { analysisType: 'Mineral Analysis', mineralName: 'INDETERMINATE' };
+    expect(substance({ ...recordedAs, analyzedMaterialName: 'MINERAL' })).toBe('INDETERMINATE');
+    expect(substance(recordedAs)).toBe('INDETERMINATE');
+  });
+
+  it('keeps the recorded name beside the part', () => {
+    const material = classifyMaterial(
+      fields({
+        analysisType: 'Mineral Analysis',
+        analyzedMaterialName: ' Leachate',
+        mineralName: 'INDETERMINATE',
+      }),
+    );
+    expect(material).toEqual({ kind: 'mineral', mineral: 'INDETERMINATE', part: 'Leachate' });
+  });
 });
 
 describe('an inclusion', () => {

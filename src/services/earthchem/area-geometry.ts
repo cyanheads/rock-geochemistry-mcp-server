@@ -22,6 +22,9 @@ const BOX_MARGIN_DEG = 1e-6;
 /** Decimals that keep the margin and drop the noise of binary arithmetic. */
 const BOX_DECIMALS = 6;
 
+/** From this latitude on, north and south, the API ignores the longitudes of a box. */
+const POLAR_LATITUDE = 70;
+
 /** How far from an edge a point still counts as on it, about 0.1 mm. */
 const ON_EDGE_DEG = 1e-9;
 
@@ -142,4 +145,14 @@ export function boundingBox(area: Area): BoundingBox {
     east: isWholeCircle ? 180 : round(wrapLongitude(east)),
     north: round(Math.min(90, edges.north + BOX_MARGIN_DEG)),
   };
+}
+
+/**
+ * Whether the API ignores the longitudes of an area's box. It does so for the whole box as soon as
+ * an edge touches latitude 70, and then returns and counts samples all around the globe.
+ */
+export function losesLongitudes(area: Area): boolean {
+  const { east, north, south, west } = boundingBox(area);
+  const takesEveryLongitude = west === -180 && east === 180;
+  return !takesEveryLongitude && (north >= POLAR_LATITUDE || south <= -POLAR_LATITUDE);
 }

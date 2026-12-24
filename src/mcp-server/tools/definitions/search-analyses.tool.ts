@@ -12,6 +12,7 @@ import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import type { Measurement, ReducedAnalysis } from '../../../services/types.js';
 import { decodeCursor, encodeCursor } from '../shared/analysis-cursor.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
+import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit } from '../shared/count-limit.js';
 import { explainEmpty } from '../shared/empty-result.js';
 import {
@@ -83,7 +84,10 @@ const valueSchema = z
       .optional()
       .describe('Reported uncertainty, as text. Its unit is not reliably recorded.'),
     deviation_type: z.string().optional().describe('Kind of uncertainty, as recorded.'),
-    method: z.string().optional().describe('Method code, such as EMP or XRF.'),
+    method: z
+      .string()
+      .optional()
+      .describe('Method code, such as EMP or XRF. CALC marks a calculated value.'),
     laboratory: z.string().optional().describe('Laboratory that made the measurement.'),
     problem: z
       .enum(['not_a_number', 'ambiguous_comma', 'disagrees_with_source'])
@@ -439,6 +443,9 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
               : notices.noMoreAnalyses,
           ]
         : []),
+      ...coordinateNotices(
+        analyses.map(({ sample }) => ({ latitude: sample.latitude, sampleKey: sample.key })),
+      ),
       ...(malformed > 0 ? [notices.malformedRecords(malformed)] : []),
     ];
     if (said.length > 0) ctx.enrich({ notices: said });

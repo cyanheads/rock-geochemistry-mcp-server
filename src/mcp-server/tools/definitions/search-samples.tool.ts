@@ -9,6 +9,7 @@ import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import type { ListedSample, SampleListing } from '../../../services/types.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
+import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
 import {
   filterAliases,
@@ -259,6 +260,9 @@ export const searchSamples = tool('rockchem_search_samples', {
       ...(samples.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: samples.length })]
         : []),
+      ...coordinateNotices(
+        page.map(({ latitude, id, names }) => ({ latitude, sampleKey: id ?? names.join('; ') })),
+      ),
       ...gapNotices(listing),
     ];
     if (said.length > 0) ctx.enrich({ notices: said });

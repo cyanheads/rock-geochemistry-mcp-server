@@ -70,10 +70,19 @@ const NOTHING_READ = { analysesRead: 0, filteredHere: [] } as const;
 
 const GENERAL =
   'No analyses match all filters together. Remove one, or call rockchem_list_terms with field variables and fewer filters to see what exists.';
-const blaming = (filter: string, advice = 'remove it') =>
-  `No analyses match all filters together. ${filter} is the most restrictive; ${advice}, or call rockchem_list_terms with field variables and the other filters${filter === 'material' ? '' : ', and the material shown in resolved,'} to see what exists.`;
-const without = (variables: string) =>
-  `These filters match data, but none for ${variables}. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.`;
+/** Set `material` where the search covered less than every material. */
+const blaming = (filter: string, advice = 'remove it', material?: string) => {
+  const listed = material
+    ? `, the other filters, and material ${material}`
+    : ' and the other filters';
+  return `No analyses match all filters together. ${filter} is the most restrictive; ${advice}, or call rockchem_list_terms with field variables${listed} to see what exists.`;
+};
+const without = (variables: string, material?: string) => {
+  const listed = material
+    ? `, the same filters, and material ${material}`
+    : ' and the same filters';
+  return `These filters match data, but none for ${variables}. rockchem_list_terms with field variables${listed} lists what was measured.`;
+};
 
 /** Glass from Iceland, classified as harzburgite, by one laboratory. */
 const THREE_NAMES: ResolvedQuery = query({
@@ -114,11 +123,13 @@ describe('the most restrictive filter', () => {
     [
       'material',
       'set it to any',
+      undefined,
       { kind: 'inclusion', given: [], nodes: [node(['inclusion'], { isBranch: true })] },
     ],
     [
       'minerals',
       'replace it with material any',
+      'mineral',
       {
         kind: 'mineral',
         given: [term('zircon', ['mineral', 'ZIRCON'])],
@@ -127,11 +138,11 @@ describe('the most restrictive filter', () => {
     ],
   ] as const)(
     'says how to do without %s where leaving it out means rock',
-    async (filter, advice, material) => {
+    async (filter, advice, listed, material) => {
       const { source } = counting((left) => (left.includes(filter) ? [] : MAJOR));
       const scope = query({ ...THREE_NAMES, material });
       await expect(explainEmpty(source, scope, NOTHING_READ, makeCall())).resolves.toBe(
-        blaming(filter, advice),
+        blaming(filter, advice, listed),
       );
     },
   );

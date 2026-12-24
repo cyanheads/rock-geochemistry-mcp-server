@@ -43,6 +43,8 @@ const { ValidationError } = JsonRpcErrorCode;
 /** What the design words, once for every tool. */
 const APPROXIMATE = 'Counts are values, not analyses or samples, and are approximate.';
 const BOXED = "Counts cover the area's bounding box.";
+const EVERY_LONGITUDE =
+  'Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.';
 const NO_DATA = 'No data matches these filters. Remove one and call again.';
 const ONLY_WITH_DATA =
   'Only names with data under the filters were searched. Leave the filters out to search every name.';
@@ -683,6 +685,23 @@ describe('counts under filters', () => {
     expect(box.notices).toEqual([APPROXIMATE]);
   });
 
+  it('of an area that reaches latitude 70 cover every longitude, and say so', async () => {
+    useDatabase((_field, { boundingBox }) =>
+      boundingBox ? vocabulary(['igneous', 9]) : undefined,
+    );
+    const ross = { west: 165, south: -79, east: 170, north: -77 };
+    const box = await list({ field: 'sample_types', bbox: ross });
+    expect(box.notices).toEqual([APPROXIMATE, EVERY_LONGITUDE]);
+    const near = await list({
+      field: 'sample_types',
+      near: { latitude: 71, longitude: -8, radius_km: 50 },
+    });
+    expect(near.notices).toEqual([APPROXIMATE, EVERY_LONGITUDE]);
+    const antarctica = { west: -180, south: -90, east: 180, north: -60 };
+    const whole = await list({ field: 'sample_types', bbox: antarctica });
+    expect(whole.notices).toEqual([APPROXIMATE]);
+  });
+
   it('say which name was used where the only one that fits says more', async () => {
     useDatabase((field, { geoFeatures }) =>
       field === 'taxons' && geoFeatures ? vocabulary(['igneous', 9]) : undefined,
@@ -751,6 +770,38 @@ describe('the filter of the listed field itself', () => {
   });
 });
 
+describe('a common name that other names on record cover', () => {
+  it.each([
+    ['petdb', 'minerals', 'pyrope', 'minerals to garnet'],
+    ['petdb', 'minerals', 'Forsterite', 'minerals to olivine'],
+    [
+      'petdb',
+      'sample_types',
+      'MORB',
+      'sample_types to basalt and tectonic_settings to mid-ocean ridge',
+    ],
+    ['astromat', 'features', 'Apollo 15', 'expeditions to APOLLO 15'],
+    ['astromat', 'features', 'Taurus\u2013Littrow', 'expeditions to APOLLO 17'],
+  ])('is given on %s for %s %s', async (database, field, query, settings) => {
+    const { data, notices } = await list({ database, field, query });
+    expect(data.terms).toEqual([]);
+    expect(notices).toEqual([
+      `No ${field} name contains ${query}. Try one word or a broader term.`,
+      `For ${query}, set ${settings}.`,
+    ]);
+  });
+
+  it('is not given where the name itself is on record', async () => {
+    const { data, notices } = await list({
+      database: 'astromat',
+      field: 'minerals',
+      query: 'forsterite',
+    });
+    expect(data.terms.map(({ term }) => term)).toContain('FORSTERITE');
+    expect(notices).toEqual([APPROXIMATE]);
+  });
+});
+
 describe('entries that stand for no name', () => {
   it.each([
     ['petdb', 'expeditions', 'nr', 3_938_469, 'expedition'],
@@ -771,6 +822,12 @@ describe('entries that stand for no name', () => {
     // There is data, so the filters aren't what is wrong.
     expect(notices).toHaveLength(1);
     expect(notices[0]).toMatch(/42 values have no laboratory on record/);
+  });
+
+  it('are not mentioned when a query finds no name', async () => {
+    const { data, notices } = await list({ field: 'expeditions', query: 'zzqx' });
+    expect(data.terms).toEqual([]);
+    expect(notices).toEqual(['No expeditions name contains zzqx. Try one word or a broader term.']);
   });
 
   it('are no matter for the names of other fields', async () => {

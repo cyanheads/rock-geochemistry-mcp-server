@@ -14,7 +14,7 @@ import { notices } from './notices.js';
 export const maxAnalysesLimit = countLimit({
   name: 'max_analyses',
   counts:
-    'Analyses to read at most. When more match, petdb answers from this many of them, and astromat or a call with several samples fails as too_broad. Reading 10,000 takes about 35 seconds, and a larger read may run out of time first',
+    'Analyses to read at most. When more match, petdb answers from this many of them, and astromat or a call with several samples fails as too_broad. A call has time for about 6,000 to 10,000 on petdb, whatever is set here, and answers from those it read',
   default: 10_000,
   cap: MAX_SCAN_ANALYSES,
 });
@@ -23,6 +23,14 @@ export const maxAnalysesLimit = countLimit({
 export function unitNotices({ unlikelyUnits, variable }: VariableFacts): string[] {
   return unlikelyUnits.map((found) => notices.unlikelyUnit({ ...found, variable }));
 }
+
+/** The facts that are a count for each variable. One notice names every variable of a kind. */
+const COUNTED = {
+  aboveWhole: notices.aboveWhole,
+  calculated: notices.calculated,
+  unequalRepeats: notices.unequalRepeats,
+  zeros: notices.zeros,
+} as const;
 
 /**
  * The notices about a scan's values that read alike in any tool.
@@ -34,21 +42,21 @@ export function valueNotices(status: ScanStatus, facts: AnalysisFacts): string[]
   const setAside = new Map(status.setAside.map(({ count, reason }) => [reason, count]));
   const unreadable = setAside.get('unreadable_number') ?? 0;
   const malformed = setAside.get('malformed_record') ?? 0;
+  const counted = (kind: keyof typeof COUNTED) => {
+    const counts = variables.flatMap(({ [kind]: count, variable }) =>
+      count > 0 ? [{ count, variable }] : [],
+    );
+    return counts.length > 0 ? [COUNTED[kind](counts)] : [];
+  };
   return [
     ...(reprinted > 0 ? [notices.reprinted(reprinted)] : []),
     ...(averages > 0 ? [notices.averages(averages)] : []),
+    ...counted('calculated'),
     ...(withoutSampleId > 0 ? [notices.withoutSampleId(withoutSampleId)] : []),
-    ...variables.flatMap((own) => {
-      const { aboveWhole, unequalRepeats, variable, zeros } = own;
-      return [
-        ...(zeros > 0 ? [notices.zeros({ count: zeros, variable })] : []),
-        ...(aboveWhole > 0 ? [notices.aboveWhole({ count: aboveWhole, variable })] : []),
-        ...unitNotices(own),
-        ...(unequalRepeats > 0
-          ? [notices.unequalRepeats({ count: unequalRepeats, variable })]
-          : []),
-      ];
-    }),
+    ...counted('zeros'),
+    ...counted('aboveWhole'),
+    ...variables.flatMap(unitNotices),
+    ...counted('unequalRepeats'),
     ...(unreadable > 0 ? [notices.unreadable(unreadable)] : []),
     ...(malformed > 0 ? [notices.malformedRecords(malformed)] : []),
   ];

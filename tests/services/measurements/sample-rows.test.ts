@@ -113,6 +113,7 @@ describe('a row for each analysis', () => {
     const { rows } = table(
       [
         analysed('b', 'A', [mgo(7, { laboratory: 'L1', method: 'EMP' }), mgo(9)], {
+          comment: 'bomb digestion',
           isAverage: true,
           recordedMaterial: 'GLASS',
         }),
@@ -132,6 +133,7 @@ describe('a row for each analysis', () => {
     });
     expect(rows[1]).toMatchObject({
       analysisId: 'b',
+      comment: 'bomb digestion',
       isAverage: true,
       material: 'GLASS',
       values: [{ variable: 'MgO', value: 8, n: 2, min: 7, max: 9 }],

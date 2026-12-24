@@ -15,7 +15,7 @@ import {
   type EarthchemClient,
 } from '@/services/earthchem/earthchem-client.js';
 import {
-  after,
+  answerAfter,
   finish,
   hangs,
   installFakeNetwork,
@@ -239,7 +239,7 @@ describe('the shared queue', () => {
 
   it('has at most two requests open at once', async () => {
     const network = installFakeNetwork();
-    network.otherwise(() => after(6_000, profile()));
+    network.otherwise(() => answerAfter(6_000, profile()));
     const calls = [1, 2, 3].map(() => watch(() => client.sample(SAMPLE_ID, makeCall())));
     await vi.runAllTimersAsync();
     for (const { outcome } of calls) expect((await outcome).value).toMatchObject(found);
@@ -356,7 +356,7 @@ describe('the time budget of the call', () => {
   });
 
   it('does not start a wait that it could not finish', async () => {
-    const network = installFakeNetwork(after(4_000, status(503)), profile());
+    const network = installFakeNetwork(answerAfter(4_000, status(503)), profile());
     const { at, error } = await finish(() =>
       client.sample(SAMPLE_ID, makeCall({ budgetMs: 8_000 })),
     );

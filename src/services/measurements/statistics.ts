@@ -282,6 +282,8 @@ export interface UnlikelyUnit {
 export interface VariableFacts {
   /** Values above 100 wt%, or the same in ppm. */
   readonly aboveWhole: number;
+  /** Values worked out from others, as a melt corrected for lost olivine is. */
+  readonly calculated: number;
   /** Analyses that hold more than one different value of the variable in one unit. */
   readonly unequalRepeats: number;
   /** Units present, most values first. */
@@ -303,6 +305,9 @@ export interface AnalysisFacts {
   /** Analyses whose sample key isn't a sample ID, among those whose values are used. */
   readonly withoutSampleId: number;
 }
+
+/** The method code of a value that wasn't measured. */
+const CALCULATED = 'CALC';
 
 /** The whole in each unit a mass fraction is reported in. */
 const WHOLE = new Map([
@@ -365,6 +370,7 @@ function describeVariable(variable: string, values: readonly AttributedValue[]):
     aboveWhole: values.filter(
       ({ measurement: { unit, value } }) => value > (WHOLE.get(unit) ?? Number.POSITIVE_INFINITY),
     ).length,
+    calculated: values.filter(({ measurement }) => measurement.method === CALCULATED).length,
     unequalRepeats: withSeveral.length,
     units: rankByCount(units).map(([unit]) => unit),
     unlikelyUnits: findUnlikelyUnits(values),

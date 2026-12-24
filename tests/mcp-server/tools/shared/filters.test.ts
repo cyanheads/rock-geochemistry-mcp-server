@@ -483,11 +483,18 @@ describe('what a response says about its filters', () => {
     expect(filterNotices(query(), GIVEN)).toEqual([]);
   });
 
+  it('says where the parts are that component leaves out', () => {
+    const component = query({ database: 'astromat', material: material('component') });
+    expect(filterNotices(component, GIVEN)).toEqual([
+      'astromat files some leachates, residues, separates, and matrix as minerals without a name. Set minerals to INDETERMINATE to read those.',
+    ]);
+  });
+
   it('names the parts that rock leaves out on Astromat, defaulted or chosen, and nowhere else', () => {
     const rock = query({ database: 'astromat' });
     expect(filterNotices(rock, GIVEN)).toEqual([ROCK_PARTS]);
     expect(filterNotices(rock, { materialDefaulted: true })).toEqual([DEFAULTED, ROCK_PARTS]);
-    for (const kind of ['any', 'component', 'glass', 'mineral', 'whole_rock'] as const) {
+    for (const kind of ['any', 'glass', 'mineral', 'whole_rock'] as const) {
       const other = query({ database: 'astromat', material: material(kind) });
       expect(filterNotices(other, GIVEN)).toEqual([]);
     }
@@ -512,11 +519,8 @@ describe('what a response says about its filters', () => {
     ['astromat', 'component', 'components', 'INSOLUBLE ORGANIC MATERIAL'],
   ] as const)('covers the names of %s %ss too', (database, kind, filter, name) => {
     const given = narrower('part', kind, name);
-    const [notice = ''] = filterNotices(
-      query({ database, material: material(kind, given) }),
-      GIVEN,
-    );
-    expect(notice).toContain(`${filter} "part" was read as ${kind} > ${name}`);
+    const said = filterNotices(query({ database, material: material(kind, given) }), GIVEN);
+    expect(said.at(-1)).toContain(`${filter} "part" was read as ${kind} > ${name}`);
   });
 });
 

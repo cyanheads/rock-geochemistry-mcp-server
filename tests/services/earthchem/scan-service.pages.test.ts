@@ -32,13 +32,7 @@ import {
   rawValue,
   resultOf,
 } from '../../helpers/fake-database.js';
-import {
-  after as answerAfter,
-  finish,
-  hangs,
-  makeCall,
-  status,
-} from '../../helpers/fake-network.js';
+import { answerAfter, finish, hangs, makeCall, status } from '../../helpers/fake-network.js';
 import { recorded } from '../../helpers/recorded.js';
 
 const clients: EarthchemClient[] = [];

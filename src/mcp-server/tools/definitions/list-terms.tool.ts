@@ -22,11 +22,12 @@ import {
 } from '../../../services/types.js';
 import { authorsNamed } from '../../../services/vocabulary/author-matching.js';
 import { exactForm } from '../../../services/vocabulary/name-folding.js';
-import { namesMeant } from '../../../services/vocabulary/term-aliases.js';
+import { namesMeant, otherSettings } from '../../../services/vocabulary/term-aliases.js';
 import { expandVariableAlias } from '../../../services/vocabulary/variable-aliases.js';
 import { wordTest } from '../../../services/vocabulary/word-test.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
 import {
+  areaCountNotices,
   filterAliases,
   filterNotices,
   hasFilters,
@@ -355,10 +356,10 @@ export const listTerms = tool('rockchem_list_terms', {
       .filter((term) => !isNamed(term))
       .reduce((sum, { approxValues }) => sum + approxValues, 0);
     const found = words === undefined ? named : answering(field, words, named);
+    const settings = words === undefined ? undefined : otherSettings(query.database, field, words);
     const page = rankTerms(field, found).slice(offset, offset + limit);
     const nextOffset = offset + limit;
 
-    const hasBoxedArea = query.area !== undefined && query.area.kind !== 'bbox';
     const said = [
       ...(notice === undefined ? [] : [notice]),
       ...filterNotices(query, { materialDefaulted: false }),
@@ -367,6 +368,9 @@ export const listTerms = tool('rockchem_list_terms', {
       ...(listed.length > 0 && found.length === 0 && words !== undefined
         ? [
             emptyTexts.noTermsForQuery({ field, query: words }),
+            ...(settings === undefined
+              ? []
+              : [emptyTexts.otherFilters({ query: words, settings })]),
             ...(isScoped ? [emptyTexts.searchedUnderFilters] : []),
           ]
         : []),
@@ -374,8 +378,8 @@ export const listTerms = tool('rockchem_list_terms', {
         ? [notices.pastTheEnd({ offset, total: found.length })]
         : []),
       ...(page.length > 0 ? [notices.approximateCounts] : []),
-      ...(page.length > 0 && hasBoxedArea ? [notices.boundingBoxCounts] : []),
-      ...(unnamed !== undefined && withoutName > 0
+      ...(page.length > 0 ? areaCountNotices(query) : []),
+      ...(unnamed !== undefined && withoutName > 0 && (found.length > 0 || words === undefined)
         ? [notices.unnamedValues({ values: withoutName, what: unnamed })]
         : []),
     ];

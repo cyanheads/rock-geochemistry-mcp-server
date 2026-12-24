@@ -43,6 +43,13 @@ function classifyRock(name: string | undefined): AnalyzedMaterial {
   }
 }
 
+/** What Astromat records in place of a mineral that nobody determined. */
+const UNDETERMINED = 'INDETERMINATE';
+
+function isDetermined(mineral: string | undefined): mineral is string {
+  return mineral !== undefined && mineral.toUpperCase() !== UNDETERMINED;
+}
+
 /**
  * Classifies the material. Parts that Astromat files as rock but that aren't the rock's composition,
  * such as `LEACHATE` and `SEPARATE`, are components. A type this server doesn't know, such as
@@ -57,7 +64,13 @@ export function classifyMaterial(fields: MaterialFields): AnalyzedMaterial {
       return name === undefined ? { kind: 'unrecorded' } : { kind: 'component', name };
     case 'Mineral Analysis': {
       const mineral = recordedName(fields.mineralName);
-      return { kind: 'mineral', ...(mineral !== undefined && { mineral }) };
+      const isPart =
+        !isDetermined(mineral) && name !== undefined && name.toUpperCase() !== 'MINERAL';
+      return {
+        kind: 'mineral',
+        ...(mineral !== undefined && { mineral }),
+        ...(isPart && { part: name }),
+      };
     }
     case 'Inclusion Analysis': {
       const type = recordedName(fields.inclusionType);
@@ -90,8 +103,8 @@ function inclusionName(inclusion: { readonly mineral?: string; readonly type?: s
  * mineral, the component, or the inclusion with its host: `OLIVINE`, `CHONDRULE`,
  * `GLASS inclusion in PLAG`. Names are in capitals, as nearly all are recorded, so that `Native
  * Copper` and `NATIVE COPPER` are one. An inclusion that is a mineral goes by the mineral, so garnet and
- * olivine in diamond stay apart: `GARNET inclusion in DIA`. What the record doesn't name is
- * `unspecified`.
+ * olivine in diamond stay apart: `GARNET inclusion in DIA`. An undetermined mineral goes by the part of
+ * the rock it was taken as, such as `LEACHATE`. What the record doesn't name is `unspecified`.
  */
 export function substanceOf(material: AnalyzedMaterial): string {
   switch (material.kind) {
@@ -101,7 +114,7 @@ export function substanceOf(material: AnalyzedMaterial): string {
     case 'unspecified_rock':
       return ROCK_SUBSTANCE;
     case 'mineral':
-      return material.mineral?.toUpperCase() ?? 'unspecified mineral';
+      return (material.part ?? material.mineral)?.toUpperCase() ?? 'unspecified mineral';
     case 'component':
       return material.name.toUpperCase();
     case 'inclusion': {

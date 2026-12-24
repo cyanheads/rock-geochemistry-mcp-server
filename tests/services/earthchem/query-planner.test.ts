@@ -650,6 +650,30 @@ describe('the checks made here', () => {
     expect(keeps(filters, place(171, 9))).toBe(false);
   });
 
+  it.each([
+    ['north', 1],
+    ['south', -1],
+  ])('keep to the longitudes of a box that reaches latitude 70 %s', (_side, sign) => {
+    const [a, b] = [60 * sign, 78 * sign];
+    const filters = {
+      area: {
+        kind: 'bbox',
+        west: 170,
+        east: -175,
+        south: Math.min(a, b),
+        north: Math.max(a, b),
+      },
+    } satisfies Partial<ResolvedQuery>;
+    expect(checkedFilters(checksOf(filters))).toEqual(['bbox']);
+    expect(keeps(filters, place(-179, 77 * sign))).toBe(true);
+    // Its corner is in it.
+    expect(keeps(filters, place(170, b))).toBe(true);
+    // The database returns these too, the second from below latitude 70.
+    expect(keeps(filters, place(20, 77 * sign))).toBe(false);
+    expect(keeps(filters, place(-60, 62 * sign))).toBe(false);
+    expect(keeps(filters, place())).toBe(false);
+  });
+
   it('drop an analysis without coordinates, for either shape', () => {
     const near = { kind: 'near', longitude: 0, latitude: 0, radiusKm: 2_000 } as const;
     expect(keeps({ area: near }, place(0, 0))).toBe(true);

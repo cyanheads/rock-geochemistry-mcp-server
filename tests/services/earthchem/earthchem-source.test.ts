@@ -345,9 +345,7 @@ describe('one unknown name among several', () => {
           reason: 'unknown_term',
           field: 'samples',
           input: NOTHING,
-          recovery: {
-            hint: 'Call rockchem_search_samples with part of the name as name, then use an id it returns. Lunar samples and meteorites need database astromat.',
-          },
+          recovery: { hint: expect.stringContaining('rockchem_search_samples') },
         },
       });
     },

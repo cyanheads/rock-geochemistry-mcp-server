@@ -14,7 +14,7 @@ import {
 } from '@/services/earthchem/earthchem-client.js';
 import { createScanService } from '@/services/earthchem/scan-service.js';
 import { createListingCache, createSampleService } from '@/services/samples/sample-service.js';
-import type { DatabaseId, ResolvedQuery, SampleListing } from '@/services/types.js';
+import type { Area, DatabaseId, ResolvedQuery, SampleListing } from '@/services/types.js';
 import { createVocabularyService } from '@/services/vocabulary/vocabulary-service.js';
 import { node, query, term, variable } from '../../helpers/builders.js';
 import { hexId, rawRecords } from '../../helpers/fake-database.js';
@@ -632,6 +632,32 @@ describe('an area', () => {
     ] as const;
     const { samples } = await list({ area: { kind: 'polygon', points } });
     expect(samples.map(({ names: [name] }) => name)).toEqual(['S-4', 'S-3']);
+  });
+});
+
+describe('a box that reaches latitude 70', () => {
+  // Made up, as the database answers such a box: samples of every longitude.
+  const everyLongitude = [
+    locationEntry('P', [
+      { id: 'ross', name: 'S-1', position: [167.2, -77.5], values: 5 },
+      { id: 'edge', name: 'S-2', position: [170, -79], values: 4 },
+      { id: 'byrd', name: 'S-3', position: [-126, -77], values: 90 },
+      { id: 'nowhere', name: 'S-4', position: null, values: 50 },
+    ]),
+  ];
+  const namesIn = async (area: Extract<Area, { kind: 'bbox' }>) => {
+    const { list } = setUp('petdb', { locations: everyLongitude });
+    return (await list({ area })).samples.map(({ names: [name] }) => name);
+  };
+
+  it('lists the samples between its longitudes only', async () => {
+    const area = { kind: 'bbox', west: 165, south: -79, east: 170, north: -77 } as const;
+    expect(await namesIn(area)).toEqual(['S-1', 'S-2']);
+  });
+
+  it('and takes every longitude lists what the database returns', async () => {
+    const area = { kind: 'bbox', west: -180, south: -90, east: 180, north: -60 } as const;
+    expect(await namesIn(area)).toEqual(['S-3', 'S-4', 'S-1', 'S-2']);
   });
 });
 

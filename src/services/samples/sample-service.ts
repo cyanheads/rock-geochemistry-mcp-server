@@ -13,7 +13,7 @@ import type {
   LookupEntry,
   SampleRecord,
 } from '../earthchem/earthchem-schemas.js';
-import { distanceKm, isInArea, planSearch } from '../earthchem/query-planner.js';
+import { distanceKm, isInArea, planSearch, returnsMoreThan } from '../earthchem/query-planner.js';
 import type { ScanService } from '../earthchem/scan-service.js';
 import { ambiguousTerm, MAX_SCAN_ANALYSES, unknownTerm } from '../errors.js';
 import { compareText, rankByCount } from '../measurements/order.js';
@@ -41,6 +41,7 @@ import type {
 import { plainText, unaccented } from '../vocabulary/name-folding.js';
 import { MIN_PARTIAL_LENGTH } from '../vocabulary/term-matching.js';
 import { matchName } from '../vocabulary/vocabulary-service.js';
+import { joinedNumber, otherNameHint } from './name-parts.js';
 import { toSampleProfile } from './sample-profile.js';
 
 /** Samples of one database. */
@@ -332,8 +333,7 @@ export function createSampleService(
     const readAt = new Date().toISOString();
     const { complete, entries, limit } = await client.locationSamples(filters, call);
     const samples = toListedSamples(entries, database).filter(({ latitude, longitude }) => {
-      // The request holds the area's bounding box.
-      if (area === undefined || area.kind === 'bbox') return true;
+      if (area === undefined || !returnsMoreThan(area)) return true;
       if (latitude === undefined || longitude === undefined) return false;
       return isInArea({ latitude, longitude }, area);
     });
@@ -479,7 +479,14 @@ export function createSampleService(
       return inputs.map((input, position) => {
         const match = located[position];
         if (!match || match.outcome === 'none') {
-          throw unknownTerm({ database, field: 'samples', input });
+          throw unknownTerm({
+            database,
+            field: 'samples',
+            input,
+            ...(database === 'astromat' && {
+              hint: `${otherNameHint(input)} rockchem_search_samples finds a name by part of it.`,
+            }),
+          });
         }
         if (match.outcome === 'several') throw ambiguous('samples', input, match.samples);
         return { id: match.id, input, names: match.names };
@@ -495,11 +502,12 @@ export function createSampleService(
 /**
  * The ways a name may be on record, the text itself first. PetDB writes most names with hyphens and
  * single spaces, the range at the end of some with an en dash (`15R1\u201380`), a tab before some of
- * those ranges, and two spaces in many names without one.
+ * those ranges, and two spaces in many names without one. Astromat writes Apollo numbers without the
+ * comma of `15,555`.
  */
 function spellings(name: string, database: DatabaseId): string[] {
   const plain = plainText(name);
-  if (database !== 'petdb') return distinct([name, plain]);
+  if (database !== 'petdb') return distinct([name, plain, joinedNumber(plain)]);
   const withRange = plain.replace(/-(?=[^-]*$)/, '\u2013');
   const tabbed = withRange === plain ? [] : [withRange.replace(' ', '\t')];
   return distinct([name, plain, withRange, plain.replace(' ', '  '), ...tabbed]);

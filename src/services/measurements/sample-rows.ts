@@ -62,6 +62,8 @@ export type SampleRow = RowBase &
     | { readonly nPublications: number; readonly per: 'sample' }
     | {
         readonly analysisId: string;
+        /** Comment on the analysis, which on some says how the sample was dissolved. */
+        readonly comment?: string;
         readonly isAverage?: boolean;
         /** Laboratories behind the row's values, joined with ` | ` when there are several. */
         readonly laboratory?: string;
@@ -204,12 +206,13 @@ function toRow(
     papers.delete(undefined);
     return { ...base, per, nPublications: papers.size };
   }
-  const { analysisId, isAverage, publication, recordedMaterial } = analysis;
+  const { analysisId, comment, isAverage, publication, recordedMaterial } = analysis;
   const laboratories = distinct(values.map(({ measurement }) => measurement.laboratory));
   return {
     ...base,
     per,
     analysisId,
+    ...(comment !== undefined && { comment }),
     ...(isAverage !== undefined && { isAverage }),
     ...(laboratories.length > 0 && { laboratory: laboratories.join(' | ') }),
     ...(recordedMaterial !== undefined && { material: recordedMaterial }),

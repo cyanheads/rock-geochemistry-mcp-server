@@ -40,6 +40,7 @@ import { countLimit, offsetInput } from '../shared/count-limit.js';
 import { explainEmpty } from '../shared/empty-result.js';
 import {
   analysisFilterFields,
+  areaCountNotices,
   filterAliases,
   filterNotices,
   readFilters,
@@ -313,14 +314,14 @@ async function countOtherIron(
 /** @param forms - From {@link countOtherIron}. Empty when iron is recorded in no other form. */
 function ironNotices(
   forms: readonly unknown[] | undefined,
-  { area }: Pick<ResolvedQuery, 'area'>,
+  query: Pick<ResolvedQuery, 'area'>,
 ): string[] {
   if (!forms) return [notices.ironUncounted];
   if (forms.length === 0) return [];
   return [
     notices.ironForms,
     // Named, because the counts in the statistics do keep to the area.
-    ...(area && area.kind !== 'bbox' ? [`iron_forms: ${notices.boundingBoxCounts}`] : []),
+    ...areaCountNotices(query).map((notice) => `iron_forms: ${notice}`),
   ];
 }
 
@@ -544,6 +545,9 @@ function statisticNotices(result: {
     values.some(
       ({ measurement, recordedIn }) => grouping.groupsOf(recordedIn, measurement).length > 1,
     );
+  const inSeveralUnits = facts.variables
+    .filter(({ units }) => units.length > 1)
+    .map(({ variable }) => variable);
   const farMaximum = new Set(
     page.filter(({ max, median }) => median > 0 && max > 100 * median).map((row) => row.variable),
   );
@@ -554,10 +558,8 @@ function statisticNotices(result: {
     ...(mergesRockAndGlass(values, grouping) ? [notices.wholeRockAndGlass] : []),
     ...(overlaps ? [notices.overlappingGroups] : []),
     ...singleSampleNotices(page, rows, per),
-    ...facts.variables.flatMap(({ units, variable }) =>
-      units.length > 1 ? [notices.severalUnits(variable)] : [],
-    ),
-    ...[...farMaximum].map(notices.farMaximum),
+    ...(inSeveralUnits.length > 0 ? [notices.severalUnits(inSeveralUnits)] : []),
+    ...(farMaximum.size > 0 ? [notices.farMaximum([...farMaximum])] : []),
   ];
 }
 

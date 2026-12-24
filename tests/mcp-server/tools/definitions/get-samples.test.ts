@@ -524,14 +524,27 @@ describe('an input that leads to no sample', () => {
     expect(sent().some(([route]) => /^\/samples\/(?!lookup)/.test(route))).toBe(false);
   });
 
-  it('is sent to the name of the rock when it names a split on Astromat', async () => {
+  it.each([
+    ['15555,950', 'A split is recorded under the name of its rock, so try 15555.'],
+    [
+      'A0106-A0107',
+      'Samples analyzed together are recorded under one of them, so try A0106 or A0107.',
+    ],
+    ['ORG 01-01', 'A split is recorded under the name of its rock or meteorite, so try that name.'],
+  ])('is sent to the name Astromat has for %s', async (input, hint) => {
     useSamples({ profiles: ASTROMAT.profiles ?? [] });
-    const { result } = await askOne({ samples: ['15555,950'] });
+    const { result } = await askOne({ samples: [input] });
     expect(result).toEqual({
-      input: '15555,950',
+      input,
       found: false,
-      guidance: `${noneIn('astromat', '15555,950')} A split is recorded under the name of its rock, so try 15555 first.`,
+      guidance: `${noneIn('astromat', input)} ${hint}`,
     });
+  });
+
+  it('is not what an Apollo number written with a comma does', async () => {
+    useSamples(ASTROMAT);
+    const { result } = await askOne({ samples: ['15,555'] });
+    expect(result).toMatchObject({ input: '15,555', found: true, sample: { id: APOLLO_15555 } });
   });
 
   it('has no such hint on PetDB, where a comma belongs to many names', async () => {
@@ -830,6 +843,18 @@ function potassium(value: string, unit: string): RawRecord[] {
 }
 
 describe('what is said about a sample', () => {
+  it('names one whose latitude no place has', async () => {
+    const sampleId = hexId(9);
+    const { analyses } = madeUp('J-1', sampleId, [[rawValue('MgO', 7)]]);
+    const place = { sampleGeometry: { coordinates: [84.9, 99.85], type: 'point' } };
+    useSamples({ analyses, profiles: [{ ...profileOf(sampleId, 'J-1'), ...place }] });
+    const { data, notices } = await ask({ samples: ['J-1'] });
+    expect(data.results[0]?.sample).toMatchObject({ latitude: 99.85, longitude: 84.9 });
+    expect(notices).toEqual([
+      'J-1: 1 sample has a latitude beyond 90 degrees, which no place has. Its latitude and longitude may be swapped on record.',
+    ]);
+  });
+
   it('starts with its input, and leaves out what its lines show', async () => {
     useSamples(ASTROMAT);
     const { data, notices } = await askOne({ samples: ['15555'], limit: 100 });

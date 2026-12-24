@@ -349,6 +349,35 @@ describe('filters on PetDB', () => {
   });
 });
 
+describe('coordinates that no place has', () => {
+  const SWAPPED = [
+    locationEntry('JASMINE', [
+      { id: hexId(1), name: 'J-1', position: [84.9, 99.85], values: 9 },
+      { id: hexId(2), name: 'J-2', position: [84.9, 99.85], values: 8 },
+      { id: hexId(3), name: 'J-3', position: [84.9, 85.2], values: 7 },
+    ]),
+  ];
+  const TWO =
+    '2 samples have a latitude beyond 90 degrees, which no place has. Their latitudes and longitudes may be swapped on record.';
+
+  it('are shown as recorded, and counted', async () => {
+    useSamples({ locations: SWAPPED });
+    const { data, notices } = await search({ features: ['Iceland'] });
+    expect(data.samples.map(({ latitude, longitude }) => [latitude, longitude])).toEqual([
+      [99.85, 84.9],
+      [99.85, 84.9],
+      [85.2, 84.9],
+    ]);
+    expect(notices).toEqual([TWO, NO_COORDINATES]);
+  });
+
+  it('are counted on the page that shows them', async () => {
+    useSamples({ locations: SWAPPED });
+    const { notices } = await search({ features: ['Iceland'], offset: 2 });
+    expect(notices).toEqual([NO_COORDINATES]);
+  });
+});
+
 describe('filters that a listing cannot check', () => {
   const YEARS = { year_from: 1_970, year_to: 1_985 };
 

@@ -169,6 +169,7 @@ describe('the table of analyses', () => {
     rows: [
       analysisRow('a', {
         ...FULL_ROW,
+        comment: 'bomb digestion',
         isAverage: false,
         laboratory: 'LDEO | WHOI',
         material: 'GLASS',
@@ -191,6 +192,7 @@ describe('the table of analyses', () => {
         'material',
         'laboratory',
         'is_average',
+        'comment',
         'citation_number',
         'publication',
         'year',
@@ -203,6 +205,7 @@ describe('the table of analyses', () => {
     expect(typesOf(contents)).toMatchObject({
       analysis_id: 'VARCHAR',
       citation_number: 'INTEGER',
+      comment: 'VARCHAR',
       doi: 'VARCHAR',
       is_average: 'BOOLEAN',
       laboratory: 'VARCHAR',
@@ -218,6 +221,7 @@ describe('the table of analyses', () => {
       ...FULL_ROW_COLUMNS,
       analysis_id: 'a',
       citation_number: 5072,
+      comment: 'bomb digestion',
       doi: '10.1029/2025gc012229',
       is_average: false,
       laboratory: 'LDEO | WHOI',
@@ -226,7 +230,15 @@ describe('the table of analyses', () => {
       publication: 'Portner, 2025',
       year: 2025,
     });
-    for (const absent of ['is_average', 'publication', 'year', 'doi', 'material', 'MgO']) {
+    for (const absent of [
+      'is_average',
+      'comment',
+      'publication',
+      'year',
+      'doi',
+      'material',
+      'MgO',
+    ]) {
       expect(bare).not.toHaveProperty(absent);
     }
   });

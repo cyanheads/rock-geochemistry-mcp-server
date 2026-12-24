@@ -4,6 +4,7 @@
  * @module services/earthchem/analysis-reduction
  */
 
+import { isWordedAsAverage } from '../measurements/averages.js';
 import { classifyMaterial, sampleKey, substanceOf } from '../measurements/material.js';
 import { compareText } from '../measurements/order.js';
 import { findReprints, type ReprintMark } from '../measurements/reprints.js';
@@ -90,8 +91,11 @@ export function reduceRecord(
   const publication = toPublicationRef(record);
   const recordedMaterial = record.analyzedMaterialName?.trim();
   const replicates = withoutPlaceholder(record.numberOfReplicates);
-  const isAverage = hasReplicates(replicates) || AVERAGE_CODES.get(record.calcAvg?.trim() ?? '');
   const spot = withoutPlaceholder(record.spotId);
+  const isAverage =
+    hasReplicates(replicates) ||
+    isWordedAsAverage({ comment, name: record.sampleName?.trim(), spot }) ||
+    AVERAGE_CODES.get(record.calcAvg?.trim() ?? '');
   return {
     analysisId: record.batchId,
     database,

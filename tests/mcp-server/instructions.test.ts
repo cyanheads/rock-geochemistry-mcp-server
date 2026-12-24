@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { buildInstructions } from '@/mcp-server/instructions.js';
 
 const BEFORE_TABLE =
-  'Published chemistry of rocks, minerals, and meteorites. PetDB covers Earth, deep on mid-ocean ridges and mantle rocks and thin on volcanic arcs; Astromat covers lunar samples, meteorites, and asteroid returns. Set database to choose; the default is petdb. For a typical value or a comparison, call rockchem_summarize_values. For several variables per sample, call rockchem_build_sample_table';
+  'Published chemistry of rocks, minerals, and meteorites. PetDB covers Earth, most of all mid-ocean ridges and mantle rocks, and lacks much that is published on volcanic arcs; Astromat covers lunar samples, meteorites, and asteroid returns. Set database to choose; the default is petdb. For a typical value or a comparison, call rockchem_summarize_values. For several variables per sample, call rockchem_build_sample_table';
 const TO_ZEROS =
   '. Both use one value per sample; set per to analysis for mineral grains or for the scatter within one sample. rockchem_search_analyses shows the published values themselves. When a name is refused, or to see what has been measured for a place, rock type, sample, or paper, call rockchem_list_terms. rockchem_summarize_values, rockchem_build_sample_table, and rockchem_search_analyses cover rock (whole rock and glass) unless material, minerals, or components says otherwise; the other tools cover every material. Quote the median before the mean, with the number of samples and whether the scan was complete or sampled. Iron forms (FeO, FeOT, Fe2O3, Fe2O3T) are not interchangeable, and a zero can mean "not detected".';
 const TO_END =

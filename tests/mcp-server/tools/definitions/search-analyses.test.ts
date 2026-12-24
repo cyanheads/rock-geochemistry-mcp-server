@@ -16,6 +16,7 @@ import { declaredKeys, expectBothSurfaces, filledKeys } from '../../../helpers/b
 import {
   type FakeDatabase,
   type FakeDatabaseOptions,
+  hexId,
   installFakeDatabase,
   type RawRecord,
   rawRecords,
@@ -23,7 +24,7 @@ import {
 } from '../../../helpers/fake-database.js';
 import {
   type Answer,
-  after,
+  answerAfter,
   finish,
   hangs,
   json,
@@ -957,7 +958,7 @@ describe('filters that are applied after reading', () => {
     // Made up: every answer takes 16 s, so that a third doesn't fit into 50.
     useAnalyses(
       rawRecords(1_600, () => ({ citationPublicationYear: 1_999 })),
-      { search: (page) => after(16_000, page) },
+      { search: (page) => answerAfter(16_000, page) },
     );
     const { data, notices } = await read({ ...PETDB, year_from: 2_004 });
     expect(data).toMatchObject({ analyses: [], analyses_read: 1_000 });
@@ -1038,6 +1039,21 @@ describe('notices', () => {
   });
 });
 
+describe('a latitude that no place has', () => {
+  it('is shown as recorded, and its sample is counted once', async () => {
+    const swapped = {
+      sampleGeometry: { coordinates: [84.9, 99.85], type: 'point' },
+      sampleId: hexId(7),
+    };
+    useAnalyses(rawRecords(3, (index) => (index < 2 ? swapped : {})));
+    const { data, notices } = await read({ features: ['Loihi'] });
+    expect(data.analyses[0]?.sample).toMatchObject({ latitude: 99.85, longitude: 84.9 });
+    expect(notices).toContain(
+      '1 sample has a latitude beyond 90 degrees, which no place has. Its latitude and longitude may be swapped on record.',
+    );
+  });
+});
+
 describe('when nothing matches', () => {
   /** Made up: how many values the database has under the filters of a count. */
   function useCounts(countOf: (parameters: Readonly<Record<string, string>>) => number): void {
@@ -1063,7 +1079,7 @@ describe('when nothing matches', () => {
     expect(data).toMatchObject({ analyses: [], analyses_read: 0, matching_approx: 0 });
     expect(data).not.toHaveProperty('next_cursor');
     expect(notices).toEqual([
-      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
     ]);
     expect(seen).toContain(notices[0]);
   });
@@ -1072,7 +1088,7 @@ describe('when nothing matches', () => {
     useCounts(({ variables }) => (variables ? 0 : 500));
     const { notices } = await read({ ...PETDB, variables: ['Os', 'Re'] });
     expect(notices).toEqual([
-      'These filters match data, but none for Os, Re. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.',
+      'These filters match data, but none for Os, Re. rockchem_list_terms with field variables and the same filters lists what was measured.',
     ]);
   });
 
@@ -1080,17 +1096,17 @@ describe('when nothing matches', () => {
     [
       'a circle',
       { near: { latitude: 0, longitude: 0, radius_km: 1 } },
-      'No analyses match all filters together. near is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. near is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
     ],
     [
       'years',
       { features: ['Loihi'], year_from: 1_801, year_to: 1_900 },
-      'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
     ],
     [
       'a variable in square brackets',
       { features: ['Loihi'], variables: ['CPX[MODE]'] },
-      'These filters match data, but none for CPX[MODE]. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.',
+      'These filters match data, but none for CPX[MODE]. rockchem_list_terms with field variables and the same filters lists what was measured.',
     ],
   ])('what was read and dropped here shows which filter did it: %s', async (_what, input, text) => {
     useAnalyses(rawRecords(3));

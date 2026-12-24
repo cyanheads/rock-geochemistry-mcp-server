@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { boundingBox, isInPolygon, unwrapRing } from '@/services/earthchem/area-geometry.js';
+import {
+  boundingBox,
+  isInPolygon,
+  losesLongitudes,
+  unwrapRing,
+} from '@/services/earthchem/area-geometry.js';
 import { checkArea, distanceKm, isInArea } from '@/services/earthchem/query-planner.js';
 import type { Area, Position } from '@/services/types.js';
 
@@ -84,6 +89,31 @@ describe('the box sent for a box', () => {
     ],
   ])('%s', (_name, area, expected) => {
     expect(boundingBox(area)).toEqual(expected);
+  });
+});
+
+describe('an area loses its longitudes', () => {
+  // Counted on the live database: from latitude 70 on, a box returns samples of every longitude.
+  it.each<[string, Area]>([
+    ['with a box up to 70° north', box(-19, 69.5, -18, 70)],
+    ['with a box down to 70° south', box(15, -70, 25, -60)],
+    ['with a box that lies beyond 70° south', box(165, -79, 170, -77)],
+    ['with a box across the antimeridian', box(170, 60, -170, 80)],
+    ['with a box that ends less than its margin below 70°', box(0, 0, 10, 69.999_999_5)],
+    ['with a circle whose box gets there', near(0, 69, 120)],
+    ['with a polygon whose box gets there', polygon([0, 60], [10, 60], [5, 71])],
+  ])('%s', (_name, area) => {
+    expect(losesLongitudes(area)).toBe(true);
+  });
+
+  it.each<[string, Area]>([
+    ['with a box up to 69.99999° north', box(-19, 64, -18, 69.999_99)],
+    ['with a box down to 69.9° south', box(15, -69.9, 25, -60)],
+    ['with a circle that stops short', near(0, 69, 100)],
+    ['when it takes every longitude anyway', box(-180, -90, 180, -60)],
+    ['with a circle around a pole', near(0, -90, 500)],
+  ])('but not %s', (_name, area) => {
+    expect(losesLongitudes(area)).toBe(false);
   });
 });
 

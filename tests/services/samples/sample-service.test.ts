@@ -443,8 +443,23 @@ describe('an input that matches nothing', () => {
     ]);
   });
 
-  it('is refused by the filter with the way to an ID', async () => {
+  it.each([
+    ['15555,950', 'A split is recorded under the name of its rock, so try 15555.'],
+    [
+      'A0106-A0107',
+      'Samples analyzed together are recorded under one of them, so try A0106 or A0107.',
+    ],
+    ['ORG 01-01', 'A split is recorded under the name of its rock or meteorite, so try that name.'],
+  ])('is refused on Astromat with the name to try for %s', async (input, hint) => {
     const { refusal } = setUp('astromat', {});
+    expect((await refusal(input)).data).toMatchObject({
+      reason: 'unknown_term',
+      recovery: { hint: `${hint} rockchem_search_samples finds a name by part of it.` },
+    });
+  });
+
+  it('is refused by the filter with the way to an ID', async () => {
+    const { refusal } = setUp('petdb', {});
     expect(await refusal('zzqxnosuchsample')).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
       message: expect.stringContaining('zzqxnosuchsample'),
@@ -583,6 +598,15 @@ describe('a sample of Astromat', () => {
       ['71555', 33],
       ['15558', 1],
     ]);
+  });
+
+  it('is found by its number with the comma that some write in it', async () => {
+    const { find, resolve } = setUp('astromat', several());
+    expect(await resolve('15,555')).toMatchObject([
+      { id: 'QNKEkXQBpybrwNsBFdy-', input: '15,555' },
+    ]);
+    // A split that the lookup lacks stays one.
+    expect(await find('15,555,950')).toEqual({ outcome: 'none' });
   });
 
   it('is not found by the name of a split that the lookup lacks', async () => {

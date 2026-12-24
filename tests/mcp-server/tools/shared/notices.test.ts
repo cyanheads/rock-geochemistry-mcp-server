@@ -85,23 +85,31 @@ describe('notices read as the design words them', () => {
     ],
     [
       'zeros',
-      notices.zeros({ count: 4, variable: 'Ta' }),
-      '4 values of Ta are zero and may mean "not detected".',
+      notices.zeros([
+        { count: 4, variable: 'Ta' },
+        { count: 1, variable: 'Ni' },
+      ]),
+      'Some values are zero, which may mean "not detected": 4 of Ta, 1 of Ni.',
+    ],
+    [
+      'calculated',
+      notices.calculated([{ count: 8, variable: 'MgO' }]),
+      'Some values are calculated, not measured (method CALC): 8 of MgO.',
     ],
     [
       'severalUnits',
-      notices.severalUnits('La'),
-      'La has values in units that cannot be converted to each other, shown as separate rows.',
+      notices.severalUnits(['La', 'Ce']),
+      'These have values in units that cannot be converted to each other, shown as separate rows: La, Ce.',
     ],
     [
       'farMaximum',
-      notices.farMaximum('La'),
-      'The largest La value is over 100 times the median, so prefer the median to the mean.',
+      notices.farMaximum(['La', 'Ce']),
+      'Prefer the median to the mean for La, Ce: the largest value is over 100 times the median.',
     ],
     [
       'aboveWhole',
-      notices.aboveWhole({ count: 2, variable: 'SiO2' }),
-      '2 values of SiO2 exceed 100 wt%, which no composition can. They are recorded that way and are included.',
+      notices.aboveWhole([{ count: 2, variable: 'SiO2' }]),
+      'Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: 2 of SiO2.',
     ],
     [
       'ironForms',
@@ -115,8 +123,8 @@ describe('notices read as the design words them', () => {
     ],
     [
       'unequalRepeats',
-      notices.unequalRepeats({ count: 5, variable: 'Ni' }),
-      '5 analyses record more than one value of Ni without saying how they differ.',
+      notices.unequalRepeats([{ count: 5, variable: 'Ni' }]),
+      'Some analyses record more than one value of a variable without saying how they differ: 5 for Ni.',
     ],
     [
       'mixedGrains',
@@ -190,10 +198,9 @@ describe('notices the design describes without quoting', () => {
     for (const sample of ['15555', 'Allende', 'D516-PC75L 9.5 A']) expect(notice).toContain(sample);
   });
 
-  it('names every paper whose method notes were left out', () => {
-    const notice = notices.methodsDeferred(['5072', '6']);
-    expect(notice).toMatch(/\b5072\b/);
-    expect(notice).toMatch(/\b6\b/);
+  it('points to the list of papers whose method notes were left out', () => {
+    expect(notices.methodsDeferred).toContain('methods_deferred');
+    expect(notices.methodsDeferred).toContain('publication');
   });
 
   it('explains title_shared', () => {
@@ -212,11 +219,8 @@ it.each([
   ['reprinted', notices.reprinted(1)],
   ['averages', notices.averages(1)],
   ['withoutSampleId', notices.withoutSampleId(1)],
-  ['zeros', notices.zeros({ count: 1, variable: 'Ta' })],
-  ['aboveWhole', notices.aboveWhole({ count: 1, variable: 'SiO2' })],
   ['unreadable', notices.unreadable(1)],
   ['malformedRecords', notices.malformedRecords(1)],
-  ['unequalRepeats', notices.unequalRepeats({ count: 1, variable: 'Ni' })],
 ])('%s speaks of one thing in the singular', (_name, notice) => {
   expect(notice).toMatch(/^1 /);
   expect(notice).not.toMatch(/\b(1 analyses|1 values|1 records|are|were|have|exceed|They|them)\b/);
@@ -226,8 +230,18 @@ describe('texts of an empty result', () => {
   it.each([
     [
       'no analysis, with the filter to remove',
-      emptyTexts.noAnalyses('features'),
-      'No analyses match all filters together. features is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      emptyTexts.noAnalyses({ material: 'rock', mostRestrictive: 'features' }),
+      'No analyses match all filters together. features is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
+    ],
+    [
+      'no analysis, where every material was searched',
+      emptyTexts.noAnalyses({ material: 'any', mostRestrictive: 'features' }),
+      'No analyses match all filters together. features is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
+    ],
+    [
+      'no analysis, because of the material',
+      emptyTexts.noAnalyses({ material: 'glass', mostRestrictive: 'material' }),
+      'No analyses match all filters together. material is the most restrictive; set it to any, or call rockchem_list_terms with field variables and the other filters to see what exists.',
     ],
     [
       'no analysis, when the filters cannot be counted',
@@ -241,8 +255,13 @@ describe('texts of an empty result', () => {
     ],
     [
       'analyses, but none with the variables',
-      emptyTexts.noVariables(['Os', 'Re']),
-      'These filters match data, but none for Os, Re. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.',
+      emptyTexts.noVariables({ material: 'rock', variables: ['Os', 'Re'] }),
+      'These filters match data, but none for Os, Re. rockchem_list_terms with field variables, the same filters, and material rock lists what was measured.',
+    ],
+    [
+      'analyses of any material, but none with the variables',
+      emptyTexts.noVariables({ material: 'any', variables: ['Os'] }),
+      'These filters match data, but none for Os. rockchem_list_terms with field variables and the same filters lists what was measured.',
     ],
     [
       'no sample',

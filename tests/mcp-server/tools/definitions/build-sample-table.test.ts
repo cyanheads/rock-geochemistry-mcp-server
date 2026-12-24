@@ -38,7 +38,7 @@ import {
   rawValue,
 } from '../../../helpers/fake-database.js';
 import {
-  after,
+  answerAfter,
   finish,
   hangs,
   json,
@@ -407,7 +407,7 @@ describe('a row for each analysis', () => {
       [{ variable: 'MgO', unit: 'wt%', value: 6, n: 1, min: 6, max: 6 }],
     ]);
     expect(notices).toContain(
-      '1 analysis records more than one value of MgO without saying how they differ.',
+      'Some analyses record more than one value of a variable without saying how they differ: 1 for MgO.',
     );
   });
 });
@@ -439,6 +439,13 @@ describe('require_all', () => {
     ]);
     expect(data.citation[0]?.publication_count).toBe(1);
     expect(notices.some((notice) => notice.startsWith('No sample'))).toBe(false);
+  });
+
+  it('leaves total_samples as it was, which the text says', async () => {
+    useDatabase({ analyses: THIRTEEN });
+    const { data, text } = await build({ ...INPUT, require_all: true });
+    expect(data).toMatchObject({ total_rows: 1, total_samples: 7 });
+    expect(text).toContain('**total_samples, before require_all:** 7');
   });
 
   it('is off unless it is set', async () => {
@@ -536,8 +543,8 @@ describe('require_all', () => {
     expect(all.notices).toEqual(
       expect.arrayContaining([
         '2 of the analyses are recorded as averages, which may summarize others counted here.',
-        '2 values of MgO are zero and may mean "not detected".',
-        '2 analyses record more than one value of MgO without saying how they differ.',
+        'Some values are zero, which may mean "not detected": 2 of MgO.',
+        'Some analyses record more than one value of a variable without saying how they differ: 2 for MgO.',
       ]),
     );
     const { data, notices } = await build({ ...input, require_all: true });
@@ -1134,12 +1141,15 @@ describe('notices', () => {
     const CI = entriesOf('astromat-search-rock-ci');
     const LEFT_OUT =
       'Leachates, residues, separates, matrix, and clasts are left out. Set material to component to read them.';
-    await expect(said({ ...input, material: 'rock' }, CI)).resolves.toEqual([LEFT_OUT]);
+    // Anders, 1989: "literature mean values".
+    const AVERAGE = expect.stringMatching(/^1 of the analyses is recorded as an average/);
+    await expect(said({ ...input, material: 'rock' }, CI)).resolves.toEqual([LEFT_OUT, AVERAGE]);
     await expect(said(input, CI)).resolves.toEqual([
       expect.stringMatching(/^Covers rock analyses only/),
       LEFT_OUT,
+      AVERAGE,
     ]);
-    await expect(said({ ...input, material: 'whole_rock' }, CI)).resolves.toEqual([]);
+    await expect(said({ ...input, material: 'whole_rock' }, CI)).resolves.toEqual([AVERAGE]);
   });
 
   it('whole rock and glass are in one row', async () => {
@@ -1185,11 +1195,19 @@ describe('notices', () => {
     await expect(said({ ...MGO, max_analyses: 3 }, analyses)).resolves.toEqual([]);
   });
 
+  it('reading stopped early enough to stage the table', async () => {
+    // Each page takes 13 s. After two, a third would fit in the 50 s of a call, and leave too little.
+    useDatabase({ analyses: rawRecords(6_001), search: (page) => answerAfter(13_000, page) });
+    const { data } = await build(MGO);
+    expect(data.scan).toMatchObject([{ analyses_read: 4_000, stopped_by: 'time' }]);
+    expect(data.canvas).toBeDefined();
+  });
+
   it('part of the matches was read before time ran out', async () => {
     useDatabase({
       analyses: rawRecords(2_001),
       // The first page takes 25 s, so there is no time left for one more.
-      search: (page, index) => (index === 0 ? after(25_000, page) : page),
+      search: (page, index) => (index === 0 ? answerAfter(25_000, page) : page),
     });
     const { data, notices } = await build(MGO);
     expect(data.scan).toMatchObject([{ status: 'sampled', stopped_by: 'time' }]);
@@ -1207,10 +1225,12 @@ describe('notices', () => {
     await expect(said({ ...MGO, max_analyses: 20_000 }, withMgO([7]))).resolves.toEqual([]);
   });
 
-  it('reprints and averages, as recorded for Apollo 15555', async () => {
+  it('reprints, averages, and a calculated value, as recorded for Apollo 15555', async () => {
     await expect(said({ ...APOLLO_INPUT, variables: ['MgO'] }, APOLLO)).resolves.toEqual([
       "3 analyses repeat an earlier paper's analysis of the same sample and were counted once. rockchem_search_analyses still lists them.",
       '2 of the analyses are recorded as averages, which may summarize others counted here.',
+      // Klaver, 2021: a composition corrected for lost olivine.
+      'Some values are calculated, not measured (method CALC): 1 of MgO.',
     ]);
   });
 
@@ -1230,9 +1250,9 @@ describe('notices', () => {
   it('values are zero, above 100 wt%, or several in one analysis', async () => {
     const analyses = withMgO([0], [0], [101], [250], [7, 8], [6, 9], [5, 5]);
     await expect(said(MGO, analyses)).resolves.toEqual([
-      '2 values of MgO are zero and may mean "not detected".',
-      '2 values of MgO exceed 100 wt%, which no composition can. They are recorded that way and are included.',
-      '2 analyses record more than one value of MgO without saying how they differ.',
+      'Some values are zero, which may mean "not detected": 2 of MgO.',
+      'Some values exceed 100 wt%, which no composition can. They are recorded that way and are included: 2 of MgO.',
+      'Some analyses record more than one value of a variable without saying how they differ: 2 for MgO.',
     ]);
   });
 
@@ -1245,7 +1265,7 @@ describe('notices', () => {
     });
     const { data, notices, text } = await build({ ...MGO, variables: ['La'] });
     expect(notices).toContain(
-      'La has values in units that cannot be converted to each other, each kept as its own value.',
+      'These have values in units that cannot be converted to each other, each kept as its own value: La.',
     );
     expect(data.samples_per_variable).toEqual([
       { variable: 'La', unit: 'ppm', samples: 2 },
@@ -1316,6 +1336,35 @@ describe('notices', () => {
   });
 });
 
+describe('a latitude that no place has', () => {
+  const swapped = (...latitudes: readonly number[]) =>
+    rawRecords(latitudes.length, (index) => ({
+      sampleGeometry: { coordinates: [84.9, latitudes[index]], type: 'point' },
+    }));
+
+  it('is counted over the whole table, also past the rows shown', async () => {
+    useDatabase({ analyses: swapped(12, 99.85, -99.85) });
+    for (const per of ['sample', 'analysis']) {
+      const { data, notices } = await build({
+        features: ['Iceland'],
+        variables: ['MgO'],
+        limit: 1,
+        per,
+      });
+      expect(data.rows).toHaveLength(1);
+      expect(notices).toContain(
+        '2 samples have a latitude beyond 90 degrees, which no place has. Their latitudes and longitudes may be swapped on record.',
+      );
+    }
+  });
+
+  it('is shown as recorded', async () => {
+    useDatabase({ analyses: swapped(99.85) });
+    const { data } = await build({ features: ['Iceland'], variables: ['MgO'] });
+    expect(data.rows[0]).toMatchObject({ latitude: 99.85, longitude: 84.9 });
+  });
+});
+
 describe('an empty table', () => {
   const INPUT = {
     features: ['East Pacific Rise'],
@@ -1358,7 +1407,7 @@ describe('an empty table', () => {
     });
     expect(data).not.toHaveProperty('canvas');
     expect(notices).toEqual([
-      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
     ]);
     expect(seen).toContain(notices[0]);
   });
@@ -1367,7 +1416,7 @@ describe('an empty table', () => {
     useDatabase({ other: countsOf(({ variables }) => (variables ? 0 : 500)) });
     const { notices } = await build({ ...INPUT, variables: ['MgO', 'La'] });
     expect(notices).toEqual([
-      'These filters match data, but none for MgO, La. rockchem_list_terms with field variables, the same filters, and the material shown in resolved lists what was measured.',
+      'These filters match data, but none for MgO, La. rockchem_list_terms with field variables, the same filters, and material rock lists what was measured.',
     ]);
   });
 
@@ -1376,7 +1425,7 @@ describe('an empty table', () => {
     const { data, notices } = await build({ ...INPUT, year_from: 1_900, year_to: 1_950 });
     expect(data.scan).toMatchObject([{ status: 'empty', analyses_read: 30, analyses_used: 0 }]);
     expect(notices).toEqual([
-      'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters, and the material shown in resolved, to see what exists.',
+      'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
     ]);
   });
 

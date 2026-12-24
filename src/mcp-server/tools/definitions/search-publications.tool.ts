@@ -28,6 +28,7 @@ import {
 import { wordTest } from '../../../services/vocabulary/word-test.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
 import {
+  areaCountNotices,
   filterAliases,
   filterNotices,
   hasFilters,
@@ -489,7 +490,6 @@ export const searchPublications = tool('rockchem_search_publications', {
     const unread = withNotes.filter(({ citationNumber }) => !notes.has(citationNumber));
     const deferred = [...unread, ...later].map(numberOf);
 
-    const hasBoxedArea = query.area !== undefined && query.area.kind !== 'bbox';
     const said = [
       ...(notice === undefined ? [] : [notice]),
       ...filterNotices(query, { materialDefaulted: false }),
@@ -500,13 +500,13 @@ export const searchPublications = tool('rockchem_search_publications', {
       ...(found.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: found.length })]
         : []),
-      ...(hasBoxedArea ? [notices.boundingBoxCounts] : []),
+      ...areaCountNotices(query),
       ...(unlisted.length > 0 ? [notices.titlesUnlisted(unlisted.map(({ term }) => term))] : []),
       ...(page.some(({ citationNumber }) => shared.has(citationNumber))
         ? [notices.sharedTitles]
         : []),
       ...(unread.length > 0 ? [notices.methodsUnread(unread.map(numberOf))] : []),
-      ...(later.length > 0 ? [notices.methodsDeferred(later.map(numberOf))] : []),
+      ...(later.length > 0 ? [notices.methodsDeferred] : []),
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
