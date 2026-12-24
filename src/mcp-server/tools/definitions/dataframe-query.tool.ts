@@ -165,6 +165,14 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
       thrownBy: 'service',
     },
     {
+      reason: 'query_out_of_memory',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The SELECT needs more memory than one query may take',
+      recovery:
+        'Filter with WHERE before joining, join on a key such as sample_key, and collect fewer values into one list or text.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'sql_busy',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'Other queries, on this canvas or on others, held every turn too long',

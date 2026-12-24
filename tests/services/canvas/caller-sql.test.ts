@@ -104,6 +104,16 @@ describe('rows', () => {
       { r0: 0, r1: 1 },
     ],
     ['a statement that starts with FROM', 'FROM rocks SELECT name WHERE n = 3', { name: 'r3' }],
+    [
+      'a bar as long as a count',
+      "SELECT repeat('#', least((count(*) / 10)::INT, 60)) AS bar FROM rocks",
+      { bar: '#####' },
+    ],
+    [
+      'an aggregate named for a list',
+      "SELECT list_aggregate(list(MgO), 'median') AS m FROM rocks",
+      { m: 6.125 },
+    ],
   ])('keep %s', async (_what, sql, row) => {
     const { columns, rows } = await run(sql);
     expect(rows).toEqual([row]);
@@ -191,6 +201,18 @@ describe('refusals', () => {
       "SELECT repeat('x', 5000)",
       'denied_function',
       /repeat\(\)/,
+    ],
+    [
+      'more values in one list than fit in memory',
+      'SELECT len(list(i)) FROM range(100000000) AS t(i)',
+      'query_out_of_memory',
+      /^The query needs more memory than one query may take\.$/,
+    ],
+    [
+      'a count that least() compared as text',
+      "SELECT repeat('x', least(name, 100)) FROM rocks",
+      'invalid_sql',
+      /repeat/,
     ],
   ])('%s', async (_what, sql, reason, message) => {
     const refused = await failureOf(run(sql));

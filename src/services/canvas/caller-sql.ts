@@ -229,14 +229,19 @@ function createTurns({ mostRunning, mostWaiting, waitMs }: SqlLimits) {
   };
 }
 
+/** Told by DuckDB's own words, because the canvas gives this failure no reason. */
+function isOutOfMemory(error: unknown): error is McpError {
+  return error instanceof McpError && error.message.startsWith('Out of Memory Error');
+}
+
 /**
  * Creates the function that runs every caller's SELECT, on any canvas.
  *
  * DuckDB heeds an interrupt only between steps, so a statement can outlast its time. The caller gets
  * an answer when the time is up, and the turn stays taken until the engine is done.
  *
- * It throws `result_too_large`, `query_timeout`, `sql_busy`, `denied_function`, `query_too_complex`,
- * and the canvas's own SQL reasons.
+ * It throws `result_too_large`, `query_timeout`, `query_out_of_memory`, `sql_busy`, `denied_function`,
+ * `query_too_complex`, and the canvas's own SQL reasons.
  */
 export function createCallerSql(limits: SqlLimits = SQL_LIMITS): RunCallerSql {
   const turns = createTurns(limits);
@@ -261,6 +266,13 @@ export function createCallerSql(limits: SqlLimits = SQL_LIMITS): RunCallerSql {
       return await Promise.race([reading, stopped]);
     } catch (error) {
       signal.throwIfAborted();
+      if (isOutOfMemory(error)) {
+        throw validationError(
+          'The query needs more memory than one query may take.',
+          { reason: 'query_out_of_memory' },
+          { cause: error },
+        );
+      }
       if (!timeUp.aborted) throw error;
       throw timeout(
         `The query was still running after ${count(limits.runMs / 1_000)} seconds, the longest that one may take.`,

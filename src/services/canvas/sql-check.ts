@@ -33,23 +33,18 @@ const names = (text: string): ReadonlySet<string> => new Set(text.split(/\s+/));
 
 /** Largest count that {@link COUNTED} functions take, and largest width in a pattern. */
 const MOST_REPEATS = 1_000;
+/** Longest list that a {@link SERIES} function makes in an expression. */
+const MOST_MEMBERS = 5_000;
 
-const NAMED_AGGREGATE =
-  'list_sum(…), list_avg(…), list_min(…), and list_max(…) each work on a list by themselves.';
 const REDUCING = 'list_sum(…) adds a list up, and array_to_string(…) joins its texts.';
 const TYPE_IN_TEXT = 'CAST(… AS …) takes the type written out in the SQL.';
-const SHORT_CASES = 'Count with GROUP BY, and take the first rows with ORDER BY and LIMIT.';
 
 /**
- * Functions that no query over these tables needs: they wait, take SQL or a function's name from a
- * text, or return far more than they are given. Where people reach for one, it says what does the
- * same. Taken from what `duckdb_functions()` lists in DuckDB 2.0.1, by trying each.
+ * Functions that no query over these tables needs: they wait, take SQL or a type from a text, or
+ * return far more than they are given. Where people reach for one, it says what does the same. The
+ * names are those of DuckDB 2.0.
  */
 const REFUSED: ReadonlyMap<string, string> = new Map([
-  ['aggregate', NAMED_AGGREGATE],
-  ['approx_top_k', SHORT_CASES],
-  ['array_aggr', NAMED_AGGREGATE],
-  ['array_aggregate', NAMED_AGGREGATE],
   ['array_reduce', REDUCING],
   ['array_resize', ''],
   ['bitstring', ''],
@@ -64,8 +59,6 @@ const REFUSED: ReadonlyMap<string, string> = new Map([
   ['json_serialize_plan', ''],
   ['json_transform', TYPE_IN_TEXT],
   ['json_transform_strict', TYPE_IN_TEXT],
-  ['list_aggr', NAMED_AGGREGATE],
-  ['list_aggregate', NAMED_AGGREGATE],
   ['list_reduce', REDUCING],
   ['list_resize', ''],
   ['make_type', TYPE_IN_TEXT],
@@ -78,8 +71,10 @@ const REFUSED: ReadonlyMap<string, string> = new Map([
   ['variant_bytes_to_variant', ''],
 ]);
 
+/** Their second argument names an aggregate, `'median'`, which is checked as if it were called. */
+const NAMING = names('aggregate array_aggr array_aggregate list_aggr list_aggregate');
 /** Their second argument says how long the result is. */
-const COUNTED = names('lpad repeat rpad');
+const COUNTED = names('approx_top_k lpad repeat rpad');
 /** Their first argument is a pattern, which can ask for any width. */
 const PATTERNED = names('format printf');
 /** A width of four digits, or one that an argument gives, as in `%*d` and `{:{}}`. */
@@ -101,26 +96,70 @@ function literalOf(expression: unknown, kind: 'INTEGER' | 'STRING'): string | un
 const argumentsOf = (call: Node): unknown[] =>
   listAt(call, 'arguments').map((argument) => (isNode(argument) ? argument.expression : undefined));
 
-function countOf(call: Node): number | undefined {
-  const count = Number(literalOf(argumentsOf(call)[1], 'INTEGER') ?? Number.NaN);
+const wholeNumber = (expression: unknown): number =>
+  Number(literalOf(expression, 'INTEGER') ?? Number.NaN);
+
+/**
+ * The count that a {@link COUNTED} function is given, or the most it can be, as in `least(n, 60)`.
+ * `undefined` for any other, and for one above the limit. A cast around `least` isn't looked into: it
+ * can turn a text that `least` compared by its letters into a large number.
+ */
+function countOf(call: Node, index = 1): number | undefined {
+  const given = argumentsOf(call)[index];
+  const isCapped = isNode(given) && nameAt(given, 'function_name') === 'least';
+  const counts = (isCapped ? argumentsOf(given) : [given]).map(wholeNumber);
+  const count = Math.min(...counts.filter((number) => !Number.isNaN(number)));
   return count <= MOST_REPEATS ? Math.max(count, 0) : undefined;
 }
 
-function checkCall(call: Node, inFrom: boolean): void {
-  const name = nameAt(call, 'function_name');
+/** How long a list `range(0, 12, 2)` makes. `undefined` when it is over the limit or not known. */
+function membersOf(call: Node): number | undefined {
+  const given = argumentsOf(call).map(wholeNumber);
+  const [start = Number.NaN, end = Number.NaN, step = 1] =
+    given.length === 1 ? [0, ...given] : given;
+  const steps = Math.abs((end - start) / step);
+  // `range` leaves its end out, and `generate_series` has it.
+  const members =
+    nameAt(call, 'function_name') === 'range' ? Math.ceil(steps) : Math.floor(steps) + 1;
+  return members <= MOST_MEMBERS ? members : undefined;
+}
+
+function checkName(name: string): void {
   const instead = REFUSED.get(name);
   if (instead !== undefined) {
     throw deniedFunction(`${name}() is not available here.${instead && ` ${instead}`}`);
   }
+}
+
+function checkCall(call: Node, inFrom: boolean): void {
+  const name = nameAt(call, 'function_name');
+  checkName(name);
   if (inFrom && (name === 'histogram' || name === 'repeat')) {
     throw deniedFunction(`${name}() is not available in FROM, only in the SELECT list.`);
   }
-  if (!inFrom && SERIES.has(name)) {
-    throw deniedFunction(`${name}() works only in FROM, as in FROM range(2015, 2026) AS t(year).`);
+  if (!inFrom && SERIES.has(name) && membersOf(call) === undefined) {
+    throw deniedFunction(
+      `${name}() makes a list here only from whole numbers written out, with at most ${MOST_MEMBERS} members. In FROM it takes any, as in FROM range(2015, 2026) AS t(year).`,
+    );
+  }
+  if (NAMING.has(name)) {
+    const aggregate = literalOf(argumentsOf(call)[1], 'STRING');
+    if (aggregate === undefined) {
+      throw deniedFunction(
+        `${name}() takes the name of its aggregate written out here, as in ${name}(list(MgO), 'median').`,
+      );
+    }
+    const target = aggregate.toLowerCase();
+    checkName(target);
+    if (COUNTED.has(target) && countOf(call, 2) === undefined) {
+      throw deniedFunction(
+        `${target}() takes a count of at most ${MOST_REPEATS} here: a plain number, or least(n, ${MOST_REPEATS}) around a whole number n that the SQL works out.`,
+      );
+    }
   }
   if (COUNTED.has(name) && countOf(call) === undefined) {
     throw deniedFunction(
-      `${name}() takes a length written as a plain number here, at most ${MOST_REPEATS}.`,
+      `${name}() takes a count of at most ${MOST_REPEATS} here: a plain number, or least(n, ${MOST_REPEATS}) around a whole number n that the SQL works out.`,
     );
   }
   if (PATTERNED.has(name)) {
@@ -157,8 +196,11 @@ function checkCalls(statement: Node): void {
 const TEXT = 100;
 /** A number, a date, or a truth value. A text always counts for more, so the two can be told apart. */
 const NUMBER = 8;
-/** Rows that an aggregate such as `string_agg` is taken to join. */
-const JOINED_ROWS = 50;
+/**
+ * What an aggregate such as `string_agg` is taken to build, unless its values are longer. DuckDB's
+ * memory limit stops the aggregate itself. This stops functions that multiply its result.
+ */
+const JOINED = 5_000;
 /** Longest value that a statement may build, estimated from the lengths above. */
 const MOST_CHARS = 50_000;
 /** Most expressions in a statement, each alias counted as what it stands for. */
@@ -178,7 +220,7 @@ const TO_NUMBER = names(
 );
 /** Their result is no longer than what they are given. */
 const TO_AS_LONG = names(
-  '|| any_value arbitrary arg_max arg_min concat first first_value flatten greatest ifnull lag last last_value lcase lead least list_concat list_distinct list_pack list_sort list_value list_zip lower ltrim max max_by min min_by mode nullif quantile_cont quantile_disc rtrim string_split trim ucase unnest upper',
+  '|| any_value arbitrary arg_max arg_min array_to_string concat first first_value flatten greatest ifnull lag last last_value lcase lead least list_concat list_distinct list_pack list_sort list_string_agg list_value list_zip lower ltrim max max_by min min_by mode nullif quantile_cont quantile_disc rtrim string_split trim ucase unnest upper',
 );
 /** They join the values of many rows into one. */
 const TO_JOINED = names(
@@ -365,10 +407,7 @@ class Copies {
       outer,
     );
     if (round.longest >= 2 * probe) throw tooLong();
-    const longest = Math.max(
-      start.longest,
-      round.longest < probe ? round.longest : JOINED_ROWS * TEXT,
-    );
+    const longest = Math.max(start.longest, round.longest < probe ? round.longest : JOINED);
     return { columns: new Map(), longest, tables: start.tables + round.tables, width: start.width };
   }
 
@@ -417,7 +456,9 @@ class Copies {
         const scope = reading(EMPTY);
         const size = this.expression(node, scope);
         this.count(size);
-        const longest = Math.max(TEXT, 2 * size.chars);
+        // In FROM, a series is a column of numbers and not a list.
+        const isSeries = SERIES.has(nameAt(nodeAt(node, 'function'), 'function_name'));
+        const longest = isSeries ? NUMBER : Math.max(TEXT, 2 * size.chars);
         return renamed({ ...STAGED, longest, tables: 1 + scope.tables }, aliases);
       }
     }
@@ -559,7 +600,8 @@ class Copies {
     if (TO_NUMBER.has(name)) return NUMBER;
     if (TO_AS_LONG.has(name)) return chars;
     if (TO_PART.has(name)) return at(0);
-    if (TO_JOINED.has(name)) return JOINED_ROWS * chars;
+    if (TO_JOINED.has(name)) return Math.max(JOINED, chars);
+    if (SERIES.has(name)) return NUMBER * (membersOf(node) ?? 1);
     if (STRUCTS.has(name)) {
       const least = inLambda ? NUMBER : TEXT;
       return given.reduce((sum, size) => sum + Math.max(least, size.chars), 0);
@@ -573,11 +615,9 @@ class Copies {
         return at(0) * Math.max(1, (textAt(2) ?? at(2)) / Math.max(1, textAt(1) ?? 1));
       case 'regexp_replace':
         return at(0) * Math.max(1, textAt(2) ?? at(2));
-      case 'array_to_string':
-      case 'list_string_agg':
-        return at(0) * Math.max(1, textAt(1) ?? at(1));
       case 'concat_ws':
         return chars + (textAt(0) ?? at(0)) * given.length;
+      case 'approx_top_k':
       case 'repeat':
         return at(0) * (countOf(node) ?? 0);
       case 'lpad':

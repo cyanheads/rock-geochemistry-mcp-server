@@ -52,12 +52,12 @@ describe('functions', () => {
     [
       'repeat',
       "SELECT repeat('x', 16000000)",
-      'repeat() takes a length written as a plain number here, at most 1000.',
+      'repeat() takes a count of at most 1000 here: a plain number, or least(n, 1000) around a whole number n that the SQL works out.',
     ],
     [
       'a length worked out in the SQL',
       "SELECT lpad(name, 10 * 10, ' ') FROM t",
-      'lpad() takes a length written as a plain number here, at most 1000.',
+      'lpad() takes a count of at most 1000 here: a plain number, or least(n, 1000) around a whole number n that the SQL works out.',
     ],
     [
       'a wide format',
@@ -75,14 +75,39 @@ describe('functions', () => {
       'format() takes a pattern written out as one text here, with widths below 1000.',
     ],
     [
-      'a series outside FROM',
-      'SELECT unnest(range(10))',
-      'range() works only in FROM, as in FROM range(2015, 2026) AS t(year).',
+      'a long series outside FROM',
+      'SELECT unnest(range(0, 10001, 2))',
+      'range() makes a list here only from whole numbers written out, with at most 5000 members. In FROM it takes any, as in FROM range(2015, 2026) AS t(year).',
     ],
     [
-      'an aggregate named in a text',
-      "SELECT list_aggregate([1], 'sum')",
-      'list_aggregate() is not available here. list_sum(…), list_avg(…), list_min(…), and list_max(…) each work on a list by themselves.',
+      'a series up to a value outside FROM',
+      'SELECT generate_series(1, n) FROM t',
+      'generate_series() makes a list here only from whole numbers written out, with at most 5000 members. In FROM it takes any, as in FROM range(2015, 2026) AS t(year).',
+    ],
+    [
+      'an aggregate whose name is worked out',
+      "SELECT list_aggregate([1], 'su' || 'm')",
+      "list_aggregate() takes the name of its aggregate written out here, as in list_aggregate(list(MgO), 'median').",
+    ],
+    [
+      'an aggregate that is refused itself',
+      "SELECT list_aggregate([1], 'BITSTRING_AGG', 0, 999999999)",
+      'bitstring_agg() is not available here.',
+    ],
+    [
+      'a counted aggregate above the cap via list_aggregate',
+      "SELECT list_aggregate([1, 2, 3], 'approx_top_k', 1000000)",
+      'approx_top_k() takes a count of at most 1000 here: a plain number, or least(n, 1000) around a whole number n that the SQL works out.',
+    ],
+    [
+      'a counted aggregate above the cap via array_aggr',
+      "SELECT array_aggr([1, 2, 3], 'approx_top_k', 999999)",
+      'approx_top_k() takes a count of at most 1000 here: a plain number, or least(n, 1000) around a whole number n that the SQL works out.',
+    ],
+    [
+      'a counted aggregate with an unbounded count via list_aggregate',
+      "SELECT list_aggregate([1, 2, 3], 'approx_top_k', n) FROM t",
+      'approx_top_k() takes a count of at most 1000 here: a plain number, or least(n, 1000) around a whole number n that the SQL works out.',
     ],
     ['a function without a substitute', 'SELECT sleep_ms(10)', 'sleep_ms() is not available here.'],
     [
@@ -116,6 +141,8 @@ describe('functions', () => {
     ['in a join', "SELECT 1 FROM t a JOIN t b ON a.name = repeat('x', 5000)"],
     ['in the arguments of a table function', "SELECT * FROM range(length(repeat('x', 5000)))"],
     ['in a pivot', "SELECT * FROM t PIVOT (max(repeat('x', 5000)) FOR name IN ('a'))"],
+    ['under a cap above the limit', "SELECT repeat('x', least(n, 5000)) FROM t"],
+    ['under a cap inside a cast', "SELECT repeat('x', least(name, 100)::INT) FROM t"],
   ])('finds it %s', async (_where, sql) => {
     expect((await check(sql))?.data?.reason).toBe('denied_function');
   });
@@ -126,6 +153,15 @@ describe('functions', () => {
     "SELECT format('{:.1f}% in {}', MgO, 'the 2026 set') FROM t",
     'SELECT y.year, count(m.value) FROM range(1970, 2027) AS y(year) LEFT JOIN m USING (year) GROUP BY ALL',
     'SELECT * FROM generate_series(1, 10) AS g(i)',
+    "SELECT i || '-' || (i + 1) FROM range(0, 5000) AS t(i)",
+    'WITH b AS (SELECT unnest(range(0, 12, 2)) AS lo) SELECT lo, count(MgO) FROM b LEFT JOIN t ON MgO >= lo AND MgO < lo + 2 GROUP BY lo',
+    'SELECT unnest(range(0, 10000, 2))',
+    'SELECT unnest(generate_series(-20, 20, 5)) AS band',
+    "SELECT list_aggregate(list(MgO), 'quantile_cont', 0.25) FROM t",
+    "SELECT list_aggregate([1, 2, 3], 'approx_top_k', 5)",
+    "SELECT list_aggregate(list(laboratory), 'approx_top_k', least(count(*)::INT, 10)) FROM m",
+    'SELECT approx_top_k(laboratory, 5) FROM m',
+    "SELECT floor(MgO), repeat('#', least((count(*) / 20)::INT, 60)) FROM t GROUP BY 1",
     'SELECT histogram(MgO) FROM t',
     "SELECT name FROM t WHERE name = 'repeat(x, 5000)'",
     'SELECT repeat FROM t',
@@ -270,6 +306,22 @@ describe('copies', () => {
     [
       'two lists multiplied',
       'SELECT list_sum(list_transform(list_zip(list(MgO), list(SiO2)), p -> p[1] * p[2])) FROM t',
+    ],
+    [
+      'the papers of each laboratory, in one text',
+      "SELECT string_agg(line, chr(10)) FROM (SELECT laboratory || ': ' || string_agg(DISTINCT publication, ', ') AS line FROM m GROUP BY laboratory)",
+    ],
+    [
+      'rows as JSON',
+      'SELECT to_json(list({name: name, MgO: MgO, Ni: Ni, lat: latitude, lon: longitude, type: sample_type, setting: tectonic_settings})) FROM t',
+    ],
+    [
+      'rows as CSV',
+      `SELECT string_agg(concat_ws(',', ${times(16, (i) => `c${i}`)}), chr(10)) FROM t`,
+    ],
+    [
+      'a list built with a lambda and joined',
+      "SELECT array_to_string(list_transform(list(DISTINCT publication), p -> '- ' || p), chr(10)) FROM m",
     ],
     ['3,000 numbers in IN', `SELECT 1 FROM t WHERE n IN (${times(3_000, (i) => `${i}`)})`],
     [
