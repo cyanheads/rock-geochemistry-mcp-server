@@ -1,6 +1,6 @@
 # rock-geochemistry-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 12:38:41
+Generated on: 2026-12-24 19:56:09
 
 ```text
 rock-geochemistry-mcp-server/
@@ -197,12 +197,15 @@ rock-geochemistry-mcp-server/
 │   │   ├── publications/
 │   │   │   └── publication-index.ts
 │   │   ├── samples/
+│   │   │   ├── astromat-names.ts
 │   │   │   ├── name-parts.ts
 │   │   │   ├── sample-profile.ts
 │   │   │   └── sample-service.ts
 │   │   ├── vocabulary/
 │   │   │   ├── author-matching.ts
+│   │   │   ├── element-names.ts
 │   │   │   ├── name-folding.ts
+│   │   │   ├── place-names.ts
 │   │   │   ├── term-aliases.ts
 │   │   │   ├── term-matching.ts
 │   │   │   ├── variable-aliases.ts
@@ -223,6 +226,7 @@ rock-geochemistry-mcp-server/
 │   │   └── server-config.test.ts
 │   ├── fixtures/
 │   │   └── earthchem/
+│   │       ├── astromat-citations-issue7-markup.json
 │   │       ├── astromat-citations-methods.json
 │   │       ├── astromat-citations-papers-component.json
 │   │       ├── astromat-citations-papers-inclusion.json
@@ -231,6 +235,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── astromat-citations-rows.json
 │   │       ├── astromat-metrics-totals.json
 │   │       ├── astromat-samples-lookup-allende.json
+│   │       ├── astromat-samples-lookup-id-shaped-name.json
 │   │       ├── astromat-samples-lookup-match.json
 │   │       ├── astromat-samples-lookup-none.json
 │   │       ├── astromat-samples-lookup-several.json
@@ -238,6 +243,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── astromat-samples-profile.json
 │   │       ├── astromat-search-allende.json
 │   │       ├── astromat-search-apollo-15555-whole-rock.json
+│   │       ├── astromat-search-australia-methods.json
 │   │       ├── astromat-search-comma-in-number.json
 │   │       ├── astromat-search-empty.json
 │   │       ├── astromat-search-lunar-1971.json
@@ -254,6 +260,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── astromat-vocabularies-variables-bennu.json
 │   │       ├── astromat-vocabularies-variables-some.json
 │   │       ├── astromat-vocabularies-variables.json
+│   │       ├── petdb-citations-issue7-markup.json
 │   │       ├── petdb-citations-methods-1591.json
 │   │       ├── petdb-citations-methods-1592.json
 │   │       ├── petdb-citations-methods-placeholders.json
@@ -264,6 +271,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── petdb-citations-papers-rock.json
 │   │       ├── petdb-citations-rows.json
 │   │       ├── petdb-locations-samples-13-2.json
+│   │       ├── petdb-locations-samples-50-ids.json
 │   │       ├── petdb-locations-samples-alv-5.json
 │   │       ├── petdb-locations-samples-axial.json
 │   │       ├── petdb-metrics-totals.json
@@ -275,11 +283,13 @@ rock-geochemistry-mcp-server/
 │   │       ├── petdb-samples-lookup-match.json
 │   │       ├── petdb-samples-lookup-none.json
 │   │       ├── petdb-samples-lookup-several.json
+│   │       ├── petdb-samples-profile-alv-519-4-1.json
 │   │       ├── petdb-samples-profile-names.json
 │   │       ├── petdb-samples-profile-unassigned.json
 │   │       ├── petdb-samples-profile.json
 │   │       ├── petdb-search-deviations.json
 │   │       ├── petdb-search-empty.json
+│   │       ├── petdb-search-iceland-tims.json
 │   │       ├── petdb-search-inclusion.json
 │   │       ├── petdb-search-mineral-olivine.json
 │   │       ├── petdb-search-names-13-2.json
@@ -296,6 +306,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── petdb-vocabularies-geofeatures-some.json
 │   │       ├── petdb-vocabularies-geofeatures.json
 │   │       ├── petdb-vocabularies-laboratories.json
+│   │       ├── petdb-vocabularies-methods.json
 │   │       ├── petdb-vocabularies-publicationyears.json
 │   │       ├── petdb-vocabularies-taxons-whole.json
 │   │       ├── petdb-vocabularies-taxons.json
@@ -384,6 +395,7 @@ rock-geochemistry-mcp-server/
 │       ├── publications/
 │       │   └── publication-index.test.ts
 │       ├── samples/
+│       │   ├── astromat-names.test.ts
 │       │   ├── name-parts.test.ts
 │       │   ├── sample-profile.test.ts
 │       │   ├── sample-service.listings.test.ts

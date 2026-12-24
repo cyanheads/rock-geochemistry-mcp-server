@@ -1,6 +1,6 @@
 {
   "name": "@cyanheads/rock-geochemistry-mcp-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "mcpName": "io.github.cyanheads/rock-geochemistry-mcp-server",
   "description": "Search PetDB and Astromat for published chemical analyses of rocks, minerals, meteorites, and lunar samples, with statistics and source papers via MCP. STDIO or Streamable HTTP.",
   "type": "module",

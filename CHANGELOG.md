@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-24
+
+Adds analytical method filtering, analysis metadata fields, and 50-sample filters, and fixes PetDB/Astromat author, lab, meteorite, markup, elevation, SQL, and outage handling.
+
 ## [0.1.1](changelog/0.1.x/0.1.1.md) — 2026-12-24
 
 First published release: read-only lookup of the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, SQL over staged sample tables, and source papers. No API key.
