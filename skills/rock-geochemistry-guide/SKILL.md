@@ -77,7 +77,7 @@ If all four hold, say that the compilation has no such data. Neither database ho
 
 ### SQL on a staged table
 
-rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first; the tables expire with the canvas. Where a deployment has no canvas, page the rows instead.
+rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas lasts 24 hours after its last use, and on a busy server at least 10 minutes: after `canvas_not_found`, build the table again. A result holds at most 4 MB, so name the columns you need, and page with `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
 
 One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. In that table, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
 

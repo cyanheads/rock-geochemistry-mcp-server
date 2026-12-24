@@ -330,10 +330,10 @@ In process, bounded, shared by all callers. Identical concurrent requests share 
 | Cache | Key | Lifetime | Bound |
 |:------|:----|:---------|:------|
 | Whole vocabularies | database, field | 24 h | 14 entries for each database |
-| Scoped vocabularies | database, field, canonical filters | 1 h | 250 entries for each database |
+| Scoped vocabularies | database, field, canonical filters | 1 h | 150,000 names for each database, about 50 MB. A key counts as one name for every 300 characters |
 | Publication index | database | 24 h | 2 |
-| Reduced scans | canonical filters, variables, cap | 1 h | about 200 MB over all databases, estimated as 1.4 KB for an analysis and 0.14 KB for each value; least recently used out first |
-| Sample listings | canonical filters | 1 h | 200,000 rows over all databases |
+| Reduced scans | canonical filters, variables, cap | 1 h | about 200 MB over all databases, estimated as 1.4 KB for an analysis, 0.14 KB for each value, and the length of the key; least recently used out first |
+| Sample listings | canonical filters | 1 h | 200,000 rows over all databases: one for each sample, each paper, and every 400 characters of the key |
 
 Regrouping, paging, and `per` changes reuse a cached scan. A scan stopped by time is cached too, so every page of one answer comes from the same analyses. The scan key names the variables, since the reduced records keep only those.
 
@@ -486,7 +486,9 @@ Rows are ordered by number of requested variables present, then `sample_key`, th
 
 `<v>` is the code with every character outside `A–Z a–z 0–9 _` replaced by `_`, repeats collapsed, so every column can be written in SQL without quotes. A prime is written `prime`: `DELTA'_O17` and `DELTA_O17` are different quantities. DuckDB ignores case in column names, so names are compared without it. Codes that differ only in case clash, and so does a code equal to a fixed column or an SQL keyword: arsenic (`As`) and indium (`In`). Every code in a clash takes its group as a suffix, `As__TE`, so that neither is read for the other. An element that a database files under both major and trace elements takes `TE`, whatever order the database lists them in. The unit most rows have goes without a suffix, and a second unit takes one (`La__ng`), with `%` written `pct` and `µ` written `u`. A clash that is still left gets a number. A requested variable without any value keeps its columns, all NULL and with no unit. Blank text is stored as NULL. Pass an explicit schema; never infer column types. `measurements` has one row per value, with equal repeats inside one analysis as one row. A value set aside has a null `value`. A value that a reprint shares with its original carries `repeats_analysis`. So `WHERE value IS NOT NULL AND repeats_analysis IS NULL` gives exactly the values the statistics use.
 
-**Errors**: as `rockchem_summarize_values`, plus two from the canvas. `canvas_not_found` (NotFound): "Omit canvas_id to start a new canvas, or pass one an earlier rockchem_build_sample_table call returned." `canvas_capacity_exhausted` (RateLimited, retryable): "Pass the canvas_id of an earlier rockchem_build_sample_table call, or try again later."
+**Errors**: as `rockchem_summarize_values`, plus two from the canvas. `canvas_not_found` (NotFound): "Omit canvas_id to start a new canvas, or pass one an earlier rockchem_build_sample_table call returned." `canvas_capacity_exhausted` (RateLimited, retryable): "Try again in a few minutes, when canvases that are no longer used make room, or pass the canvas_id of an earlier rockchem_build_sample_table call."
+
+**Room for canvases.** A canvas expires 24 hours after its last use and at most 7 days after it was made. All canvases of a process together number at most 100 and hold at most 1,000,000 rows, about 900 MB (`CANVAS_LIMITS` in `canvas-budget.ts`). The largest build, 20,000 analyses with 40 variables, stages about 820,000 rows. A build that needs more room drops other canvases, the one used longest ago first, and never one used in the last 10 minutes. When that isn't enough it fails as `canvas_capacity_exhausted`. A build always fits when no other canvas is held.
 
 **Without a canvas** (`CANVAS_PROVIDER_TYPE=none`, or DuckDB's native part isn't there): `canvas` is absent, rows page with `offset`, and a notice says "This deployment has no SQL workspace. Page the rows with offset." No text names a dataframe tool.
 
@@ -508,7 +510,7 @@ Rows are ordered by number of requested variables present, then `sample_key`, th
 - "UNKNOWN", "N/A", "not given", "nr", and the other placeholders of rule 24 become absent.
 - The request size is `limit` plus one, so the call knows whether more follow, or 500 when a filter is applied after reading. In that case one call reads at most 2,000 records to fill the page, then returns what it has, possibly nothing, with `next_cursor` and the notice "Read {n} analyses to find {m} matches. More may follow; continue with cursor."
 - Records come in the database's order, one upstream query after another. Reprints aren't marked here, because a page can't show the original.
-- The cursor holds the query's index, the ID of the last analysis returned or passed over, and a hash of the filters. With different filters it fails as `invalid_cursor` (InvalidParams): "Repeat the call with the filters that produced this cursor, or omit cursor to start again."
+- The cursor holds the query's index, the ID of the last analysis returned or passed over, and a hash of the filters. With different filters it fails as `invalid_cursor` (InvalidParams): "Repeat the call with the filters that produced this cursor, or omit cursor to start again." A cursor longer than 200 characters, or for a query the call doesn't have, fails the same way.
 - With several samples, `matching_approx` covers those that the page read.
 - `analyses_read` counts the records returned or passed over, so successive pages add up to the whole set. Malformed records aren't in it; a notice counts each on one page only.
 
@@ -642,7 +644,21 @@ A canvas without tables returns `tables: []` with the notice "No tables are stag
 
 `canvas_id`, `sql`, `limit` (passed as the canvas `rowLimit`). **Output**: `columns[]`, `rows[]`, `row_count`, `truncated`. BIGINT, HUGEINT, and DECIMAL results are strings, `COUNT(*)` included, and so are NaN and Infinity. The output description says so. A repeated column name gets a number, `a:1`. A capped result carries the notice "More rows matched. Aggregate, or page with ORDER BY, LIMIT, and OFFSET in the SQL."
 
-**Errors**: the three above, with "Call rockchem_dataframe_describe without table to list every table on this canvas." for `missing_table`, and the canvas's SQL reasons, all ValidationError and `thrownBy: 'service'`: `invalid_sql`, `sql_parse_error`, `sql_execution_error`, `non_select_statement`, `multi_statement`, `denied_function`, `denied_function_in_plan`, `sql_read_only`, `plan_operator_not_allowed`. Declared recovery: "Fix the names or syntax the message points to; rockchem_dataframe_describe lists every table and column." for the first three, and "Send one read-only SELECT over the tables rockchem_dataframe_describe lists." for the rest.
+**Limits of one query** (`SQL_LIMITS` in `caller-sql.ts`). The SQL has at most 20,000 characters. A result holds at most 4 MB, names and values as text, and 500 columns: DuckDB adds up the sizes, and a larger result is refused, never cut. A query runs for at most 30 seconds. One runs at a time on a canvas and two on the server, so slow queries on one canvas leave a turn for the others. Eight more wait up to 20 seconds, and the rest are refused as `sql_busy`. Before DuckDB plans a query, `sql-check.ts` reads its parse and refuses:
+
+- functions that wait, run SQL or name a function from a text, or return far more than they are given: `pg_sleep`, `query`, `list_aggregate`, `json_transform`, and others in its `REFUSED` list. The message names another way where there is one. `range` and `generate_series` work in FROM only, `repeat`, `lpad`, and `rpad` take a plain number up to 1,000, and `format` and `printf` take a written-out pattern.
+- a value built from more than about 50,000 characters, a SELECT of more than 20,000 expressions with its aliases and `*` written out, and one that reads more than 500 tables through `NOT MATERIALIZED` queries. The length is an estimate: 100 characters for a text column, 8 for a number, and 50 rows for an aggregate that joins texts.
+
+**Errors**: the three above, with "Call rockchem_dataframe_describe without table to list every table on this canvas." for `missing_table`; four for the limits; and the canvas's SQL reasons, all ValidationError. All are `thrownBy: 'service'`.
+
+| Reason | Code | Recovery |
+|:-------|:-----|:---------|
+| `query_too_complex` | ValidationError | Use each column and alias fewer times in one expression, or aggregate with GROUP BY before combining values. |
+| `result_too_large` | ValidationError | Name only the columns you need, lower limit, or aggregate with GROUP BY. To read all rows, page with ORDER BY, LIMIT, and OFFSET in the SQL. |
+| `query_timeout` | Timeout | Filter with WHERE before joining, and join on a key such as sample_key, so that fewer rows are combined. |
+| `sql_busy` | ServiceUnavailable, retryable | Repeat the same rockchem_dataframe_query call in a few seconds. |
+
+The canvas's SQL reasons: `invalid_sql`, `sql_parse_error`, `sql_execution_error`, `non_select_statement`, `multi_statement`, `denied_function`, `denied_function_in_plan`, `sql_read_only`, `plan_operator_not_allowed`. Declared recovery: "Fix the names or syntax the message points to; rockchem_dataframe_describe lists every table and column." for the first three, "Leave out the function the message names, or use what it suggests, and query only the tables rockchem_dataframe_describe lists." for `denied_function`, and "Send one read-only SELECT over the tables rockchem_dataframe_describe lists." for the rest.
 
 ### `rockchem_dataframe_drop`
 
@@ -687,9 +703,15 @@ This is the test list. Each row needs a test against recorded responses, and a l
 | 27 | A listing at its request limit | sets aside | `total_is_exact: false` | ✓ |
 | 28 | A malformed record: no analysis ID, or no `variables` array | sets aside | `set_aside` reason `malformed_record` | |
 | 29 | `require_all` | drops | `samples_with_all`, `total_samples` | |
-| 30 | A cursor used with other filters | refuses | `invalid_cursor` | |
+| 30 | A cursor used with other filters, longer than 200 characters, or for a query the call doesn't have | refuses | `invalid_cursor` | |
 | 31 | Statistics split by substance | converts | `substance` | ✓ |
 | 32 | A list that fills its request size where the whole list is needed | refuses | `ServiceUnavailable`, naming the list | ✓ |
+| 33 | A text input that holds half a character (a lone surrogate) | refuses | input error naming the field | |
+| 34 | A reply over 64 MB, or an ID that can't stand in a path | refuses | `ServiceUnavailable` | |
+| 35 | SQL functions outside what `sql-check.ts` allows | refuses | `denied_function` | |
+| 36 | A SELECT that multiplies its own columns, aliases, or subqueries | refuses | `query_too_complex` | |
+| 37 | A SQL result over 4 MB or 500 columns, or a query over 30 seconds | refuses | `result_too_large`, `query_timeout` | |
+| 38 | A canvas unused for 10 minutes, when a build needs its room | drops | `canvas_not_found` on its next use | |
 
 One check reports and changes nothing: [units recorded wrongly](#units-recorded-wrongly). It needs the same tests.
 
@@ -706,10 +728,12 @@ One check reports and changes nothing: [units recorded wrongly](#units-recorded-
 | `vocabulary/vocabulary-service.ts` | Vocabulary cache, term and variable resolution, aliases | all tools |
 | `publications/publication-index.ts` | Publication index, DOI normalization, method notes | publications, `publication` filter, citations |
 | `samples/sample-service.ts` | Lookup, profiles, listings | samples tools, `samples` filter |
-| `measurements/` | Pure functions: number parsing, units, repeats, reprint marks, sample merging, statistics | scan (marks), summarize, table, get samples |
+| `measurements/` | Functions whose results depend on their input alone: number parsing, units, repeats, reprint marks, sample merging, statistics. The long ones take turns with other calls and stop when the call is cancelled | scan (marks), summarize, table, get samples |
 | `canvas/canvas-bridge.ts` | Staging and table provenance | table and dataframe tools |
+| `canvas/canvas-budget.ts` | Count of canvases and staged rows, and which canvas makes room | canvas bridge |
+| `canvas/caller-sql.ts`, `canvas/sql-check.ts` | One query within its limits; the check of its parse | canvas bridge |
 
-Pure functions take data and return data; only the client does I/O. A `DatabaseSource` interface sits between tools and databases:
+These functions take data and return data; only the client does I/O. A computation over a whole scan gives way to other calls after about 5,000 values, and checks there whether its call was cancelled (`turns.ts`). A `DatabaseSource` interface sits between tools and databases:
 
 ```ts
 interface DatabaseSource {
@@ -732,7 +756,7 @@ interface DatabaseSource {
 ### What the client sends
 
 - **Base paths**: `https://api.earthchem.org/v5` and `https://api.astromat.org/v5`, in one constant. This is the version the providers' own sites call; the public documentation describes v4.
-- **Routes**: `/search/results`, `/vocabularies/{field}`, `/samples/lookup`, `/samples/{sampleId}`, `/locations/samples` (PetDB), `/citations`, `/citations/{citationId}/methods`, `/metrics`. No others. `citationId` is the record's own string, not `citationNum`: with the number the route answers 200 and no notes.
+- **Routes**: `/search/results`, `/vocabularies/{field}`, `/samples/lookup`, `/samples/{sampleId}`, `/locations/samples` (PetDB), `/citations`, `/citations/{citationId}/methods`, `/metrics`. No others. `citationId` is the record's own string, not `citationNum`: with the number the route answers 200 and no notes. An ID of `.` or `..`, or one with half a character, can't stand in a path and raises `ServiceUnavailable` before anything is sent.
 - **Parameters**: only the names below, from a typed union. Every `/search/results` request carries at least one narrowing filter, in the sense of [Shared filters](#shared-filters): Astromat's `rock` goes out as three named types and still narrows nothing.
 - **One name per bracket, always.** Several names repeat the whole form, joined with `||`, which means OR on both hosts. A comma-joined list inside one bracket reads as a list on PetDB but as a single name on Astromat, where it selects nothing. One function builds every bracketed value.
 
@@ -757,7 +781,7 @@ interface DatabaseSource {
 - **Pacing**: one `createPacer` per host: `name`, `minStartGapMs: 1000`, `maxConcurrent: 2`, `maxQueueDepth: 50`, `cooldown: { baseMs: 5_000, maxMs: 60_000 }`. Each `run()` passes `maxWaitMs: 30_000` and the attempt's signal. A shed call arrives as `RateLimited` with `reason: 'pacer_shed'`, and a 429 that outlasts the retry as `RateLimited` with none. The client rethrows both as `upstream_busy`, keeping `retryAfter`.
 - **Retry**: `withRetry` outside, pacer inside, fetch and parse within the retried unit. `maxRetries: 1`, `baseDelayMs: 5_000`, `jitter: 0`, `deadlineMs` set to what is left of the call's [50 s](#scans), and 30 s for one attempt's `fetchWithTimeout`. The default predicate also retries a 500, so pass `isTransient`: `defaultIsTransient(error)` and a `data.status` that is absent, 408, 429, 502, 503, or 504.
 - **Not found** is decided from the empty body: unassigned IDs return 200 with no data.
-- **Responses** parse through schemas where every field except the analysis ID and `variables` is optional and nullable. A record that fails is set aside, not fatal, and so is one name in a vocabulary, which costs neither its siblings nor its parent. A list where more than one entry and more than 10% fail is an upstream change and raises `ServiceUnavailable`.
+- **Responses** parse through schemas where every field except the analysis ID and `variables` is optional and nullable. A record that fails is set aside, not fatal, and so is one name in a vocabulary, which costs neither its siblings nor its parent. A list where more than one entry and more than 10% fail is an upstream change and raises `ServiceUnavailable`. A reply of at most 64 MB is read; the largest page is about 12 MB. A longer one raises `ServiceUnavailable` and isn't asked for again.
 
 ### Record shape
 
@@ -965,6 +989,8 @@ Adding GEOROC leaves PetDB and Astromat rows as they were. The new default adds 
 | Citations list papers, not DOIs | About a third of Astromat's papers have no DOI and would go uncited |
 | Filters unavailable in a database are refused | Dropping one would answer a broader question than the one asked |
 | Caller-held `canvas_id` | On a shared process with no login, possession is the only boundary |
+| A SQL result over its limit is refused, not cut | A cut result reads as a complete one. The message gives the size, so the caller can choose columns or page |
+| Old canvases make room for new ones | A table is rebuilt from a cached scan in seconds, and a limit without this would refuse every build until something expires |
 | GEOROC as a built DuckDB file, loaded on first use over stdio | Size and sparse columns. Installing or starting the server fetches nothing, and the call that starts the load is answered from PetDB without waiting |
 | `petdb` is the default until GEOROC ships | A default that promises more than one Earth database would be false today |
 

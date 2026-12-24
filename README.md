@@ -68,7 +68,7 @@ The skill ships in [`skills/rock-geochemistry-guide/SKILL.md`](./skills/rock-geo
 ### `rockchem_build_sample_table` <sub>tool</sub>
 
 - `variables` and filters as above. One row per sample and substance by default, where each value is a median that can join different papers; `per: "analysis"` keeps values measured together; `require_all` keeps only complete rows
-- The response previews 10 rows (200 at most). With the SQL workspace on, the full table and one row per measurement are staged on a canvas (`canvas_id`), which expires 24 hours after its last use and at most 7 days after it was made; without it, page with `offset`
+- The response previews 10 rows (200 at most). With the SQL workspace on, the full table and one row per measurement are staged on a canvas (`canvas_id`), which expires 24 hours after its last use and at most 7 days after it was made. A busy server can drop one sooner, after 10 minutes without use. Without the SQL workspace, page with `offset`
 - Sampling and `too_broad` behave as in `rockchem_summarize_values`
 
 ---
@@ -120,6 +120,7 @@ The skill ships in [`skills/rock-geochemistry-guide/SKILL.md`](./skills/rock-geo
 ### `rockchem_dataframe_query` <sub>tool</sub>
 
 - `canvas_id` and one read-only DuckDB `SELECT`; 100 rows by default, 2,000 at most, with `truncated` set when more matched
+- A result holds at most 4 MB and 500 columns, and a query runs for at most 30 seconds. Past a limit, the error says what to change
 - `BIGINT`, `HUGEINT`, and `DECIMAL` results, `COUNT(*)` among them, come back as strings
 
 ---

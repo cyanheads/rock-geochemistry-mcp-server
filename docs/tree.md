@@ -1,6 +1,6 @@
 # rock-geochemistry-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 10:25:20
+Generated on: 2026-12-24 11:47:20
 
 ```text
 rock-geochemistry-mcp-server/
@@ -168,8 +168,11 @@ rock-geochemistry-mcp-server/
 │   │   └── instructions.ts
 │   ├── services/
 │   │   ├── canvas/
+│   │   │   ├── caller-sql.ts
 │   │   │   ├── canvas-bridge.ts
+│   │   │   ├── canvas-budget.ts
 │   │   │   ├── column-names.ts
+│   │   │   ├── sql-check.ts
 │   │   │   └── staged-tables.ts
 │   │   ├── earthchem/
 │   │   │   ├── analysis-reduction.ts
@@ -188,6 +191,7 @@ rock-geochemistry-mcp-server/
 │   │   │   ├── reprints.ts
 │   │   │   ├── sample-rows.ts
 │   │   │   ├── statistics.ts
+│   │   │   ├── turns.ts
 │   │   │   └── values.ts
 │   │   ├── publications/
 │   │   │   └── publication-index.ts
@@ -310,6 +314,7 @@ rock-geochemistry-mcp-server/
 │   │   ├── fuzzing.ts
 │   │   ├── markdown.ts
 │   │   ├── named-samples.ts
+│   │   ├── other-work.ts
 │   │   ├── recorded.ts
 │   │   ├── run-from-source.ts
 │   │   ├── server-process.ts
@@ -327,10 +332,12 @@ rock-geochemistry-mcp-server/
 │   │   │   │   ├── get-samples.test.ts
 │   │   │   │   ├── list-terms.test.ts
 │   │   │   │   ├── long-inputs.test.ts
+│   │   │   │   ├── odd-text.test.ts
 │   │   │   │   ├── search-analyses.test.ts
 │   │   │   │   ├── search-publications.test.ts
 │   │   │   │   ├── search-samples.test.ts
-│   │   │   │   └── summarize-values.test.ts
+│   │   │   │   ├── summarize-values.test.ts
+│   │   │   │   └── taking-turns.test.ts
 │   │   │   └── shared/
 │   │   │       ├── analysis-cursor.test.ts
 │   │   │       ├── citation.test.ts
@@ -345,13 +352,17 @@ rock-geochemistry-mcp-server/
 │   │   └── instructions.test.ts
 │   └── services/
 │       ├── canvas/
+│       │   ├── caller-sql.test.ts
 │       │   ├── canvas-bridge.test.ts
+│       │   ├── canvas-budget.test.ts
 │       │   ├── column-names.test.ts
+│       │   ├── sql-check.test.ts
 │       │   └── staged-tables.test.ts
 │       ├── earthchem/
 │       │   ├── analysis-reduction.test.ts
 │       │   ├── area-geometry.test.ts
 │       │   ├── earthchem-client.failures.test.ts
+│       │   ├── earthchem-client.replies.test.ts
 │       │   ├── earthchem-client.test.ts
 │       │   ├── earthchem-parameters.test.ts
 │       │   ├── earthchem-schemas.test.ts
@@ -379,6 +390,7 @@ rock-geochemistry-mcp-server/
 │       ├── vocabulary/
 │       │   ├── author-matching.test.ts
 │       │   ├── name-folding.test.ts
+│       │   ├── nearest-names.test.ts
 │       │   ├── term-aliases.test.ts
 │       │   ├── term-matching.test.ts
 │       │   ├── variable-aliases.test.ts
@@ -386,6 +398,7 @@ rock-geochemistry-mcp-server/
 │       │   ├── variable-matching.test.ts
 │       │   ├── vocabulary-service.test.ts
 │       │   └── word-test.test.ts
+│       ├── cache-bounds.test.ts
 │       ├── call.test.ts
 │       ├── errors.test.ts
 │       ├── resolved-query.test.ts
