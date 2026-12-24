@@ -5,7 +5,7 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import { ifAvailable } from '../../../services/errors.js';
@@ -36,6 +36,7 @@ import {
   type ResolvedQuery,
   type ResolvedTerm,
   type ScanStatus,
+  type Term,
 } from '../../../services/types.js';
 import { exactForm } from '../../../services/vocabulary/name-folding.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
@@ -319,19 +320,29 @@ const IRON_CODES = new Set(['FeO', 'FeOT', 'Fe2O3', 'Fe2O3T', 'Fe', 'FeTOT']);
 /**
  * Counts the forms of iron that weren't requested, under the same filters. It asks for one vocabulary.
  *
- * @returns `undefined` when a filter was applied after reading that a count can't take, or when the
- * database couldn't answer.
+ * @returns `undefined` when the database couldn't answer.
  */
 async function countOtherIron(
   source: DatabaseSource,
   query: ResolvedQuery,
-  { filteredHere }: ScanStatus,
   call: Call,
 ): Promise<{ approx_values: number; variable: string }[] | undefined> {
-  if (filteredHere.some((filter) => ['variables', 'year_from', 'year_to'].includes(filter))) return;
   const requested = new Set(query.variables.map(({ code }) => code));
-  const counted = source.terms('variables', omitFilters(query, ['variables']), call);
-  const terms = await ifAvailable(counted, call);
+  let terms: readonly Term[] | undefined;
+  try {
+    terms = await ifAvailable(
+      source.terms('variables', omitFilters(query, ['variables']), call),
+      call,
+    );
+  } catch (error) {
+    if (
+      call.ctx.signal.aborted ||
+      !(error instanceof McpError && error.data?.reason === 'unsupported_filter')
+    ) {
+      throw error;
+    }
+    return;
+  }
   return terms
     ?.filter(({ term }) => IRON_CODES.has(term) && !requested.has(term))
     .map(({ approxValues, term }) => ({ variable: term, approx_values: approxValues }))
@@ -594,7 +605,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     variables: requiredVariables,
     ...analysisFilterFields,
     group_by: blankAsUnset(z.enum(['none', ...GROUP_FIELDS]).default('none')).describe(
-      'Splits the rows. When the field is also a filter, as with sample_type and sample_types, the groups are the terms given, in that order; otherwise they are the recorded values. material splits rock into whole_rock, glass, soil, and unspecified_rock. Minerals, components, and inclusions always have rows of their own.',
+      'Splits the rows. When the field is also a filter (except method, which always groups by recorded method code), as with sample_type and sample_types, the groups are the terms given, in that order; otherwise they are the recorded values. material splits rock into whole_rock, glass, soil, and unspecified_rock. Minerals, components, and inclusions always have rows of their own.',
     ),
     per: blankAsUnset(z.enum(PER_UNITS).default('sample')).describe(
       'sample takes the median of each sample first, so a much-studied sample counts once. analysis uses every value.',
@@ -646,7 +657,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No narrowing filter is set',
       recovery:
-        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
       thrownBy: 'service',
     },
     {
@@ -711,6 +722,15 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
       thrownBy: 'service',
     },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
+      thrownBy: 'service',
+    },
   ],
 
   async handler(input, ctx) {
@@ -752,7 +772,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     const page = await toRows(cells.slice(offset, nextOffset), options, signal);
 
     const wantsIron = query.variables.some(({ code }) => IRON_CODES.has(code));
-    const ironForms = wantsIron ? await countOtherIron(source, query, status, call) : undefined;
+    const ironForms = wantsIron ? await countOtherIron(source, query, call) : undefined;
 
     const onPage = new Set(page.map(({ variable }) => variable));
     const facts = await describeAnalyses(

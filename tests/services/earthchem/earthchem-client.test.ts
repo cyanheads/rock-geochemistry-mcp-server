@@ -84,7 +84,7 @@ describe('a page of analyses', () => {
     installFakeNetwork(json(recordedText('astromat-search-apollo-15555-whole-rock')));
     const { value } = await finish(() =>
       clientFor('astromat').searchResults(
-        { sample: 'QNKEkXQBpybrwNsBFdy-' },
+        { sampleIds: ['QNKEkXQBpybrwNsBFdy-'] },
         { size: 200 },
         makeCall(),
       ),
@@ -101,7 +101,7 @@ describe('a page of analyses', () => {
     installFakeNetwork(json(recordedText('astromat-search-apollo-15555-whole-rock')));
     const { value } = await finish(() =>
       clientFor('astromat').searchResults(
-        { sample: 'QNKEkXQBpybrwNsBFdy-' },
+        { sampleIds: ['QNKEkXQBpybrwNsBFdy-'] },
         { size: 27 },
         makeCall(),
       ),
@@ -113,7 +113,7 @@ describe('a page of analyses', () => {
     installFakeNetwork(json(recordedText('astromat-search-apollo-15555-whole-rock')));
     const { value } = await finish(() =>
       clientFor('astromat').searchResults(
-        { sample: 'QNKEkXQBpybrwNsBFdy-' },
+        { sampleIds: ['QNKEkXQBpybrwNsBFdy-'] },
         { size: 26 },
         makeCall(),
       ),
@@ -272,8 +272,9 @@ describe('a vocabulary', () => {
 
   it('is empty when nothing matches the filters', async () => {
     installFakeNetwork(listOf([]));
+    const filters = { publicationYears: { from: 1800, to: 1800 } };
     const { value } = await finish(() =>
-      clientFor('petdb').vocabulary('variables', { publicationYear: 1800 }, makeCall()),
+      clientFor('petdb').vocabulary('variables', filters, makeCall()),
     );
     expect(value).toEqual([]);
   });
@@ -430,9 +431,20 @@ describe('samples', () => {
     const network = installFakeNetwork();
     network.otherwise(() => json({ status: 'error', message: 'index_closed_exception', data: [] }));
     const { error } = await finish(() => clientFor('petdb').sample('x', makeCall()));
-    // The error of the last attempt is the cause of the one that ends the call.
-    const { cause } = (error as Error).cause as Error;
-    expect(String(cause)).toContain('index_closed_exception');
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'upstream_unavailable', database: 'petdb', retryable: true },
+    });
+    // The upstream detail stays on the cause chain (wrapped by withRetry and upstreamUnavailable).
+    const causes: string[] = [];
+    for (
+      let current: unknown = (error as Error).cause;
+      current instanceof Error;
+      current = current.cause
+    ) {
+      causes.push(String(current));
+    }
+    expect(causes.join('\n')).toContain('index_closed_exception');
     expect((error as Error).message).not.toContain('index_closed_exception');
   });
 
@@ -591,5 +603,24 @@ describe('database totals', () => {
     const { value } = await finish(() => clientFor('astromat').totals(makeCall()));
     expect(value).toMatchObject({ samples: 9_157, citations: 5_303, dataPoints: 2_585_771 });
     expect(value?.batches).toBeUndefined();
+  });
+});
+
+describe('methods vocabulary', () => {
+  it('reads PetDB /vocabularies/methods', async () => {
+    const network = installFakeNetwork(json(recordedText('petdb-vocabularies-methods')));
+    const { value } = await finish(() => clientFor('petdb').vocabulary('methods', {}, makeCall()));
+    expect(network.requests[0]?.url.pathname).toBe('/v5/vocabularies/methods');
+    expect(value).toHaveLength(103);
+    expect(value?.map(({ name }) => name)).toContain('THERMAL IONIZATION MASS SPECTROMETRY');
+  });
+
+  it('never asks Astromat for /vocabularies/methods', async () => {
+    const network = installFakeNetwork();
+    const { error } = await finish(async () =>
+      clientFor('astromat').vocabulary('methods', {}, makeCall()),
+    );
+    expect(error).toBeInstanceOf(Error);
+    expect(network.requests).toHaveLength(0);
   });
 });

@@ -106,6 +106,19 @@ describe('valueNotices', () => {
     expect(valueNotices(status(), facts(found))).toEqual([notice]);
   });
 
+  it('says that ages from astromat are of two kinds', () => {
+    const ages = facts({ variables: [own({ units: ['Ma'], variable: 'AGE' })] });
+    const astromat = { ...status(), database: 'astromat' } as const;
+    expect(valueNotices(astromat, ages)).toEqual([
+      "AGE holds crystallization ages and cosmic-ray exposure ages, and no field says which one a value is. rockchem_search_analyses shows each value's paper, method, and comment.",
+    ]);
+    expect(valueNotices(status(), ages)).toEqual([]);
+    expect(valueNotices(astromat, facts())).toEqual([]);
+    expect(
+      valueNotices(astromat, facts({ variables: [own({ units: [], variable: 'AGE' })] })),
+    ).toEqual([]);
+  });
+
   it('names what was set aside, by reason', () => {
     const values = '7 values could not be read as numbers and are left out.';
     const records = '2 records from the database could not be read and are left out.';
@@ -191,6 +204,6 @@ describe('max_analyses', () => {
     expect(described.maximum).toBeUndefined();
     expect(described.description).toMatch(/Default 10000\b/);
     expect(described.description).toMatch(/\b20000\b/);
-    expect(described.description).toMatch(/time for about 6,000 to 10,000 on petdb/);
+    expect(described.description).toMatch(/On petdb a call has time for 6,000 or more/);
   });
 });

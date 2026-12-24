@@ -88,7 +88,7 @@ export function installNamedSamples(holds: NamedSamples = {}): NamedSamplesNetwo
       analyses.filter(
         ({ sampleId, sampleName }) =>
           isNamed(parameters, sampleName) &&
-          (parameters.sample === undefined || parameters.sample === `id::${sampleId}`),
+          (parameters.sample === undefined || parameters.sample.includes(`id::[${sampleId}]`)),
       ),
     other,
   });

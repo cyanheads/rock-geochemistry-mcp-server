@@ -20,7 +20,7 @@ import {
   withRetry,
 } from '@cyanheads/mcp-ts-core/utils';
 import { remainingMs } from '../call.js';
-import { upstreamBusy } from '../errors.js';
+import { upstreamBusy, upstreamUnavailable } from '../errors.js';
 import type { Call, DatabaseId } from '../types.js';
 import {
   filterParameters,
@@ -86,6 +86,7 @@ export type VocabularyField =
   | 'expeditions'
   | 'geoFeatures'
   | 'laboratories'
+  | 'methods'
   | 'publicationYears'
   | 'taxons'
   | 'tectonicSettings'
@@ -131,9 +132,11 @@ export interface BoundedList<T> {
  * Requests to one database.
  *
  * Every method can throw `upstream_busy` (`RateLimited`, with `data.retryAfter` in seconds) when the
- * queue is full or slow or the database keeps asking for fewer requests; `Timeout` when the call's
- * budget ends; and `ServiceUnavailable` when the database is down or answers in a form this client
- * doesn't know. A caller's abort surfaces as its own reason.
+ * queue is full or slow or the database keeps asking for fewer requests; `upstream_unavailable`
+ * (`ServiceUnavailable`, or `Timeout` on HTTP 504) when the database is down or answers with a 5xx
+ * or unreadable reply; `Timeout` when the call's budget ends; and `ServiceUnavailable`
+ * (`retryable: false`) when the database answers in a form this client doesn't know. A caller's
+ * abort surfaces as its own reason.
  */
 export interface EarthchemClient {
   /**
@@ -176,8 +179,8 @@ export interface EarthchemClient {
   /**
    * One page of analyses.
    *
-   * @param filters - Must narrow the search beyond variables, a year, and a whole analysis type. One
-   * that doesn't is a bug in the caller and throws before any request.
+   * @param filters - Sent as given. Variables, years, and a whole analysis type alone match a large
+   * part of the database, and nothing here refuses them: the scan service does, before it calls this.
    * @param page - `size` up to {@link MAX_REQUEST_SIZE}, and `after`, the previous page's `next`.
    */
   searchResults(
@@ -262,12 +265,18 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       );
     } catch (error) {
       ctx.signal.throwIfAborted();
-      if (!(error instanceof McpError) || error.code !== JsonRpcErrorCode.RateLimited) throw error;
-      throw upstreamBusy({
-        database,
-        cause: error,
-        retryAfterSeconds: retryAfterSeconds(error, pacer),
-      });
+      if (!(error instanceof McpError)) throw error;
+      if (error.code === JsonRpcErrorCode.RateLimited) {
+        throw upstreamBusy({
+          database,
+          cause: error,
+          retryAfterSeconds: retryAfterSeconds(error, pacer),
+        });
+      }
+      if (isUpstreamOutage(error)) {
+        throw upstreamUnavailable({ database, cause: error });
+      }
+      throw error;
     }
   }
 
@@ -424,6 +433,9 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
     },
 
     vocabulary(field, filters, call) {
+      if (field === 'methods' && database !== 'petdb') {
+        throw new Error(`${database} has no methods vocabulary.`);
+      }
       const what = `${field} vocabulary`;
       const parameters = { ...filterParameters(filters), size: String(MAX_REQUEST_SIZE) };
       return get({ what, path: `/vocabularies/${field}`, parameters }, call, (body) => {
@@ -507,6 +519,17 @@ function parseEnvelope<
   if (parsed.success && (parsed.data.status ?? 'success') === 'success') return parsed.data;
   const cause = parsed.error ?? new Error(`${parsed.data.status}: ${parsed.data.message}`);
   throw serviceUnavailable(`${database} couldn't answer the request for ${what}.`, {}, { cause });
+}
+
+/**
+ * Whether an `McpError` from a request represents a database outage rather than a client error, a
+ * permanent API-shape problem (`retryable: false`), or a local deadline.
+ */
+function isUpstreamOutage(error: McpError): boolean {
+  if (error.code === JsonRpcErrorCode.ServiceUnavailable) {
+    return error.data?.retryable !== false;
+  }
+  return error.code === JsonRpcErrorCode.Timeout && error.data?.status === 504;
 }
 
 /** The framework's rule, less the statuses that a second request won't change. */

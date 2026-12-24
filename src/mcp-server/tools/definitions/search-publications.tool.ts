@@ -9,7 +9,12 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import { ifAvailable } from '../../../services/errors.js';
-import { findByDoi, readCitationNumber } from '../../../services/publications/publication-index.js';
+import {
+  authorIndexKey,
+  decodeRecordText,
+  findByDoi,
+  readCitationNumber,
+} from '../../../services/publications/publication-index.js';
 import { activeFilters, omitFilters } from '../../../services/resolved-query.js';
 import type {
   MethodNote,
@@ -19,10 +24,10 @@ import type {
   Term,
 } from '../../../services/types.js';
 import {
-  bareForm,
   exactForm,
   letterRuns,
   plainWords,
+  umlautBareForm,
 } from '../../../services/vocabulary/name-folding.js';
 import { wordTest } from '../../../services/vocabulary/word-test.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
@@ -80,8 +85,7 @@ function initialsOf(words: readonly string[]): string {
 
 /** The initials a recorded journal can go by. MAPS counts the "and" that EPSL leaves out. */
 function journalInitials(journal: string): string[] {
-  // `&amp;` is on record too.
-  const words = plainWords(journal.replaceAll(/&(?:amp;)?/gi, ' and '));
+  const words = plainWords(journal.replaceAll('&', ' and '));
   return [initialsOf(words), initialsOf(words.filter((word) => !LINKING_WORDS.has(word)))];
 }
 
@@ -139,9 +143,12 @@ function wordsTest(asked: string): PaperTest {
 /** Makes the test for any of the resolved authors, whose names the vocabulary punctuates its own way. */
 function authorsTest(authors: NonNullable<ResolvedQuery['terms']['authors']>): PaperTest {
   const names = new Set(
-    authors.flatMap(({ nodes }) => nodes.map(({ path: [name] }) => bareForm(name))),
+    authors.flatMap(({ nodes }) =>
+      nodes.flatMap(({ spellings }) => spellings.map(([name = '']) => authorIndexKey(name))),
+    ),
   );
-  return (paper) => paper.authors.some((author) => names.has(bareForm(author)));
+  names.delete('');
+  return (paper) => paper.authors.some((author) => names.has(umlautBareForm(author)));
 }
 
 function yearsTest({
@@ -151,7 +158,7 @@ function yearsTest({
   return ({ year }) => year !== undefined && year >= from && year <= to;
 }
 
-/** The filters about what was measured. The index answers for authors and for years, ranges included. */
+/** The filters about what was measured. The index has the authors and the year of every paper. */
 function contentFilters(query: ResolvedQuery): ResolvedQuery | undefined {
   const content = omitFilters(query, ['authors', 'year_from', 'year_to']);
   return activeFilters(content).length > 0 ? content : undefined;
@@ -399,7 +406,7 @@ export const searchPublications = tool('rockchem_search_publications', {
     {
       reason: 'unsupported_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The database has no data for a filter: areas and tectonic settings on Astromat, components on PetDB',
+      when: 'The database has no data for a filter: areas and tectonic settings on Astromat, components on PetDB. Or variables holds a code with square brackets, which counts cannot be limited to',
       recovery:
         'Remove the filter this error names, or change database. rockchem_list_terms with field databases shows what each one covers.',
       thrownBy: 'service',
@@ -432,6 +439,15 @@ export const searchPublications = tool('rockchem_search_publications', {
       when: 'The shared request queue is full, its wait is too long, or the database asked for fewer requests',
       retryable: true,
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
   ],
@@ -506,7 +522,9 @@ export const searchPublications = tool('rockchem_search_publications', {
         ? [notices.pastTheEnd({ offset, total: found.length })]
         : []),
       ...areaCountNotices(query),
-      ...(unlisted.length > 0 ? [notices.titlesUnlisted(unlisted.map(({ term }) => term))] : []),
+      ...(unlisted.length > 0
+        ? [notices.titlesUnlisted(unlisted.map(({ term }) => decodeRecordText(term)))]
+        : []),
       ...(page.some(({ citationNumber }) => shared.has(citationNumber))
         ? [notices.sharedTitles]
         : []),

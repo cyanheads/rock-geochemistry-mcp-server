@@ -61,6 +61,7 @@ describe('blanks', () => {
     'expeditions',
     'authors',
     'laboratories',
+    'methods',
   ] as const;
 
   it.each(NAME_LISTS)('reads a blank %s as unset', (field) => {
@@ -156,19 +157,22 @@ describe('limits', () => {
     'expeditions',
     'authors',
     'laboratories',
+    'methods',
   ] as const)('takes 20 values of %s and refuses 21', (field) => {
     expect(schema.parse({ [field]: twenty })[field]).toEqual(twenty);
     expect(schema.safeParse({ [field]: [...twenty, 'one more'] }).success).toBe(false);
   });
 
-  it('takes 5 samples and refuses 6', () => {
-    expect(schema.parse({ samples: twenty.slice(0, 5) }).samples).toHaveLength(5);
-    expect(schema.safeParse({ samples: twenty.slice(0, 6) }).success).toBe(false);
+  const fifty = Array.from({ length: 50 }, (_, index) => `sample ${index}`);
+
+  it('takes 50 samples and refuses 51', () => {
+    expect(schema.parse({ samples: fifty }).samples).toHaveLength(50);
+    expect(schema.safeParse({ samples: [...fifty, 'one more'] }).success).toBe(false);
   });
 
   it('does not count blanks towards a limit', () => {
     expect(schema.parse({ features: [...twenty, ' '] }).features).toEqual(twenty);
-    expect(schema.parse({ samples: ['', ...twenty.slice(0, 5)] }).samples).toHaveLength(5);
+    expect(schema.parse({ samples: ['', ...fifty] }).samples).toHaveLength(50);
   });
 
   it.each([
@@ -231,6 +235,7 @@ describe('what narrows a call', () => {
     ['expeditions', { expeditions: ['APOLLO 15'] }],
     ['authors', { authors: ['Doe'] }],
     ['laboratories', { laboratories: ['LDEO'] }],
+    ['methods', { methods: ['TIMS'] }],
     ['publication', { publication: '5072' }],
   ])('%s does', (_name, input) => {
     expect(isNarrowing(read(input).filters)).toBe(true);
@@ -400,6 +405,7 @@ it('carries every filter to the source', () => {
         expeditions: ['KN207'],
         authors: ['Doe'],
         laboratories: ['LDEO'],
+        methods: ['TIMS'],
         publication: '5072',
         year_from: 1990,
       }),
@@ -417,6 +423,7 @@ it('carries every filter to the source', () => {
       expeditions: ['KN207'],
       features: ['Iceland'],
       laboratories: ['LDEO'],
+      methods: ['TIMS'],
       sample_types: ['basalt'],
       tectonic_settings: ['ocean island'],
     },
@@ -478,6 +485,53 @@ describe('what a response says about its filters', () => {
     expect(filterNotices(query({ terms }), GIVEN)).toEqual([]);
   });
 
+  it.each([
+    ['lunar basalt', ['LUNAR', 'BASALT']],
+    ['basalt', ['LUNAR', 'BASALT']],
+    ['KREEP basalt', ['LUNAR', 'BASALT', 'KREEP BASALT']],
+  ] as const)('emits no KREEP notice for Astromat %s', (input, path) => {
+    const astromat = query({
+      database: 'astromat',
+      material: material('any'),
+      terms: { sample_types: [term(input, [...path])] },
+    });
+    expect(filterNotices(astromat, GIVEN)).toEqual([]);
+  });
+
+  it.each(['mare basalt', 'Mare Basalts'])(
+    'emits the KREEP inclusion notice for Astromat %s',
+    (input) => {
+      const astromat = query({
+        database: 'astromat',
+        material: material('any'),
+        terms: { sample_types: [term(input, ['LUNAR', 'BASALT'])] },
+      });
+      const said = filterNotices(astromat, GIVEN);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toContain('KREEP BASALT');
+    },
+  );
+
+  it('emits the KREEP inclusion notice once for repeated mare basalt inputs and never on PetDB', () => {
+    const repeated = query({
+      database: 'astromat',
+      material: material('any'),
+      terms: {
+        sample_types: [
+          term('mare basalt', ['LUNAR', 'BASALT']),
+          term('Mare Basalts', ['LUNAR', 'BASALT']),
+        ],
+      },
+    });
+    expect(filterNotices(repeated, GIVEN)).toHaveLength(1);
+    const petdb = query({
+      database: 'petdb',
+      material: material('any'),
+      terms: { sample_types: [term('mare basalt', ['LUNAR', 'BASALT'])] },
+    });
+    expect(filterNotices(petdb, GIVEN)).toEqual([]);
+  });
+
   it('names the default material only where it was filled in', () => {
     expect(filterNotices(query(), { materialDefaulted: true })).toEqual([DEFAULTED]);
     expect(filterNotices(query(), GIVEN)).toEqual([]);
@@ -511,6 +565,21 @@ describe('what a response says about its filters', () => {
     expect(filterNotices(query({ terms }), GIVEN)).toEqual([
       'features "mid-ocean ridge" was read as SPREADING_CENTER > ARCTIC MID-OCEAN RIDGES, the only name on record that fits. The result covers that name alone.',
       'laboratories "Lamont" was read as LAMONT-DOHERTY EARTH OBSERVATORY, the only name on record that fits. The result covers that name alone.',
+    ]);
+  });
+
+  it('names every name that was read: two of one place, or the number of places of one type', () => {
+    const reading = (input: string, first: string, ...others: string[]) => {
+      const { nodes, ...read } = narrower(input, 'CRATON', first);
+      const more = others.map((name) => node(['CRATON', name]));
+      const terms = { features: [{ ...read, nodes: [...nodes, ...more] as const }] };
+      return filterNotices(query({ terms }), GIVEN);
+    };
+    expect(reading('Kaapva', 'KAAPVAAL', 'KAAPVAAL CRATON')).toEqual([
+      'features "Kaapva" was read as CRATON > KAAPVAAL and CRATON > KAAPVAAL CRATON, the only names on record that fit. The result covers those names alone.',
+    ]);
+    expect(reading('crat', 'KAAPVAAL', 'SLAVE', 'SIBERIAN', 'WYOMING')).toEqual([
+      'features "crat" was read as the 4 names listed in resolved, the only names on record that fit. The result covers those names alone.',
     ]);
   });
 

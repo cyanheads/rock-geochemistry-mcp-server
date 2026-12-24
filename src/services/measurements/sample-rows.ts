@@ -66,13 +66,20 @@ export type SampleRow = RowBase &
         readonly analysisId: string;
         /** Comment on the analysis, which on some says how the sample was dissolved. */
         readonly comment?: string;
+        readonly grain?: string;
+        readonly heated?: boolean;
+        readonly inclusionSize?: string;
         readonly isAverage?: boolean;
         /** Laboratories behind the row's values, joined with ` | ` when there are several. */
         readonly laboratory?: string;
         /** Upstream name of the material. */
         readonly material?: string;
+        readonly mineralSize?: string;
         readonly per: 'analysis';
         readonly publication?: PublicationRef;
+        readonly rimCore?: string;
+        readonly spot?: string;
+        readonly temperature?: string;
       }
   );
 
@@ -203,17 +210,37 @@ function toRow(
     papers.delete(undefined);
     return { ...base, per, nPublications: papers.size };
   }
-  const { analysisId, comment, isAverage, publication, recordedMaterial } = analysis;
+  const {
+    analysisId,
+    comment,
+    grain,
+    heated,
+    inclusionSize,
+    isAverage,
+    mineralSize,
+    publication,
+    recordedMaterial,
+    rimCore,
+    spot,
+    temperature,
+  } = analysis;
   const laboratories = distinct(values.map(({ measurement }) => measurement.laboratory));
   return {
     ...base,
     per,
     analysisId,
     ...(comment !== undefined && { comment }),
+    ...(grain !== undefined && { grain }),
+    ...(heated !== undefined && { heated }),
+    ...(inclusionSize !== undefined && { inclusionSize }),
     ...(isAverage !== undefined && { isAverage }),
     ...(laboratories.length > 0 && { laboratory: laboratories.join(' | ') }),
     ...(recordedMaterial !== undefined && { material: recordedMaterial }),
+    ...(mineralSize !== undefined && { mineralSize }),
     ...(publication !== undefined && { publication }),
+    ...(rimCore !== undefined && { rimCore }),
+    ...(spot !== undefined && { spot }),
+    ...(temperature !== undefined && { temperature }),
   };
 }
 

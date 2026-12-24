@@ -100,6 +100,7 @@ const FILTERS = [
   'expeditions',
   'authors',
   'laboratories',
+  'methods',
   'publication',
   'year_from',
   'year_to',
@@ -325,6 +326,7 @@ describe('with the default settings', () => {
       expeditions: list,
       authors: list,
       laboratories: list,
+      methods: list,
       polygon: { type: 'array', minItems: 3, maxItems: 200 },
       publication: { type: 'string' },
       year_from: year,
@@ -384,6 +386,7 @@ describe('with the default settings', () => {
       default: false,
     });
     expect(choices('rockchem_get_samples', 'samples')).toMatchObject({ minItems: 1, maxItems: 50 });
+    expect(choices('rockchem_search_analyses', 'samples')).toMatchObject({ maxItems: 50 });
     expect(choices('rockchem_list_terms', 'field')?.enum).toEqual([
       'variables',
       'sample_types',
@@ -395,6 +398,7 @@ describe('with the default settings', () => {
       'expeditions',
       'authors',
       'laboratories',
+      'methods',
       'publication_years',
       'databases',
     ]);

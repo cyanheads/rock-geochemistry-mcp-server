@@ -25,6 +25,16 @@ const PLAIN_LETTERS = new Map([
   ['œ', 'oe'],
 ]);
 
+/** German umlaut letters and their digraph spellings. */
+const UMLAUT_DIGRAPHS: ReadonlyMap<string, string> = new Map([
+  ['ä', 'ae'],
+  ['ö', 'oe'],
+  ['ü', 'ue'],
+]);
+
+/** Most real umlauts expanded combinatorially; above this, only all-plain and all-digraph forms run. */
+const MAX_UMLAUT_EXPANSIONS = 4;
+
 /** A recorded name for display: single spaces, none at the ends, and the rest as recorded. */
 export function tidySpaces(name: string): string {
   return name.replace(/\s+/g, ' ').trim();
@@ -75,10 +85,66 @@ export function bareForm(name: string): string {
   return letterRuns(name).join('');
 }
 
+/**
+ * Letters and digits only, folding non-umlaut diacritics, case, and punctuation while keeping
+ * German umlauts (`ä`, `ö`, `ü`) distinct from plain `a`, `o`, `u`. Composed and NFD-decomposed
+ * umlauts match alike because {@link exactForm} normalizes to NFKC first.
+ */
+export function umlautBareForm(name: string): string {
+  return exactForm(name)
+    .split(/([äöü])/g)
+    .map((part) => (UMLAUT_DIGRAPHS.has(part) ? part : bareForm(part)))
+    .join('');
+}
+
 /** The bare form without a final plural `s`. Empty for a name without letters or digits. */
 export function looseForm(name: string): string {
   const runs = letterRuns(name);
   return [...runs.slice(0, -1), ...runs.slice(-1).map(singular)].join('');
+}
+
+/**
+ * Folds German digraphs (`ae`, `oe`, `ue`) to their base vowels (`a`, `o`, `u`) on already
+ * unaccented text. Scoped to laboratories so plain and digraph author surnames stay apart.
+ */
+export function foldDigraphs(text: string): string {
+  return text.replace(/([aou])e/g, '$1');
+}
+
+/** Letters and digits with German digraphs folded per word so word boundaries never fuse. */
+export function foldedBareForm(name: string): string {
+  return letterRuns(name).map(foldDigraphs).join('');
+}
+
+/** The loose form with German digraphs folded per word. */
+export function foldedLooseForm(name: string): string {
+  const runs = letterRuns(name);
+  return [...runs.slice(0, -1), ...runs.slice(-1).map(singular)].map(foldDigraphs).join('');
+}
+
+/**
+ * Every bare spelling of a name formed by expanding each real umlaut (`ä`, `ö`, `ü`, composed or
+ * NFD-decomposed) to both its plain vowel and its `ae`/`oe`/`ue` digraph. The plain bare form is
+ * always first; plain `a`/`o`/`u` never expands.
+ */
+export function umlautBareForms(name: string): readonly string[] {
+  const exact = exactForm(name);
+  const parts = exact.split(/([äöü])/g);
+  const count = (parts.length - 1) / 2;
+  if (count === 0) return [bareForm(exact)];
+  if (count > MAX_UMLAUT_EXPANSIONS) {
+    const digraphs = exact.replace(/[äöü]/g, (letter) => UMLAUT_DIGRAPHS.get(letter) ?? letter);
+    return [...new Set([bareForm(exact), bareForm(digraphs)])];
+  }
+  let variants = [''];
+  for (const part of parts) {
+    const digraph = UMLAUT_DIGRAPHS.get(part);
+    variants =
+      digraph === undefined
+        ? variants.map((variant) => variant + part)
+        : variants.flatMap((variant) => [variant + part, variant + digraph]);
+  }
+  return [...new Set(variants.map(bareForm))];
 }
 
 /** Words between spaces, singular, with the punctuation inside them: `H3.4`, `mid-atlantic`. */

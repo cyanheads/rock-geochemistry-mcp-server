@@ -107,6 +107,41 @@ describe('a row for each sample', () => {
   it('leaves a variable without a value out, and never makes it zero', async () => {
     expect(valuesOf(await table([analysed('a', 'A', [mgo(0)])]))).toEqual([{ MgO: 0 }]);
   });
+
+  it('omits analysis-only fields even when the underlying analysis carries them', async () => {
+    const { rows } = await table([
+      analysed('a', 'A', [mgo(7, { laboratory: 'L1', method: 'EMP' })], {
+        comment: 'bomb digestion',
+        grain: 'PC',
+        heated: false,
+        inclusionSize: '21 diameter(µm)',
+        isAverage: false,
+        mineralSize: '0.4-2.0 mm',
+        recordedMaterial: 'INCLUSION',
+        rimCore: 'Rim',
+        spot: 'm1_ol5',
+        temperature: '1250',
+      }),
+    ]);
+    expect(rows).toHaveLength(1);
+    for (const analysisOnly of [
+      'analysisId',
+      'comment',
+      'grain',
+      'heated',
+      'inclusionSize',
+      'isAverage',
+      'laboratory',
+      'material',
+      'mineralSize',
+      'publication',
+      'rimCore',
+      'spot',
+      'temperature',
+    ]) {
+      expect(rows[0]).not.toHaveProperty(analysisOnly);
+    }
+  });
 });
 
 describe('a row for each analysis', () => {
@@ -139,6 +174,60 @@ describe('a row for each analysis', () => {
       material: 'GLASS',
       values: [{ variable: 'MgO', value: 8, n: 2, min: 7, max: 9 }],
     });
+  });
+
+  it('carries spot, heating, crystal type, rim/core, and sizes, keeping false and omitting absent ones', async () => {
+    const { rows } = await table(
+      [
+        analysed('a', 'A', [mgo(9.7)], {
+          heated: true,
+          inclusionSize: '45 diameter(µm)',
+          rimCore: 'Rim',
+          spot: 'OL4',
+          temperature: '1285',
+        }),
+        analysed('b', 'A', [mgo(8.2)], {
+          grain: 'PC',
+          heated: false,
+          mineralSize: '0.4-2.0 mm',
+          rimCore: 'Core',
+          spot: 'NMI1a',
+        }),
+        analysed('c', 'A', [mgo(7.1)]),
+      ],
+      { per: 'analysis' },
+    );
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toMatchObject({
+      analysisId: 'a',
+      spot: 'OL4',
+      heated: true,
+      temperature: '1285',
+      rimCore: 'Rim',
+      inclusionSize: '45 diameter(µm)',
+    });
+    expect(rows[0]).not.toHaveProperty('grain');
+    expect(rows[0]).not.toHaveProperty('mineralSize');
+    expect(rows[1]).toMatchObject({
+      analysisId: 'b',
+      spot: 'NMI1a',
+      heated: false,
+      grain: 'PC',
+      rimCore: 'Core',
+      mineralSize: '0.4-2.0 mm',
+    });
+    expect(rows[1]).not.toHaveProperty('temperature');
+    for (const absent of [
+      'spot',
+      'heated',
+      'temperature',
+      'grain',
+      'rimCore',
+      'inclusionSize',
+      'mineralSize',
+    ]) {
+      expect(rows[2]).not.toHaveProperty(absent);
+    }
   });
 });
 

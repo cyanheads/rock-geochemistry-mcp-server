@@ -181,14 +181,68 @@ describe('accents and punctuation', () => {
   it.each([
     ['M\u00fcller', 'typed composed'],
     ['Mu\u0308ller', 'typed decomposed'],
-    ['Muller', 'not typed'],
     ['M\u00dcLLER', 'in capitals'],
-  ])('%j finds the name with and without them, %s', (input) => {
+  ])('%j finds umlaut, plain, and digraph spellings, %s', (input) => {
     expect(authors(input, PETDB)).toEqual([
+      'Mueller, P. A.',
+      'Mueller, R. D.',
+      'Mueller, T.',
       'Muller, M.',
       'Muller, T.',
       'Muller, W.',
       'M\u00fcller, P.',
+    ]);
+  });
+
+  it('keeps plain Muller and digraph Mueller apart while both match real-umlaut M\u00fcller', () => {
+    expect(authors('Muller', PETDB)).toEqual([
+      'Muller, M.',
+      'Muller, T.',
+      'Muller, W.',
+      'M\u00fcller, P.',
+    ]);
+    expect(authors('Mueller', PETDB)).toEqual([
+      'Mueller, P. A.',
+      'Mueller, R. D.',
+      'Mueller, T.',
+      'M\u00fcller, P.',
+    ]);
+  });
+
+  it('expands real umlauts on either side, including NFD records and multi-umlaut surnames', () => {
+    const woerner = flatVocabulary(['Woerner, G.', 'Werner, R.']);
+    expect(authors('W\u00f6rner', woerner)).toEqual(['Woerner, G.']);
+
+    const waenke = flatVocabulary(['W\u00e4nke, H.', 'Wanke, H.', 'w{a}nke, H.', 'Waenke, H.']);
+    expect(authors('W\u00e4nke', waenke)).toEqual([
+      'Waenke, H.',
+      'Wanke, H.',
+      'W\u00e4nke, H.',
+      'w{a}nke, H.',
+    ]);
+    expect(authors('Waenke', waenke)).toEqual(['Waenke, H.', 'W\u00e4nke, H.']);
+
+    // PetDB stores `mu\u0308nker, C.` in NFD alongside `Muenker, C.`.
+    const muenker = flatVocabulary(['Muenker, C.', 'mu\u0308nker, C.']);
+    expect(authors('M\u00fcnker', muenker)).toEqual(['Muenker, C.', 'mu\u0308nker, C.']);
+    expect(authors('Muenker', muenker)).toEqual(['Muenker, C.', 'mu\u0308nker, C.']);
+
+    // Astromat stores all six spellings of Kr\u00e4henb\u00fchl, including mixed `Kraehenbuhl, U.`.
+    const kraehenbuehl = flatVocabulary([
+      'Kr\u00e4henb\u00fchl, U.',
+      'Kraehenbuehl, U.',
+      'Kraehenbuhl, U.',
+      'Krahenbuhl, U.',
+      'Kr\u00e5henb\u00fchl, U.',
+      'kr\u0308ahenb\u0308uhl, U.',
+    ]);
+    expect(authors('Kr\u00e4henb\u00fchl', kraehenbuehl)).toEqual([
+      'Kraehenbuehl, U.',
+      'Kraehenbuhl, U.',
+      'Krahenbuhl, U.',
+      'Kr\u00e4henb\u00fchl, U.',
+      'Kr\u00e5henb\u00fchl, U.',
+      'kr\u0308ahenb\u0308uhl, U.',
     ]);
   });
 
@@ -230,6 +284,19 @@ describe('accents and punctuation', () => {
   it('leaves out a comma that the record doubles', () => {
     expect(authors('Anders', ASTROMAT)).toEqual(['Anders, E.', 'Anders,, E.']);
     expect(authors('E. Anders', ASTROMAT)).toEqual(['Anders, E.', 'Anders,, E.']);
+  });
+
+  it.each([
+    ['Bauer', 'Baur', ['Bauer, A.', 'Baur, H.']],
+    ['Xu', 'Xue', ['Xu, Y.', 'Xue, Z.']],
+    ['Yu', 'Yue', ['Yu, H.', 'Yue, L.']],
+    ['Cho', 'Choe', ['Cho, M.', 'Choe, W.']],
+    ['Suen', 'Sun', ['Suen, C.', 'Sun, S.']],
+    ['Guest', 'Gust', ['Guest, J.', 'Gust, D.']],
+  ])('keeps distinct families %s and %s apart', (one, other, names) => {
+    const vocabulary = flatVocabulary(names);
+    expect(authors(one, vocabulary)).toEqual([names[0]]);
+    expect(authors(other, vocabulary)).toEqual([names[1]]);
   });
 });
 
@@ -310,6 +377,39 @@ describe('others with the same family name', () => {
 
   it('are nobody when the family name alone was given', () => {
     expect(resolveTerms('authors', ['Clayton'], ASTROMAT).similar).toEqual([]);
+  });
+
+  it('treat umlaut and digraph variants as one family without conflating plain and digraph', () => {
+    const withMueller = flatVocabulary(['M\u00fcller, H. W.', 'Mueller, O.', 'Muller, R. A.']);
+    expect(
+      resolveTerms('authors', ['M\u00fcller, H.'], withMueller).similar.map(({ term }) => term),
+    ).toEqual(['Mueller, O.', 'Muller, R. A.']);
+
+    // Astromat selects both `Mueller, O.` and `Müller, O.`, so `Müller, O.` also surfaces `Muller, O.`.
+    const astromatDigraph = resolveTerms('authors', ['Mueller, O.'], ASTROMAT).similar.map(
+      ({ term }) => term,
+    );
+    expect(astromatDigraph).toContain('M\u00fcller, M.');
+    expect(astromatDigraph).toContain('M\u00fcller, H. W.');
+    expect(astromatDigraph).toContain('Muller, O.');
+
+    const petdbUmlaut = resolveTerms('authors', ['M\u00fcller, R.'], PETDB).similar.map(
+      ({ term }) => term,
+    );
+    expect(petdbUmlaut).toContain('M\u00fcller, P.');
+    expect(petdbUmlaut).toContain('Muller, T.');
+
+    const petdbDigraph = resolveTerms('authors', ['Mueller, R.'], PETDB).similar.map(
+      ({ term }) => term,
+    );
+    expect(petdbDigraph).toContain('M\u00fcller, P.');
+    expect(petdbDigraph).not.toContain('Muller, M.');
+    expect(petdbDigraph).not.toContain('Muller, T.');
+  });
+
+  it('still rejects a one-letter umlaut family initial rather than matching a two-letter digraph surname', () => {
+    const vocabulary = flatVocabulary(['Oe, K.']);
+    expect(refusal('\u00d6', vocabulary).data?.reason).toBe('unknown_term');
   });
 });
 

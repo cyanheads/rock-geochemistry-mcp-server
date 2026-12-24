@@ -429,8 +429,11 @@ describe('the journal', () => {
       ['AJS', [6]],
       ['GSA Bulletin', [8]],
     ])('%s is read as initials', async (journal, places) => {
-      const found = (await find({ journal })).toSorted((a, b) => a - b);
+      const { data } = await search({ journal, limit: 100 });
+      const found = numbersOf(data).toSorted((a, b) => a - b);
       expect(found).toEqual(places.map((place) => 90_000 + place));
+      const encoded = data.publications.find(({ citation_number }) => citation_number === 90_001);
+      if (encoded) expect(encoded.journal).toBe('Meteoritics & Planetary Science');
     });
 
     it('a lone J is a journal, and not every word that begins with it', async () => {
@@ -853,7 +856,7 @@ describe('inputs that a call cannot run with', () => {
     const failure = await fail({ query: 'loihi', features: ['Zqland'] });
     expectFailure(failure, {
       code: NotFound,
-      hint: 'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
+      hint: 'Call rockchem_list_terms with field features and part of the name as query, or leave features out and set near or bbox to the coordinates of the place. Lunar samples and meteorites need database astromat.',
       reason: 'unknown_term',
     });
     expect(failure.data).toMatchObject({ field: 'features', input: 'Zqland' });
@@ -1068,5 +1071,202 @@ it('is declared as the design says', () => {
     ['invalid_area', ValidationError],
     ['too_many_variables', ValidationError],
     ['upstream_busy', RateLimited],
+    ['upstream_unavailable', ServiceUnavailable],
   ]);
+});
+
+describe('decoded publication markup', () => {
+  const PETDB_MARKUP = recorded('petdb-citations-issue7-markup').data;
+  const ASTROMAT_MARKUP = recorded('astromat-citations-issue7-markup').data;
+
+  it('characterizes raw vocabulary author matching on PetDB citation 2120', async () => {
+    usePapers({ rows: PETDB_MARKUP });
+    const { data } = await search({ authors: ['del&#317;angelo, L. N.'] });
+    expect(numbersOf(data)).toEqual([2120]);
+  });
+
+  it('characterizes raw citationTitle scoped counts joining PetDB citation 4487', async () => {
+    const raw4487 = PETDB_MARKUP.find(({ citationNum }) => citationNum === 4487)
+      ?.citationTitle as string;
+    usePapers({ rows: PETDB_MARKUP, titles: [titled(raw4487, 17)] });
+    const { data, notices } = await search({ variables: ['MgO'] });
+    expect(
+      data.publications.map(({ citation_number, matching_values }) => [
+        citation_number,
+        matching_values,
+      ]),
+    ).toEqual([[4487, 17]]);
+    expect(notices).toEqual([]);
+  });
+
+  it('finds PetDB citation 4487 by phonolite-H2O with decoded title on both surfaces', async () => {
+    usePapers({ rows: PETDB_MARKUP });
+    const answer = await search({ database: 'petdb', query: 'phonolite-H2O' });
+    expect(numbersOf(answer.data)).toEqual([4487]);
+    expect(answer.data.publications[0]?.title).toBe(
+      'THE ORIGIN OF KENYA RIFT PLATEAU-TYPE FLOOD PHONOLITES: RESULTS OF HIGH-PRESSURE/HIGH-TEMPERATURE EXPERIMENTS IN THE SYSTEMS PHONOLITE-H2O AND PHONOLITE-H2O-CO2',
+    );
+    expect(answer.text).toContain('PHONOLITE-H2O AND PHONOLITE-H2O-CO2');
+    expect(answer.text).not.toContain('<SUB>');
+    expectBothSurfaces(searchPublications, { ...answer, result: undefined as never });
+  });
+
+  it('decodes DelĽAngelo while still matching the raw PetDB author vocabulary entry', async () => {
+    usePapers({ rows: PETDB_MARKUP });
+    const answer = await search({ authors: ['del&#317;angelo, L. N.'] });
+    expect(numbersOf(answer.data)).toEqual([2120]);
+    expect(answer.data.resolved.filters).toEqual([
+      { filter: 'authors', input: 'del&#317;angelo, L. N.', terms: ['del&#317;angelo, L. N.'] },
+    ]);
+    expect(answer.data.publications[0]?.authors).toContain('DelĽAngelo, L. N.');
+    const [, paperSection = ''] = answer.text.split('## ');
+    expect(paperSection).toContain('DelĽAngelo, L. N.');
+    expect(paperSection).not.toContain('&#317;');
+    expectBothSurfaces(searchPublications, { ...answer, result: undefined as never });
+  });
+
+  it('matches decoded Astromat authors, codes, titles, and journals on both surfaces', async () => {
+    usePapers({
+      instead: ({ parameters, url }) => {
+        if (url.pathname !== '/v5/citations') return;
+        return json({
+          status: 'success',
+          data: parameters.analysisTypes === 'rock' ? ASTROMAT_MARKUP : [],
+        });
+      },
+    });
+
+    const borgstrom = await search({ database: 'astromat', authors: ['borgstr{o}m, L. H.'] });
+    expect(numbersOf(borgstrom.data)).toEqual([5580]);
+    expect(borgstrom.data.publications[0]).toMatchObject({
+      authors: ['Borgstrom, L. H.'],
+      code: 'BORGSTROM,1912',
+    });
+    expectBothSurfaces(searchPublications, { ...borgstrom, result: undefined as never });
+
+    const saoJose = await search({ database: 'astromat', query: 'São José' });
+    expect(numbersOf(saoJose.data)).toEqual([5658]);
+    expect(saoJose.data.publications[0]?.title).toContain('São José do Rio Preto São Paulo');
+    expectBothSurfaces(searchPublications, { ...saoJose, result: undefined as never });
+
+    const academie = await search({ database: 'astromat', journal: 'Académie des Sciences' });
+    expect(numbersOf(academie.data)).toEqual([7130, 7123]);
+    expect(academie.data.publications[1]?.title).toContain('spectrométrie γ');
+    expectBothSurfaces(searchPublications, { ...academie, result: undefined as never });
+  });
+
+  it('matches and displays decoded journals and unlisted titles', async () => {
+    usePapers({
+      rows: PETDB_MARKUP,
+      titles: [titled('UNLISTED H<SUB>2<\\/SUB>O &AMP; 40AR\\/39AR', 5)],
+    });
+    const journalHit = await search({ journal: 'Communications Earth & Environment' });
+    expect(numbersOf(journalHit.data)).toEqual([4900]);
+    expect(journalHit.data.publications[0]?.journal).toBe('COMMUNICATIONS EARTH & ENVIRONMENT');
+    expect(journalHit.text).not.toContain('&AMP;');
+
+    const unlistedHit = await search({ variables: ['MgO'] });
+    expect(unlistedHit.notices).toContainEqual(expect.stringContaining('UNLISTED H2O & 40AR/39AR'));
+    expect(unlistedHit.notices.join('\n')).not.toContain('<SUB>');
+  });
+});
+
+describe('methods filter (#9)', () => {
+  it('sends PetDB methods on /vocabularies/citationTitles and refuses Astromat methods as unsupported_filter', async () => {
+    const titleRequests: Readonly<Record<string, string>>[] = [];
+    usePapers({
+      instead: ({ parameters, url }) => {
+        if (url.pathname === '/v5/vocabularies/citationTitles') {
+          titleRequests.push(parameters);
+          return json({ status: 'success', data: [] });
+        }
+        return;
+      },
+    });
+    const petdb = await search({ methods: ['ELECTRON MICROPROBE'] });
+    expect(petdb.data.resolved.filters).toEqual([
+      { filter: 'methods', input: 'ELECTRON MICROPROBE', terms: ['ELECTRON MICROPROBE'] },
+    ]);
+    expect(titleRequests[0]).toMatchObject({ methods: 'ELECTRON MICROPROBE' });
+
+    const astroErr = await fail({ database: 'astromat', methods: ['EMP'] });
+    expectFailure(astroErr, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Leave out methods when counting terms on astromat, or filter analyses with rockchem_search_analyses or rockchem_summarize_values beside another narrowing filter.',
+    });
+  });
+});
+
+describe('digraph author separation in search_publications', () => {
+  it('does not leak plain-vowel papers when searching by a digraph surname', async () => {
+    const authorRows: RawRecord[] = [
+      {
+        citationId: 'c-waenke',
+        citationNum: 91_001,
+        citationCode: 'WAENKE, 1974',
+        citationTitle: 'Digraph Wanke',
+        citationPublicationYear: 1_974,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Waenke', fullName: 'waenke, h.', givenName: 'H' },
+        ],
+        analysisType: 'Rock Analysis',
+        methods: [],
+      },
+      {
+        citationId: 'c-wanke-umlaut',
+        citationNum: 91_002,
+        citationCode: 'WANKE, 1975',
+        citationTitle: 'Umlaut Wanke',
+        citationPublicationYear: 1_975,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Wänke', fullName: 'wänke, h.', givenName: 'H' },
+        ],
+        analysisType: 'Rock Analysis',
+        methods: [],
+      },
+      {
+        citationId: 'c-wanke-plain',
+        citationNum: 91_003,
+        citationCode: 'WANKE, 1976',
+        citationTitle: 'Plain Wanke',
+        citationPublicationYear: 1_976,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Wanke', fullName: 'wanke, h.', givenName: 'H' },
+        ],
+        analysisType: 'Rock Analysis',
+        methods: [],
+      },
+    ];
+    usePapers({
+      instead: ({ parameters, url }) => {
+        if (url.pathname === '/v5/vocabularies/authors') {
+          return json({
+            status: 'success',
+            data: [
+              { name: 'Waenke, H.', docCount: 10 },
+              { name: 'Wänke, H.', docCount: 20 },
+              { name: 'Wanke, H.', docCount: 30 },
+            ],
+          });
+        }
+        if (url.pathname === '/v5/citations') {
+          return json({
+            status: 'success',
+            data: parameters.analysisTypes === 'rock' ? authorRows : [],
+          });
+        }
+        return;
+      },
+    });
+
+    // Astromat authors vocab holds Waenke, H., Wänke, H., and Wanke, H.
+    expect(await find({ database: 'astromat', authors: ['Waenke, H.'] })).toEqual([91_002, 91_001]);
+    expect(await find({ database: 'astromat', authors: ['Wänke, H.'] })).toEqual([
+      91_003, 91_002, 91_001,
+    ]);
+  });
 });

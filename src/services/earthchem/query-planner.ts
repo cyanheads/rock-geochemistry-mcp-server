@@ -1,25 +1,31 @@
 /**
- * @fileoverview Turns a resolved query into upstream requests plus the checks that have to run here
- * on what comes back. Pure.
+ * @fileoverview Turns a resolved query into the filters of its upstream requests plus the checks that
+ * have to run here on what comes back. Pure.
  * @module services/earthchem/query-planner
  */
 
-import { invalidArea, SCOPED_COUNT_HINTS, unsupportedFilter } from '../errors.js';
+import {
+  invalidArea,
+  MAX_AUTHOR_CITATIONS,
+  tooManyAuthorCitations,
+  unsupportedFilter,
+} from '../errors.js';
 import { citationNumbersOf, sampleIdsOf } from '../resolved-query.js';
-import type {
-  Area,
-  DatabaseId,
-  FilterName,
-  Material,
-  Measurement,
-  Position,
-  ReducedAnalysis,
-  ResolvedQuery,
-  ResolvedTerm,
-  ResolvedVariable,
-  VocabularyNode,
-  YearRange,
+import {
+  type Area,
+  type DatabaseId,
+  type FilterName,
+  type Material,
+  type Measurement,
+  type Position,
+  type ReducedAnalysis,
+  type ResolvedQuery,
+  type ResolvedTerm,
+  type ResolvedVariable,
+  type VocabularyNode,
+  YEAR_LIMITS,
 } from '../types.js';
+import { exactForm } from '../vocabulary/name-folding.js';
 import {
   boundingBox,
   EARTH_RADIUS_KM,
@@ -29,23 +35,39 @@ import {
 } from './area-geometry.js';
 import { isSendableName, type SearchFilters, type TaxonTerm } from './earthchem-parameters.js';
 
+/** Elasticsearch query-parser metacharacters that break Astromat's `authors=` filter. */
+const ASTROMAT_UNSAFE_AUTHOR = /[{}()]/;
+
+/** Resolved method names (and codes, when `/citations` was loaded) for per-value filtering. */
+export interface MethodFilter {
+  /** Folded (`exactForm`) method codes unambiguously covered by the requested methods. */
+  readonly codes: ReadonlySet<string>;
+  /** Folded (`exactForm`) method names for every selected node and spelling. */
+  readonly names: ReadonlySet<string>;
+}
+
 /** A filter the API can't apply, or applies too loosely. */
 type LocalCheck =
   | { readonly area: Area; readonly check: 'area' }
-  /** At least one variable's code can't be sent, so none was, and an analysis needs one of them. */
-  | { readonly check: 'variables'; readonly variables: readonly ResolvedVariable[] }
-  | { readonly check: 'years'; readonly years: YearRange };
+  /** At least one PetDB laboratory holds a comma, so `laboratories` is applied locally. */
+  | { readonly check: 'laboratories'; readonly laboratories: ReadonlySet<string> }
+  /** Per-value method filter: PetDB returns whole multi-method analyses, and Astromat ignores `methods`. */
+  | { readonly check: 'methods'; readonly methodFilter: MethodFilter }
+  /** At least one variable's code can't be sent, so its whole group was, which matches more. */
+  | { readonly check: 'variables'; readonly variables: readonly ResolvedVariable[] };
 
-/** How to run a query. */
-export interface QueryPlan {
-  readonly checks: readonly LocalCheck[];
-  /**
-   * Requests to run in turn, results merged by analysis ID. More than one only for several samples
-   * or for a paper with several citation numbers. Queries with one `queryKey` have them in one
-   * order, so a cursor can hold an index into the list.
-   */
-  readonly requests: readonly [SearchFilters, ...SearchFilters[]];
-}
+/** How to run a query. `isEmpty` is true when filters contradict each other before any request. */
+export type QueryPlan =
+  | {
+      readonly checks: readonly LocalCheck[];
+      /** The filters every request for the query carries. */
+      readonly filters: SearchFilters;
+      readonly isEmpty: false;
+    }
+  | {
+      readonly checks: readonly LocalCheck[];
+      readonly isEmpty: true;
+    };
 
 /** A place on the ground in decimal degrees. */
 export interface Coordinates {
@@ -76,6 +98,65 @@ function flatNames(terms: readonly ResolvedTerm[]): string[] {
   return selected(terms).map(({ path: [name] }) => name);
 }
 
+/**
+ * Whether a resolved `authors` filter must route through `citation=` instead of `authors=`:
+ * PetDB splits unbracketed commas as OR, and Astromat breaks on `{}` and `()`.
+ */
+export function needsAuthorCitations(
+  database: DatabaseId,
+  authors: readonly ResolvedTerm[],
+): boolean {
+  const names = flatNames(authors);
+  return database === 'petdb'
+    ? names.some((name) => name.includes(','))
+    : names.some((name) => ASTROMAT_UNSAFE_AUTHOR.test(name));
+}
+
+/** First PetDB laboratory spelling holding a comma, if any. */
+export function firstCommaLaboratory({
+  database,
+  terms,
+}: Pick<ResolvedQuery, 'database' | 'terms'>): string | undefined {
+  if (database !== 'petdb' || terms.laboratories === undefined) return;
+  return flatNames(terms.laboratories).find((name) => name.includes(','));
+}
+
+/** Whether `laboratories` must be applied locally instead of sent upstream. */
+export function hasLocalLaboratory(query: Pick<ResolvedQuery, 'database' | 'terms'>): boolean {
+  return firstCommaLaboratory(query) !== undefined;
+}
+
+/** Builds the per-value method matcher for a resolved query, or `undefined` when `methods` is unset. */
+export function methodFilterOf(
+  query: Pick<ResolvedQuery, 'methodCodes' | 'terms'>,
+): MethodFilter | undefined {
+  const methods = query.terms.methods;
+  if (!methods || methods.length === 0) return;
+  const names = new Set(
+    methods.flatMap(({ nodes }) =>
+      nodes.flatMap(({ path: [name], spellings }) => [
+        exactForm(name),
+        ...spellings.flatMap(([raw]) => (raw === undefined ? [] : [exactForm(raw)])),
+      ]),
+    ),
+  );
+  const codes = new Set((query.methodCodes ?? []).map(exactForm));
+  return { codes, names };
+}
+
+/**
+ * Whether one measurement matches the requested methods. Uses `methodName` whenever recorded (so
+ * codes shared by two method names, such as Astromat's `GRAV`, never cross-match), falling back to
+ * `method` (the method code) only when `methodName` is absent.
+ */
+export function matchesMethod(
+  { method, methodName }: Pick<Measurement, 'method' | 'methodName'>,
+  filter: MethodFilter,
+): boolean {
+  if (methodName !== undefined) return filter.names.has(exactForm(methodName));
+  return method !== undefined && filter.codes.has(exactForm(method));
+}
+
 function toGeoFeature({ path: [type, name] }: TaxonTerm) {
   if (name === undefined) throw new Error(`The feature type ${type} was selected without a name.`);
   return { type, name };
@@ -93,20 +174,61 @@ export function returnsMoreThan(area: Area): boolean {
   return area.kind !== 'bbox' || losesLongitudes(area);
 }
 
-function planChecks({ area, variables, years }: ResolvedQuery): LocalCheck[] {
+function planChecks(query: ResolvedQuery): LocalCheck[] {
+  const { area, terms, variables } = query;
   const checks: LocalCheck[] = [];
   if (area && returnsMoreThan(area)) checks.push({ check: 'area', area });
-  if (years && years.from !== years.to) checks.push({ check: 'years', years });
+  if (terms.laboratories && hasLocalLaboratory(query)) {
+    checks.push({
+      check: 'laboratories',
+      laboratories: new Set(flatNames(terms.laboratories).map(exactForm)),
+    });
+  }
+  const methodFilter = methodFilterOf(query);
+  if (methodFilter) checks.push({ check: 'methods', methodFilter });
   if (variables.some(({ code }) => !isSendableName(code))) {
     checks.push({ check: 'variables', variables });
   }
   return checks;
 }
 
-/** The filters that every request of a plan carries. */
-function commonFilters(query: ResolvedQuery, checks: readonly LocalCheck[]): SearchFilters {
-  const { area, material, terms, variables, years } = query;
-  const isChecked = (name: LocalCheck['check']) => checks.some(({ check }) => check === name);
+/**
+ * Resolves the citation numbers to send when `authors` routes through `citation=`: narrows the
+ * author-derived papers against `publications` and `years`, returning `[]` for an empty intersection.
+ */
+function narrowedAuthorCitations(query: ResolvedQuery): number[] {
+  const { authorCitations = [], database, publications, years } = query;
+  let candidates = authorCitations;
+  if (publications.length > 0) {
+    const wanted = new Set(citationNumbersOf(query));
+    candidates = candidates.filter(({ citationNumber }) => wanted.has(citationNumber));
+  }
+  if (years !== undefined) {
+    const from = years.from ?? YEAR_LIMITS.from;
+    const to = years.to ?? YEAR_LIMITS.to;
+    candidates = candidates.filter(({ year }) => year !== undefined && year >= from && year <= to);
+  }
+  const citations = [...new Set(candidates.map(({ citationNumber }) => citationNumber))].sort(
+    (a, b) => a - b,
+  );
+  if (citations.length > MAX_AUTHOR_CITATIONS) {
+    throw tooManyAuthorCitations({ count: citations.length, database });
+  }
+  return citations;
+}
+
+function toFilters(query: ResolvedQuery): SearchFilters | undefined {
+  const { area, authorCitations, database, material, terms, variables, years } = query;
+  const routeAuthors = terms.authors !== undefined && needsAuthorCitations(database, terms.authors);
+  if (routeAuthors && authorCitations === undefined) {
+    throw new Error(`Unsafe ${database} authors require resolved authorCitations before planning.`);
+  }
+  const usesAuthorCitations = authorCitations !== undefined;
+  const citations = usesAuthorCitations ? narrowedAuthorCitations(query) : citationNumbersOf(query);
+  if (usesAuthorCitations && citations.length === 0) return;
+
+  const localLab = hasLocalLaboratory(query);
+  const sampleIds = sampleIdsOf(query);
   return {
     ...(material.kind !== 'any' && {
       analysisTypes: spellingsOf(material.nodes).map(toAnalysisType),
@@ -115,26 +237,27 @@ function commonFilters(query: ResolvedQuery, checks: readonly LocalCheck[]): Sea
     ...(terms.features && { geoFeatures: selected(terms.features).map(toGeoFeature) }),
     ...(terms.tectonic_settings && { tectonicSettings: flatNames(terms.tectonic_settings) }),
     ...(terms.expeditions && { expeditions: flatNames(terms.expeditions) }),
-    ...(terms.authors && { authors: flatNames(terms.authors) }),
-    ...(terms.laboratories && { laboratories: flatNames(terms.laboratories) }),
+    ...(terms.authors && !usesAuthorCitations && { authors: flatNames(terms.authors) }),
+    ...(terms.laboratories && !localLab && { laboratories: flatNames(terms.laboratories) }),
+    ...(database === 'petdb' && terms.methods && { methods: flatNames(terms.methods) }),
+    ...(sampleIds.length > 0 && { sampleIds }),
     ...(area && { boundingBox: boundingBox(area) }),
-    ...(years?.from !== undefined && !isChecked('years') && { publicationYear: years.from }),
-    ...(variables.length > 0 &&
-      !isChecked('variables') && {
-        variables: variables.flatMap(({ code, groups }) =>
-          groups.map((group) => ({ code, group })),
-        ),
-      }),
+    ...(citations.length > 0 && { citations }),
+    ...(years && { publicationYears: { ...YEAR_LIMITS, ...years } }),
+    ...(variables.length > 0 && {
+      variables: variables.flatMap(({ code, groups }) =>
+        groups.map((group) => (isSendableName(code) ? { code, group } : { group })),
+      ),
+    }),
   };
 }
 
 /**
- * Plans a search for analyses, or a location listing. An area goes as its bounding box, one year as
- * itself, a year range not at all.
+ * Plans a search for analyses, or a location listing. An area goes as its bounding box.
  *
- * @throws `invalid_area` as {@link checkArea} does. A plain error when `sampleName` is set, since it
- * selects samples and not analyses: plan without it, using `omitFilters`, and match the name on the
- * samples found.
+ * @throws `invalid_area` as {@link checkArea} does; `too_broad` when author-derived citations exceed
+ * {@link MAX_AUTHOR_CITATIONS}. A plain error when `sampleName` is set, since it selects samples and
+ * not analyses: plan without it, using `omitFilters`, and match the name on the samples found.
  */
 export function planSearch(query: ResolvedQuery): QueryPlan {
   const { area, sampleName } = query;
@@ -143,35 +266,35 @@ export function planSearch(query: ResolvedQuery): QueryPlan {
   }
   if (area) checkArea(area);
   const checks = planChecks(query);
-  const common = commonFilters(query, checks);
-  const sampleIds = sampleIdsOf(query);
-  const citations = citationNumbersOf(query);
-  const bySample =
-    sampleIds.length > 0 ? sampleIds.map((sample) => ({ ...common, sample })) : [common];
-  const requests =
-    citations.length > 0
-      ? bySample.flatMap((filters) => citations.map((citation) => ({ ...filters, citation })))
-      : bySample;
-  return { checks, requests: requests as [SearchFilters, ...SearchFilters[]] };
+  const filters = toFilters(query);
+  return filters === undefined ? { checks, isEmpty: true } : { checks, filters, isEmpty: false };
 }
 
 /**
  * Plans counts under a query's filters. Nothing can be checked on a count, so a circle or polygon
  * counts its bounding box, and an area that reaches latitude 70 counts every longitude.
  *
- * @returns Filters for one request each; the caller adds up the counts by term.
- * @throws `unsupported_filter`, with a recovery from `SCOPED_COUNT_HINTS`, for a year range or a
- * variable whose code can't be sent. Also what {@link planSearch} throws.
+ * @returns `undefined` when an author-derived citation intersection is empty (no request needed).
+ * @throws `unsupported_filter`, with a recovery of its own, for a variable whose code can't be sent
+ * or a PetDB laboratory whose name holds a comma. Also what {@link planSearch} throws.
  */
-export function planCounts(query: ResolvedQuery): readonly SearchFilters[] {
-  const { database, variables, years } = query;
-  const { checks, requests } = planSearch(query);
-  if (checks.some(({ check }) => check === 'years')) {
+export function planCounts(query: ResolvedQuery): SearchFilters | undefined {
+  const { database, variables } = query;
+  const commaLab = firstCommaLaboratory(query);
+  if (commaLab !== undefined) {
     throw unsupportedFilter({
       database,
-      field: years?.from === undefined ? 'year_to' : 'year_from',
-      hint: SCOPED_COUNT_HINTS.years,
-      why: 'year_from and year_to give a range, and counts can be limited to one publication year only.',
+      field: 'laboratories',
+      hint: 'Leave out this laboratory when counting terms, or read its analyses with rockchem_search_analyses or rockchem_summarize_values beside another narrowing filter.',
+      why: `${database} counts can't be limited to a laboratory whose name holds a comma ("${commaLab}").`,
+    });
+  }
+  if (database === 'astromat' && (query.terms.methods?.length ?? 0) > 0) {
+    throw unsupportedFilter({
+      database,
+      field: 'methods',
+      hint: 'Leave out methods when counting terms on astromat, or filter analyses with rockchem_search_analyses or rockchem_summarize_values beside another narrowing filter.',
+      why: 'astromat counts cannot be limited by methods.',
     });
   }
   const unsent = variables.find(({ code }) => !isSendableName(code));
@@ -179,11 +302,12 @@ export function planCounts(query: ResolvedQuery): readonly SearchFilters[] {
     throw unsupportedFilter({
       database,
       field: 'variables',
-      hint: SCOPED_COUNT_HINTS.variable(unsent.input),
+      hint: `Leave out ${unsent.input}, or read it with rockchem_search_analyses.`,
       why: `variables holds ${unsent.id}, and counts can't be limited to a code with square brackets.`,
     });
   }
-  return requests;
+  const plan = planSearch(query);
+  return plan.isEmpty ? undefined : plan.filters;
 }
 
 /* ------------------------------------------------------------------ */
@@ -330,10 +454,7 @@ export function isValueOf(
   return variable.code === code && variable.groups.includes(group);
 }
 
-function passes(
-  { measurements, publication, sample }: ReducedAnalysis,
-  check: LocalCheck,
-): boolean {
+function passes({ measurements, sample }: ReducedAnalysis, check: LocalCheck): boolean {
   switch (check.check) {
     case 'area': {
       const { latitude, longitude } = sample;
@@ -343,23 +464,24 @@ function passes(
         isInArea({ latitude, longitude }, check.area)
       );
     }
+    case 'laboratories':
+      return measurements.some(
+        ({ laboratory }) =>
+          laboratory !== undefined && check.laboratories.has(exactForm(laboratory)),
+      );
+    case 'methods':
+      return measurements.some((value) => matchesMethod(value, check.methodFilter));
     case 'variables':
       return measurements.some((value) =>
         check.variables.some((variable) => isValueOf(value, variable)),
       );
-    case 'years': {
-      const { from = Number.NEGATIVE_INFINITY, to = Number.POSITIVE_INFINITY } = check.years;
-      const year = publication?.year;
-      return year !== undefined && year >= from && year <= to;
-    }
     default:
       return check satisfies never;
   }
 }
 
 /**
- * Whether an analysis passes every check. One without coordinates or without a year fails a check
- * that needs it.
+ * Whether an analysis passes every check. One without coordinates fails a check of the area.
  *
  * @param analysis - With every value of its record, not only those requested.
  */
@@ -369,13 +491,5 @@ export function passesChecks(analysis: ReducedAnalysis, checks: readonly LocalCh
 
 /** The caller's names of the filters the checks apply, for `filtered_here`. */
 export function checkedFilters(checks: readonly LocalCheck[]): readonly FilterName[] {
-  return checks.flatMap((check): FilterName[] => {
-    if (check.check === 'area') return [check.area.kind];
-    if (check.check === 'variables') return ['variables'];
-    const { from, to } = check.years;
-    return [
-      ...(from === undefined ? [] : (['year_from'] as const)),
-      ...(to === undefined ? [] : (['year_to'] as const)),
-    ];
-  });
+  return checks.map((check) => (check.check === 'area' ? check.area.kind : check.check));
 }

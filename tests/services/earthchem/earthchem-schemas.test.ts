@@ -84,6 +84,7 @@ describe('an analysis', () => {
       displayValue: 15,
       displayUnit: 'wt%',
       methodCode: 'EMP',
+      methodName: 'ELECTRON MICROPROBE',
       laboratory: 'UNIVERSITY OF CALIFORNIA - DAVIS',
       stdevType: '2S',
     });
@@ -131,11 +132,16 @@ describe('an analysis', () => {
     'citationId',
     'citationTitle',
     'dataSource',
+    'grain',
+    'heated',
     'hostMineral',
     'inclusionMineral',
+    'inclusionSize',
     'inclusionType',
     'mineralName',
+    'mineralSize',
     'numberOfReplicates',
+    'rimCore',
     'rootParent',
     'sampleExpedition',
     'sampleGeologicAgeAge',
@@ -144,6 +150,7 @@ describe('an analysis', () => {
     'sampleRockTexture',
     'sampleTaxon',
     'spotId',
+    'temperature',
     'citationNum',
     'citationPublicationYear',
     'sampleGeometry',
@@ -196,6 +203,48 @@ describe('an analysis', () => {
     expect(analysis.sampleName).toBe('15555');
     expect(analysis.citationNum).toBe(691);
     expect(analysis.citationPublicationYear).toBe(1971);
+  });
+
+  it('reads heating, temperature, grain, rimCore, and size from PetDB and Astromat records', () => {
+    const petdbInclusion = analysisRecordSchema.parse({
+      ...bare,
+      heated: 'YES',
+      temperature: '35 DEGREES CELSIUS',
+      inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+      spotId: 'XL 16 MI 1',
+    });
+    expect(petdbInclusion).toMatchObject({
+      heated: 'YES',
+      temperature: '35 DEGREES CELSIUS',
+      inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+      spotId: 'XL 16 MI 1',
+    });
+
+    const astromatInclusion = analysisRecordSchema.parse({
+      ...bare,
+      heated: 'No',
+      temperature: 1285,
+      rimCore: 'Rim',
+      inclusionSize: '21 diameter(µm)',
+    });
+    expect(astromatInclusion).toMatchObject({
+      heated: 'No',
+      temperature: '1285',
+      rimCore: 'Rim',
+      inclusionSize: '21 diameter(µm)',
+    });
+
+    const mineral = analysisRecordSchema.parse({
+      ...bare,
+      grain: 'PC',
+      rimCore: 'Core',
+      mineralSize: '0.4-2.0 mm',
+    });
+    expect(mineral).toMatchObject({
+      grain: 'PC',
+      rimCore: 'Core',
+      mineralSize: '0.4-2.0 mm',
+    });
   });
 
   it('reads a zero as a number, never as missing', () => {

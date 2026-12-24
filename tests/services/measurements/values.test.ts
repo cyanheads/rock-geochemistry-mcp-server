@@ -168,6 +168,8 @@ describe('a mass fraction', () => {
     'S_(SLFI)',
     'H2',
     'CO1',
+    // An isotope, though the names of variables know it as a symbol.
+    'D',
   ])('is wt%% for %s', (code) => {
     expect(convertUnit(code, 500, 'ppm')).toEqual({ unit: 'wt%', value: 0.05 });
   });

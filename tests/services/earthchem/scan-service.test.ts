@@ -57,6 +57,11 @@ const anything = (database: DatabaseId, overrides: Partial<ResolvedQuery> = {}):
     ...overrides,
   });
 
+/** A circle, which goes out as its box and is checked here, and an analysis inside and outside it. */
+const CIRCLE = { kind: 'near', latitude: 0, longitude: 0, radiusKm: 100 } as const;
+const INSIDE = { sampleGeometry: { coordinates: [0, 0], type: 'point' } };
+const OUTSIDE = { sampleGeometry: { coordinates: [5, 5], type: 'point' } };
+
 /** A database that holds these analyses, and a scan of it. */
 function setUp(database: DatabaseId, holds: FakeDatabaseOptions) {
   const fake = installFakeDatabase(holds);
@@ -117,7 +122,7 @@ describe('a query with no filter that narrows it', () => {
     const broad = query({ ...nothing, ...overrides });
     for (const start of [
       () => service.scan(broad, scanOptions(), makeCall()),
-      () => service.page(broad, { limit: 10, position: { query: 0 } }, makeCall()),
+      () => service.page(broad, { limit: 10, position: {} }, makeCall()),
     ]) {
       expect((await finish<unknown>(start)).error).toMatchObject({
         message: 'A search for analyses needs a filter that narrows it.',
@@ -165,42 +170,64 @@ describe('a scan that reads everything', () => {
   );
 
   it('is empty when the filters applied here leave nothing', async () => {
-    const { scan } = setUp('petdb', { analyses: rawRecords(5) });
-    expect(ended(await finish(() => scan({}, { years: { from: 2_010 } })))).toEqual({
+    const { scan } = setUp('petdb', { analyses: rawRecords(5, () => OUTSIDE) });
+    expect(ended(await finish(() => scan({}, { area: CIRCLE })))).toEqual({
       ...counts(5, 0),
       database: 'petdb',
       status: 'empty',
-      filteredHere: ['year_from'],
+      filteredHere: ['near'],
     });
   });
 
   it('counts what the filters applied here leave', async () => {
-    const analyses = rawRecords(10, (index) => ({ citationPublicationYear: 2_000 + index }));
+    const analyses = rawRecords(10, (index) => (index > 2 && index < 6 ? INSIDE : OUTSIDE));
     const { scan } = setUp('petdb', { analyses });
-    const outcome = await finish(() => scan({}, { years: { from: 2_003, to: 2_005 } }));
+    const outcome = await finish(() => scan({}, { area: CIRCLE }));
     expect(ended(outcome)).toEqual({
       ...counts(10, 3),
       database: 'petdb',
       status: 'complete',
-      filteredHere: ['year_from', 'year_to'],
+      filteredHere: ['near'],
     });
-    expect(outcome.value?.analyses.map(({ publication }) => publication?.year)).toEqual([
-      2_003, 2_004, 2_005,
+    expect(outcome.value?.analyses.map(({ analysisId }) => analysisId)).toEqual([
+      hexId(4),
+      hexId(5),
+      hexId(6),
     ]);
   });
+
+  it.each(['petdb', 'astromat'] as const)(
+    'sends years, samples, and papers of %s in one request, and checks none of them here',
+    async (database) => {
+      const analyses = rawRecords(3, () => ({ citationPublicationYear: 2_017 }));
+      const { fake, scan } = setUp(database, { analyses });
+      const outcome = await finish(() =>
+        scan(
+          {},
+          {
+            publications: [4_477, 1_500].map((citationNumber) => ({ citationNumber, input: 'x' })),
+            samples: ['c', 'a', 'b'].map((id) => ({ id, input: id, names: [] })),
+            years: { from: 2_016, to: 2_019 },
+          },
+        ),
+      );
+      expect(ended(outcome)).toEqual({ ...counts(3), database, status: 'complete' });
+      expect(fake.searches()).toEqual([
+        {
+          citation: 'citationNum::[1500]||citationNum::[4477]',
+          expeditions: 'X',
+          publicationYears: '2016||2019',
+          sample: 'id::[a]||id::[b]||id::[c]',
+          size: '2000',
+          variables: 'MAJ::[MgO]',
+        },
+      ]);
+    },
+  );
 
   it('says when it began to read', async () => {
     const { scan } = setUp('petdb', { analyses: rawRecords(1) });
     expect((await finish(() => scan())).value?.readAt).toBe('2026-12-23T12:00:00.000Z');
-  });
-
-  it('counts an analysis once, however often the database returns it', async () => {
-    // Made up: a page that repeats an analysis.
-    const [first, second] = rawRecords(2);
-    const { scan } = setUp('petdb', { analyses: [first, second, second] });
-    const outcome = await finish(() => scan());
-    expect(ended(outcome)).toMatchObject({ analysesRead: 2, analysesUsed: 2 });
-    expect(outcome.value?.analyses).toHaveLength(2);
   });
 });
 
@@ -219,7 +246,7 @@ describe('Apollo 15 sample 15555, whole rock, MgO', () => {
     expect(fake.searches()).toEqual([
       {
         analysisTypes: 'rock::[WHOLE ROCK]',
-        sample: 'id::QNKEkXQBpybrwNsBFdy-',
+        sample: 'id::[QNKEkXQBpybrwNsBFdy-]',
         size: '2000',
         variables: 'MAJ::[MgO]',
       },
@@ -241,11 +268,11 @@ describe('Apollo 15 sample 15555, whole rock, MgO', () => {
     // 1972. From 1973 on, no original is left, so no value may be lost to one.
     const { scan } = setUp('astromat', { analyses: recording });
     const outcome = await finish(() => scan({}, { ...apollo, years: { from: 1_973 } }));
-    const analyses = outcome.value?.analyses ?? [];
-    expect(analyses.map(({ analysisId }) => analysisId)).toEqual(
+    const found = outcome.value?.analyses ?? [];
+    expect(found.map(({ analysisId }) => analysisId)).toEqual(
       expect.arrayContaining(['52931-875-R-9', '52931-463-R-3', '52931-1546-R-10']),
     );
-    expect(analyses.filter(({ repeatsAnalysis }) => repeatsAnalysis !== undefined)).toEqual([]);
+    expect(found.filter(({ repeatsAnalysis }) => repeatsAnalysis !== undefined)).toEqual([]);
   });
 
   it('can be listed without its values', async () => {
@@ -272,17 +299,27 @@ describe('more analyses than the maximum', () => {
   });
 
   it('are still a sample when the filters applied here leave none of those read', async () => {
-    const analyses = rawRecords(30, (index) => ({ citationPublicationYear: 2_000 + index }));
+    const analyses = rawRecords(30, (index) => (index < 20 ? OUTSIDE : INSIDE));
     const { scan } = setUp('petdb', { analyses });
-    expect(
-      ended(await finish(() => scan({ maxAnalyses: 10 }, { years: { from: 2_020 } }))),
-    ).toEqual({
+    expect(ended(await finish(() => scan({ maxAnalyses: 10 }, { area: CIRCLE })))).toEqual({
       ...counts(10, 0, 30),
       database: 'petdb',
       status: 'sampled',
       stoppedBy: 'max_analyses',
-      filteredHere: ['year_from'],
+      filteredHere: ['near'],
     });
+  });
+
+  it('are sampled on PetDB when they are of several samples too', async () => {
+    const { scan, sizes } = setUp('petdb', { analyses: rawRecords(12) });
+    const samples = ['a', 'b'].map((id) => ({ id, input: id, names: [] }));
+    expect(ended(await finish(() => scan({ maxAnalyses: 10 }, { samples })))).toMatchObject({
+      status: 'sampled',
+      stoppedBy: 'max_analyses',
+      analysesRead: 10,
+      matchingApprox: 12,
+    });
+    expect(sizes()).toEqual([10]);
   });
 
   it('fail on Astromat after the first page', async () => {
@@ -404,9 +441,9 @@ describe('a scan that runs out of time', () => {
   });
 
   it('is still a sample when the filters applied here leave none of those read', async () => {
-    const analyses = rawRecords(9_000);
+    const analyses = rawRecords(9_000, () => OUTSIDE);
     const { scan } = setUp('petdb', { analyses, search: paced(16_000) });
-    expect(ended(await finish(() => scan({}, { years: { from: 2_020 } })))).toMatchObject({
+    expect(ended(await finish(() => scan({}, { area: CIRCLE })))).toMatchObject({
       status: 'sampled',
       stoppedBy: 'time',
       analysesRead: 4_000,
@@ -607,94 +644,6 @@ describe('records that cannot be read', () => {
   });
 });
 
-describe('a set that takes several requests', () => {
-  const samples = (...ids: string[]) => ids.map((id) => ({ id, input: id, names: [] }));
-
-  /** A database with this many analyses of each sample. */
-  const bySample = (numbers: Readonly<Record<string, number>>): FakeDatabaseOptions => ({
-    analyses: ({ sample = '' }) => {
-      const id = sample.replace('id::', '');
-      return rawRecords(numbers[id] ?? 0, (index) => ({
-        batchId: `${hexId(index + 1)}-${id}`,
-        sampleId: id,
-      }));
-    },
-  });
-
-  it('runs them in turn and merges the results by analysis ID', async () => {
-    const { fake, scan } = setUp('petdb', bySample({ a: 3, b: 0, c: 4 }));
-    const outcome = await finish(() => scan({}, { samples: samples('c', 'a', 'b') }));
-    expect(ended(outcome)).toEqual({ ...counts(7), database: 'petdb', status: 'complete' });
-    expect(fake.searches().map(({ sample }) => sample)).toEqual(['id::a', 'id::b', 'id::c']);
-    const ids = outcome.value?.analyses.map(({ analysisId }) => analysisId) ?? [];
-    expect(ids).toEqual(ids.toSorted());
-    expect(new Set(ids).size).toBe(7);
-  });
-
-  it('counts an analysis that two of them return once', async () => {
-    // Made up: one analysis under both citation numbers of a paper.
-    const { scan } = setUp('petdb', { analyses: rawRecords(5) });
-    const publications = [1, 2].map((number) => ({ citationNumber: number, input: 'x' }));
-    const outcome = await finish(() => scan({}, { publications }));
-    expect(ended(outcome)).toMatchObject({ analysesRead: 5, analysesUsed: 5 });
-    expect(outcome.value?.analyses).toHaveLength(5);
-  });
-
-  it.each(['petdb', 'astromat'] as const)(
-    'covers their total with the maximum and fails beyond it on %s, asking no further',
-    async (database) => {
-      const { fake, scan } = setUp(database, bySample({ a: 6, b: 6, c: 6 }));
-      const { error } = await finish(() =>
-        scan({ maxAnalyses: 10 }, { samples: samples('a', 'b', 'c') }),
-      );
-      expect(error).toMatchObject({ data: { reason: 'too_broad', database, limit: 10 } });
-      expect(fake.searches().map(({ sample }) => sample)).toEqual(['id::a', 'id::b']);
-    },
-  );
-
-  it('advises a larger maximum only when every request was counted', async () => {
-    const advice = 'Set max_analyses to 20000';
-    const messageOf = async (numbers: Readonly<Record<string, number>>) => {
-      const { scan } = setUp('petdb', bySample(numbers));
-      const ids = samples(...Object.keys(numbers));
-      const { error } = await finish(() => scan({ maxAnalyses: 10 }, { samples: ids }));
-      expect(error).toMatchObject({ data: { reason: 'too_broad', matching_approx: 12 } });
-      return (error as Error).message;
-    };
-    expect(await messageOf({ a: 6, b: 6 })).toContain(advice);
-    expect(await messageOf({ a: 6, b: 6, c: 0 })).not.toContain(advice);
-  });
-
-  it('reads up to the maximum over all of them', async () => {
-    const { scan, sizes } = setUp('petdb', bySample({ a: 6, b: 4 }));
-    const options = { maxAnalyses: 10 };
-    expect(ended(await finish(() => scan(options, { samples: samples('a', 'b') })))).toEqual({
-      ...counts(10),
-      database: 'petdb',
-      status: 'complete',
-    });
-    // The first ends short of its size. The second is full, so one more record settles it.
-    expect(sizes()).toEqual([10, 4, 1]);
-  });
-
-  it.each(['petdb', 'astromat'] as const)(
-    'is too broad on %s when the time runs out between them',
-    async (database) => {
-      const { fake, scan } = setUp(database, {
-        ...bySample({ a: 6, b: 6, c: 6 }),
-        search: (page) => answerAfter(16_000, page),
-      });
-      const { error } = await finish(() => scan({}, { samples: samples('a', 'b', 'c') }));
-      expect(error).toMatchObject({
-        data: { reason: 'too_broad' },
-        message: expect.stringContaining('time'),
-      });
-      expect((error as Error).message).not.toContain('Set max_analyses');
-      expect(fake.searches()).toHaveLength(2);
-    },
-  );
-});
-
 describe('a variable whose code cannot be sent', () => {
   it('is picked from the records, and the count is from before that', async () => {
     const analyses = rawRecords(9, (index) => ({
@@ -703,7 +652,7 @@ describe('a variable whose code cannot be sent', () => {
     const { fake, scan } = setUp('petdb', { analyses });
     const forsterite = variable('FO[EM]', 'EM');
     const outcome = await finish(() => scan({}, { variables: [forsterite] }));
-    expect(fake.searches()[0]).not.toHaveProperty('variables');
+    expect(fake.searches()[0]).toHaveProperty('variables', 'EM');
     expect(ended(outcome)).toEqual({
       ...counts(9, 3),
       database: 'petdb',

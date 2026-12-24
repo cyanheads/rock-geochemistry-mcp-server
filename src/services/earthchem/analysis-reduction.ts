@@ -20,7 +20,7 @@ import type {
 } from '../types.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
 import type { AnalysisRecord } from './earthchem-schemas.js';
-import { isValueOf } from './query-planner.js';
+import { isValueOf, type MethodFilter, matchesMethod } from './query-planner.js';
 
 /**
  * The names from the root. PetDB writes `igneous:volcanic:mafic|BASALT` and Astromat
@@ -71,6 +71,14 @@ const AVERAGE_CODES = new Map([
   ['N', false],
 ]);
 
+/** Recorded heating answers (lowercased) that settle whether an inclusion was rehomogenized. */
+const HEATED_CODES = new Map([
+  ['yes', true],
+  ['y', true],
+  ['no', false],
+  ['n', false],
+]);
+
 /** One replicate, or none, is no average. */
 function hasReplicates(replicates: string | undefined): boolean {
   return replicates !== undefined && !(Number(replicates) <= 1);
@@ -89,10 +97,16 @@ export function reduceRecord(
   const material = classifyMaterial(record);
   const comment = record.analysisComment?.trim();
   const dataSource = record.dataSource?.trim();
+  const grain = withoutPlaceholder(record.grain);
+  const heated = HEATED_CODES.get(record.heated?.trim().toLowerCase() ?? '');
+  const inclusionSize = withoutPlaceholder(record.inclusionSize);
+  const mineralSize = withoutPlaceholder(record.mineralSize);
   const publication = toPublicationRef(record);
   const recordedMaterial = record.analyzedMaterialName?.trim();
   const replicates = withoutPlaceholder(record.numberOfReplicates);
+  const rimCore = withoutPlaceholder(record.rimCore);
   const spot = withoutPlaceholder(record.spotId);
+  const temperature = withoutPlaceholder(record.temperature);
   const isAverage =
     hasReplicates(replicates) ||
     isWordedAsAverage({ comment, name: record.sampleName?.trim(), spot }) ||
@@ -107,6 +121,12 @@ export function reduceRecord(
     valueCount: record.variables.length,
     ...(recordedMaterial !== undefined && { recordedMaterial }),
     ...(spot !== undefined && { spot }),
+    ...(heated !== undefined && { heated }),
+    ...(temperature !== undefined && { temperature }),
+    ...(grain !== undefined && { grain }),
+    ...(rimCore !== undefined && { rimCore }),
+    ...(inclusionSize !== undefined && { inclusionSize }),
+    ...(mineralSize !== undefined && { mineralSize }),
     ...(isAverage !== undefined && { isAverage }),
     ...(replicates !== undefined && { replicates }),
     ...(comment !== undefined && { comment }),
@@ -132,11 +152,13 @@ export function requestedValues(
 }
 
 /**
- * Finds the reprints in a scan, then cuts every analysis down to the requested variables, with equal
- * repeats inside an analysis as one.
+ * Finds the reprints in a scan, then cuts every analysis down to the requested variables and
+ * methods, with equal repeats inside an analysis as one. When `methodFilter` is set, analyses left
+ * with zero matching values are dropped after reprint matching.
  *
  * @param analyses - Every analysis that counts, each with all the values of its record, since that is
- * what a reprint is recognized by. Leave none out afterwards: a reprint needs its original in the set.
+ * what a reprint is recognized by. Leave none out before `findReprints`: a reprint needs its original
+ * in the set.
  * @returns The analyses ordered by ID.
  * @throws The signal's reason once the call is cancelled.
  */
@@ -145,6 +167,7 @@ export async function finishScan(
   variables: readonly ResolvedVariable[],
   nameVariable: VariableNamer,
   signal?: AbortSignal,
+  methodFilter?: MethodFilter,
 ): Promise<ReducedAnalysis[]> {
   const requested = variables.flatMap(({ code, groups }) =>
     groups.map((group) => nameVariable(group, code)),
@@ -153,60 +176,94 @@ export async function finishScan(
   const turns = createTurns(signal);
   const values = new Map<string, readonly Measurement[]>();
   for (const { analysisId, measurements } of analyses) {
-    values.set(analysisId, mergeEqualRepeats(requestedValues(measurements, variables)));
+    const selected = requestedValues(measurements, variables);
+    const kept = methodFilter
+      ? selected.filter((value) => matchesMethod(value, methodFilter))
+      : selected;
+    values.set(analysisId, mergeEqualRepeats(kept));
     if (turns.isOver(measurements.length)) await turns.next();
   }
-  await markRepeatedValues(values, marks, nameVariable, turns);
+  const representatives = await markRepeatedValues(
+    values,
+    marks,
+    nameVariable,
+    turns,
+    methodFilter !== undefined,
+  );
   return analyses
-    .map((analysis) => {
-      const original = marks.get(analysis.analysisId)?.original;
-      return {
-        ...analysis,
-        measurements: values.get(analysis.analysisId) ?? [],
-        ...(original !== undefined && { repeatsAnalysis: original }),
-      };
+    .flatMap((analysis) => {
+      const own = values.get(analysis.analysisId) ?? [];
+      if (methodFilter && own.length === 0) return [];
+      const repeatsAnalysis = representatives.get(analysis.analysisId);
+      return [
+        {
+          ...analysis,
+          measurements: own,
+          ...(repeatsAnalysis !== undefined && { repeatsAnalysis }),
+        },
+      ];
     })
     .sort((a, b) => compareText(a.analysisId, b.analysisId));
 }
 
 /**
- * Sets `repeatsAnalysis` on the values of each reprint that its original, or an earlier reprint of
- * it, already holds.
+ * Sets `repeatsAnalysis` on the values of each reprint that its original, or an earlier surviving
+ * reprint of it, already holds. When `dropsEmpty` is true and an original kept zero values, the
+ * first surviving reprint stands in as the group's representative so no `repeatsAnalysis` points to
+ * a dropped analysis.
  *
  * @param values - The requested values by analysis ID. Those of the reprints are replaced.
+ * @returns Analysis-level `repeatsAnalysis` target for each surviving reprint that has a surviving
+ * representative.
  */
 async function markRepeatedValues(
   values: Map<string, readonly Measurement[]>,
   marks: ReadonlyMap<string, ReprintMark>,
   nameVariable: VariableNamer,
   turns: Turns,
-): Promise<void> {
+  dropsEmpty: boolean,
+): Promise<ReadonlyMap<string, string>> {
   /** Units of the values an original and its reprints hold so far, by original and variable. */
   const held = new Map<string, Map<string, Set<string>>>();
   const hold = (original: string, { unit, variable }: Measurement) => {
     const byVariable = getOrAdd(held, original, () => new Map());
     getOrAdd(byVariable, variable, () => new Set()).add(unit);
   };
+  const seenOriginals = new Set<string>();
+  const groupRep = new Map<string, string>();
+  const repeatsByReprint = new Map<string, string>();
   for (const { original } of marks.values()) {
-    if (held.has(original)) continue;
+    if (seenOriginals.has(original)) continue;
+    seenOriginals.add(original);
     const own = values.get(original) ?? [];
     for (const value of own) hold(original, value);
+    if (!dropsEmpty || own.length > 0) groupRep.set(original, original);
     if (turns.isOver(own.length)) await turns.next();
   }
   for (const [reprint, { original, repeated }] of marks) {
     const own = values.get(reprint) ?? [];
+    if (dropsEmpty && own.length === 0) continue;
+    const rep = groupRep.get(original);
+    if (rep === undefined) {
+      // Original was dropped by methodFilter; this first surviving reprint represents the group.
+      groupRep.set(original, reprint);
+      for (const value of own) hold(original, value);
+      if (turns.isOver(own.length)) await turns.next();
+      continue;
+    }
+    repeatsByReprint.set(reprint, rep);
     const marked = own.map((value) => {
       const comparedAs = nameVariable(value.group, value.code);
-      // Reprints are compared with nickel as one variable. For a request pinned to one group, the
-      // original may hold it in another group only, and then the reprint's value counts.
+      // Require the original (or an earlier surviving reprint) to actually hold this variable and
+      // unit after group pinning and method filtering; otherwise the reprint's value counts.
       const isRepeat =
         repeated.has(comparedAs) &&
-        (comparedAs === value.variable ||
-          held.get(original)?.get(value.variable)?.has(value.unit) === true);
-      return isRepeat ? { ...value, repeatsAnalysis: original } : value;
+        held.get(original)?.get(value.variable)?.has(value.unit) === true;
+      return isRepeat ? { ...value, repeatsAnalysis: rep } : value;
     });
     for (const value of own) hold(original, value);
     values.set(reprint, marked);
     if (turns.isOver(own.length)) await turns.next();
   }
+  return repeatsByReprint;
 }

@@ -17,7 +17,15 @@ import { createSampleService } from '@/services/samples/sample-service.js';
 import type { DatabaseId, ResolvedSample, SampleMatch } from '@/services/types.js';
 import { createVocabularyService } from '@/services/vocabulary/vocabulary-service.js';
 import type { RawRecord } from '../../helpers/fake-database.js';
-import { finish, installFakeNetwork, makeCall, status } from '../../helpers/fake-network.js';
+import {
+  answerAfter,
+  finish,
+  installFakeNetwork,
+  json,
+  makeCall,
+  status,
+  watch,
+} from '../../helpers/fake-network.js';
 import {
   analysesOfListing,
   installNamedSamples,
@@ -474,6 +482,28 @@ describe('an input that matches nothing', () => {
     });
   });
 
+  it('leads to Astromat from PetDB where it has the form of an Apollo number', async () => {
+    const { refusal } = setUp('petdb', {});
+    expect((await refusal('15555,950')).data).toMatchObject({
+      reason: 'unknown_term',
+      recovery: { hint: 'For Apollo sample 15555, set database to astromat and samples to 15555.' },
+    });
+  });
+
+  it('leads there also where the number is part of names in PetDB', async () => {
+    // Recorded names. The first is a kimberlite's, the second an age determination's.
+    const entries = [
+      lookupEntry('10017-KES-02', 'dc4219fed8298853b2041e906fe37929', 26, 'PETDB-2227-LENTIIRA'),
+      lookupEntry('CAMS100173', '47b3e1099a8a5fc25bfa85e6f7a88413', 1, 'KIB01-122'),
+    ];
+    const { refusal } = setUp('petdb', { lookup: entries });
+    const { data } = await refusal('10017');
+    expect(data).toMatchObject({ reason: 'ambiguous_term', candidates: [{}, {}] });
+    expect(data?.recovery).toEqual({
+      hint: 'Pass the id of the sample you mean. rockchem_search_samples with the same text as name shows where each one is from. For Apollo sample 10017, set database to astromat and samples to 10017.',
+    });
+  });
+
   it('is told apart from a database that fails', async () => {
     installFakeNetwork().otherwise(() => status(404));
     const service = serviceFor('petdb');
@@ -623,4 +653,393 @@ describe('a sample of Astromat', () => {
       expect(await resolve(input)).toMatchObject([{ id: 'id-1' }]);
     },
   );
+});
+
+describe('Astromat meteorite names, accents, and shared catalog (#5)', () => {
+  const astromatEntry = (
+    name: string,
+    sampleId: string,
+    docCount = 10,
+    sampleName: string = name,
+  ): RawRecord => ({ name, docCount, sampleId, sampleName });
+
+  /** Realistic Astromat catalog: matches `entry.name` only, case-insensitive, accent-sensitive. */
+  const catalogEntries = (): RawRecord[] => [
+    astromatEntry('NWA 7034', 'id-nwa-7034', 120),
+    astromatEntry('ALH 84001', 'edq9lnQBpybrwNsB-kAp', 7662, 'ALH 84001,121'),
+    astromatEntry('ALHA84001', 'Fdo9l3QBpybrwNsB9O9i', 459, 'ALHA 84001'),
+    astromatEntry('ALHA76001', '8gmZCHUBT57IHjVoydjr', 221, 'ALLAN HILLS A76001'),
+    astromatEntry('ALH85-1', 'id-alh85-1', 12),
+    astromatEntry(
+      'ALLAN HILLS METEORITE COLLECTION FIELD',
+      'adf4532558460c05f4a53ff8c9aca02e',
+      8,
+      'ALH-9-02',
+    ),
+    astromatEntry('Y-791197', 'id-y-791197', 400),
+    astromatEntry('Yamato A', '6Rns4IYB_AwVtctyEE72', 2),
+    astromatEntry('Yamato B', '6hns4IYB_AwVtctyEU4E', 2),
+    astromatEntry('A-881020', 'id-a-881020', 80, 'ASUKA 881020'),
+    astromatEntry('A 09004', 'qwrmCHUBT57IHjVobVyw', 17),
+    astromatEntry('A0002', 'id-ryugu-a0002', 50),
+    astromatEntry('C0002', 'id-ryugu-c0002', 50),
+    astromatEntry('B-7901', 'xAmdCHUBT57IHjVoduaR', 119),
+    astromatEntry('B-7904', 'xwmdCHUBT57IHjVod-af', 5330),
+    astromatEntry('BELGICA 7904', 'dgsrXIYB_AwVtcty69rB', 67, 'B 7904'),
+    astromatEntry('Murchison', 'id-murchison', 3000),
+    astromatEntry('Murchison Downs', 'id-murchison-downs', 20),
+    astromatEntry('15555', 'QNKEkXQBpybrwNsBFdy-', 5176, '15555,209_01'),
+    astromatEntry('APOLLO 15', 'CgwGYIYB_AwVtctytB3h', 5),
+    astromatEntry('APOLLO 17', 'CwwGYIYB_AwVtctytB3m', 5),
+    astromatEntry('Saint-S\u00e9verin', 'id-severin', 200, 'ST SEVERIN'),
+    astromatEntry('Kr\u00e4henberg', 'id-krahenberg', 90),
+    astromatEntry('BEREBA', 'Rdq6lnQBpybrwNsBYjqm', 4),
+    astromatEntry('B\u00e9r\u00e9ba', 'JQlgCHUBT57IHjVoFbUd', 601, 'B\u00c9R\u00c9BA'),
+    astromatEntry('CALETA EL COBRE 025', 'VQI38YUB_AwVtctyrRsc', 14),
+    astromatEntry('CeC 022', '45cc1f1ddb743f2a7b00db8b42124f29', 2032, 'CALETA EL COBRE'),
+    astromatEntry('SAN 03472', 'id-san-03472', 5),
+    astromatEntry('San Angelo', 'id-san-angelo', 15),
+    astromatEntry('AH 011', 'id-ah-011', 5),
+    astromatEntry('Al Haggounia 001', 'id-al-haggounia', 50),
+    astromatEntry('EET 87711', 'id-eet-87711', 20, 'EET\u00a087747_EET-10-1'),
+    astromatEntry('EET 87747', 'id-eet-87747', 10),
+    astromatEntry('A\u00efr', 'id-air', 25),
+    astromatEntry('Fairfield', 'id-fairfield', 100),
+    astromatEntry('N\u00e4s', 'id-nas', 15),
+    astromatEntry('Nashville (stone)', 'id-nashville', 200),
+  ];
+
+  function setUpRealisticAstromat(entries: readonly RawRecord[] = catalogEntries()) {
+    return setUp('astromat', {
+      instead(request) {
+        if (!request.url.pathname.endsWith('/samples/lookup')) return;
+        const q = (request.parameters.q ?? '').toLowerCase();
+        const size = Number(request.parameters.size);
+        const matches = entries.filter((entry) => String(entry.name).toLowerCase().includes(q));
+        return json({ status: 'success', data: matches.slice(0, size) });
+      },
+    });
+  }
+
+  it.each([
+    ['NWA7034', 'id-nwa-7034'],
+    ['ALH84001', 'edq9lnQBpybrwNsB-kAp'],
+    ['BEREBA', 'Rdq6lnQBpybrwNsBYjqm'],
+    ['B\u00e9r\u00e9ba', 'JQlgCHUBT57IHjVoFbUd'],
+    ['APOLLO 15', 'CgwGYIYB_AwVtctytB3h'],
+    ['APOLLO 17', 'CwwGYIYB_AwVtctytB3m'],
+    ['A0002', 'id-ryugu-a0002'],
+    ['C0002', 'id-ryugu-c0002'],
+    ['Yamato A', '6Rns4IYB_AwVtctyEE72'],
+    ['Yamato B', '6hns4IYB_AwVtctyEU4E'],
+    ['ALLAN HILLS METEORITE COLLECTION FIELD', 'adf4532558460c05f4a53ff8c9aca02e'],
+    ['BELGICA 7904', 'dgsrXIYB_AwVtcty69rB'],
+    ['B-7904', 'xwmdCHUBT57IHjVod-af'],
+    ['San Angelo', 'id-san-angelo'],
+    ['Al Haggounia 001', 'id-al-haggounia'],
+  ])('preserves exact and existing Astromat matches for %s', async (input, id) => {
+    const { resolve } = setUpRealisticAstromat();
+    expect(await resolve(input)).toMatchObject([{ id, input }]);
+  });
+
+  it.each([
+    ['Northwest Africa 7034', 'id-nwa-7034'],
+    ['Allan Hills 84001', 'edq9lnQBpybrwNsB-kAp'],
+    ['Allan Hills A76001', '8gmZCHUBT57IHjVoydjr'],
+    ['Allan Hills 85-1', 'id-alh85-1'],
+    ['Yamato 791197', 'id-y-791197'],
+    ['Asuka 881020', 'id-a-881020'],
+    ['Asuka 09004', 'qwrmCHUBT57IHjVobVyw'],
+    ['Belgica 7901', 'xAmdCHUBT57IHjVoduaR'],
+    ['murchison meteorite', 'id-murchison'],
+    ['Northwest Africa 7034 meteorite', 'id-nwa-7034'],
+    ['Apollo 15555', 'QNKEkXQBpybrwNsBFdy-'],
+    ['Apollo 15,555', 'QNKEkXQBpybrwNsBFdy-'],
+    ['Severin', 'id-severin'],
+    ['Krahenberg', 'id-krahenberg'],
+    ['CeC 025', 'VQI38YUB_AwVtctyrRsc'],
+    ['Caleta el Cobre 022', '45cc1f1ddb743f2a7b00db8b42124f29'],
+    ['Sandford Cliffs 03472', 'id-san-03472'],
+    ['Al Huqf 011', 'id-ah-011'],
+    ['air', 'id-air'],
+    ['nas', 'id-nas'],
+  ])('resolves normalized or unaccented Astromat name %s', async (input, id) => {
+    const { resolve } = setUpRealisticAstromat();
+    expect(await resolve(input)).toMatchObject([{ id, input }]);
+  });
+
+  it('ranks normalized exact name ahead of split names for Apollo 15555', async () => {
+    const { resolve } = setUpRealisticAstromat();
+    expect(await resolve('Apollo 15555')).toEqual([
+      { id: 'QNKEkXQBpybrwNsBFdy-', input: 'Apollo 15555', names: ['15555', '15555,209_01'] },
+    ]);
+  });
+
+  it('does not match Ryugu A0002 for Asuka 0002', async () => {
+    const { find } = setUpRealisticAstromat();
+    expect(await find('Asuka 0002')).toEqual({ outcome: 'none' });
+  });
+
+  it('prioritizes entry.name over upstream typos in entry.sampleName', async () => {
+    const { resolve } = setUpRealisticAstromat();
+    expect(await resolve('Elephant Moraine 87747')).toMatchObject([{ id: 'id-eet-87747' }]);
+  });
+
+  it('keeps BEREBA and B\u00e9r\u00e9ba distinct even when the 24 h catalog is already warm', async () => {
+    const { resolve, sent } = setUpRealisticAstromat();
+    // Warm the 24 h catalog via a miss.
+    await resolve('Northwest Africa 7034');
+    const afterWarm = sent().length;
+    expect(await resolve('BEREBA')).toMatchObject([{ id: 'Rdq6lnQBpybrwNsBYjqm' }]);
+    expect(await resolve('B\u00e9r\u00e9ba')).toMatchObject([{ id: 'JQlgCHUBT57IHjVoFbUd' }]);
+    // Warm catalog serves subsequent lookups with zero upstream requests.
+    expect(sent().length).toBe(afterWarm);
+  });
+
+  it('throws non-retryable ServiceUnavailable and does not cache when the catalog hits 9,999 entries', async () => {
+    const full = Array.from({ length: 9_999 }, (_, index) =>
+      astromatEntry(`S-${index}`, `id-${index}`),
+    );
+    const { refusal, sent } = setUpRealisticAstromat(full);
+    const first = await refusal('Northwest Africa 7034');
+    expect(first.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(first.data?.retryable).toBe(false);
+    const callsAfterFirst = sent().filter(
+      ([route, params]) => route === '/samples/lookup' && params?.q === '',
+    ).length;
+    expect(callsAfterFirst).toBe(1);
+
+    // Not cached: a second call tries the upstream again instead of serving a cached error or list.
+    const second = await refusal('Northwest Africa 7034');
+    expect(second.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    const callsAfterSecond = sent().filter(
+      ([route, params]) => route === '/samples/lookup' && params?.q === '',
+    ).length;
+    expect(callsAfterSecond).toBe(2);
+  });
+
+  it('isolates one caller abort from concurrent callers awaiting the shared Astromat catalog load', async () => {
+    const catalog = catalogEntries();
+    installFakeNetwork().otherwise((request) => {
+      if (request.parameters.q === '') {
+        return answerAfter(2_000, json({ status: 'success', data: catalog }));
+      }
+      return json({ status: 'success', data: [] });
+    });
+    const service = serviceFor('astromat');
+    const abortA = new AbortController();
+    const first = watch(() =>
+      service.resolve(['Northwest Africa 7034'], makeCall({ signal: abortA.signal })),
+    );
+    const second = watch(() => service.resolve(['Allan Hills 84001'], makeCall()));
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    abortA.abort(new Error('caller cancelled'));
+    await vi.runAllTimersAsync();
+
+    const [outcomeA, outcomeB] = await Promise.all([first.outcome, second.outcome]);
+    expect(outcomeA.error).toMatchObject({ message: 'caller cancelled' });
+    expect(outcomeB.value).toMatchObject([{ id: 'edq9lnQBpybrwNsB-kAp' }]);
+  });
+});
+
+describe('batch ID resolution, deduplication, and partial timeout (#10)', () => {
+  it('checks 50 PetDB IDs in one /locations/samples request and falls back to /samples/{id} only for misses', async () => {
+    const locations = recorded('petdb-locations-samples-50-ids').data;
+    const listedIds = locations.flatMap((parent) =>
+      (parent.samples as RawRecord[]).map((sample) => String(sample.sampleId)),
+    );
+    expect(listedIds).toHaveLength(50);
+
+    const coordlessId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const unknownId = '00000000000000000000000000000000';
+    const coordlessProfile = {
+      ...recorded('petdb-samples-profile').data[0],
+      sampleId: coordlessId,
+      sampleGeometry: null,
+    };
+
+    const { resolve, sent } = setUp('petdb', {
+      profiles: [coordlessProfile as RawRecord],
+      instead(request) {
+        if (!request.url.pathname.endsWith('/locations/samples')) return;
+        const param = request.parameters.sample ?? '';
+        const filtered = locations.flatMap((parent) => {
+          const samples = (parent.samples as RawRecord[]).filter((sample) =>
+            param.includes(`id::[${sample.sampleId}]`),
+          );
+          return samples.length > 0 ? [{ ...parent, samples }] : [];
+        });
+        return json({ status: 'success', data: filtered });
+      },
+    });
+
+    // 50 listed IDs: 1 single /locations/samples request, 0 /samples/{id} requests.
+    const fifty = await resolve(...listedIds);
+    expect(fifty.map(({ id }) => id)).toEqual(listedIds);
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]?.[0]).toBe('/locations/samples');
+
+    // 49 listed IDs + 1 coordinate-less ID: 1 /locations/samples + 1 /samples/{id} fallback.
+    const before = sent().length;
+    const mixed = await resolve(...listedIds.slice(0, 49), coordlessId);
+    expect(mixed.map(({ id }) => id)).toEqual([...listedIds.slice(0, 49), coordlessId]);
+    expect(
+      sent()
+        .slice(before)
+        .map(([route]) => route),
+    ).toEqual(['/locations/samples', `/samples/${coordlessId}`]);
+
+    // Unknown ID fails with unknown_term after checking /samples/{id} and name fallback.
+    const { refusal } = setUp('petdb', {
+      instead(request) {
+        if (request.url.pathname.endsWith('/locations/samples')) {
+          return json({ status: 'success', data: [] });
+        }
+        return;
+      },
+    });
+    const err = await refusal(listedIds[0] as string, unknownId);
+    expect(err.data).toMatchObject({ reason: 'unknown_term', field: 'samples' });
+  });
+
+  it('checks 50 Astromat IDs from the shared cached catalog (1 cold, 0 warm) and resolves ID-shaped names', async () => {
+    const fiftyEntries: RawRecord[] = Array.from({ length: 50 }, (_, index) => ({
+      name: `Sample-${index}`,
+      docCount: 10,
+      sampleId: `astromatID${String(index).padStart(10, '0')}`,
+      sampleName: `Sample-${index}`,
+    }));
+    const idShaped = recorded('astromat-samples-lookup-id-shaped-name').data;
+    const missingFromCatalogId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const missingProfile = {
+      ...recorded('astromat-samples-profile').data[0],
+      sampleId: missingFromCatalogId,
+    };
+
+    const { resolve, sent } = setUp('astromat', {
+      lookup: [...fiftyEntries, ...idShaped],
+      profiles: [missingProfile as RawRecord],
+    });
+
+    const ids = fiftyEntries.map((entry) => String(entry.sampleId));
+    // Cold: 1 request (/samples/lookup?q=&size=9999) for all 50 IDs.
+    const first = await resolve(...ids);
+    expect(first.map(({ id }) => id)).toEqual(ids);
+    expect(sent()).toEqual([['/samples/lookup', { q: '' }]]);
+
+    // Warm: 0 requests for all 50 IDs.
+    const second = await resolve(...ids);
+    expect(second.map(({ id }) => id)).toEqual(ids);
+    expect(sent()).toHaveLength(1);
+
+    // ID-shaped name CE6C0200YJFM001EGP01 misses catalog ID & /samples/{id}, resolves via name!
+    const beforeIdShaped = sent().length;
+    const resolvedIdShaped = await resolve('CE6C0200YJFM001EGP01', missingFromCatalogId);
+    expect(resolvedIdShaped).toMatchObject([
+      { id: '36112f6a79bbda2596f48ed732fa8682', input: 'CE6C0200YJFM001EGP01' },
+      { id: missingFromCatalogId, input: missingFromCatalogId, names: [] },
+    ]);
+    expect(sent().slice(beforeIdShaped)).toEqual([
+      ['/samples/CE6C0200YJFM001EGP01'],
+      [`/samples/${missingFromCatalogId}`],
+    ]);
+  });
+
+  it('deduplicates repeated inputs while preserving caller order and raw inputs', async () => {
+    const locations = recorded('petdb-locations-samples-50-ids').data;
+    const listedIds = locations
+      .flatMap((parent) => (parent.samples as RawRecord[]).map((sample) => String(sample.sampleId)))
+      .slice(0, 3);
+    const [id0, id1] = listedIds as [string, string];
+
+    const { resolve, sent } = setUp('petdb', {
+      instead(request) {
+        if (!request.url.pathname.endsWith('/locations/samples')) return;
+        const param = request.parameters.sample ?? '';
+        const filtered = locations.flatMap((parent) => {
+          const samples = (parent.samples as RawRecord[]).filter((sample) =>
+            param.includes(`id::[${sample.sampleId}]`),
+          );
+          return samples.length > 0 ? [{ ...parent, samples }] : [];
+        });
+        return json({ status: 'success', data: filtered });
+      },
+    });
+
+    const result = await resolve(id0, ` ${id1} `, id0, id1, ` ${id0}`);
+    expect(result).toEqual([
+      { id: id0, input: id0, names: [] },
+      { id: id1, input: ` ${id1} `, names: [] },
+      { id: id0, input: id0, names: [] },
+      { id: id1, input: id1, names: [] },
+      { id: id0, input: ` ${id0}`, names: [] },
+    ]);
+    expect(sent()).toHaveLength(1);
+  });
+
+  it('bounds concurrency so 50 PetDB names never trip upstream_busy and fails with partial-progress Timeout', async () => {
+    // 50 distinct PetDB names with hyphens (each triggers /samples/lookup for hyphen + en-dash = 2 requests, ~2 s).
+    // With a 50 s budget, ~16 resolve before timeout; never overflows maxQueueDepth: 50 (no upstream_busy).
+    const names = Array.from({ length: 50 }, (_, index) => `CORE-${index + 1}`);
+    const lookup = names.map((name, index) =>
+      lookupEntry(name.replaceAll('-', '\u2013'), String(index + 1).padStart(32, 'a'), 5),
+    );
+    const analyses = names.map((name, index) =>
+      namedAnalysis(name.replaceAll('-', '\u2013'), String(index + 1).padStart(32, 'a'), 5),
+    );
+
+    const { refusal } = setUp('petdb', { analyses, lookup });
+    const error = await refusal(...names);
+    expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+    const resolved = error.data?.resolved as { input: string; id: string }[] | undefined;
+    const remaining = error.data?.remaining as string[] | undefined;
+    expect(Array.isArray(resolved)).toBe(true);
+    expect(Array.isArray(remaining)).toBe(true);
+    expect((resolved?.length ?? 0) > 0).toBe(true);
+    expect((remaining?.length ?? 0) > 0).toBe(true);
+    expect((resolved?.length ?? 0) + (remaining?.length ?? 0)).toBe(50);
+    // Message and literals carry both resolved IDs and remaining inputs.
+    for (const item of resolved ?? []) {
+      expect(error.message).toContain(item.input);
+      expect(error.message).toContain(item.id);
+      expect(error.literals).toContain(item.id);
+    }
+    for (const left of remaining ?? []) {
+      expect(error.message).toContain(left);
+      expect(error.literals).toContain(left);
+    }
+  });
+
+  it('returns empty with zero requests for an empty samples list and propagates caller abort untouched', async () => {
+    const { resolve, sent } = setUp('petdb', {});
+    expect(await resolve()).toEqual([]);
+    expect(sent()).toEqual([]);
+
+    installFakeNetwork().otherwise(() => answerAfter(5_000, json({ status: 'success', data: [] })));
+    const service = serviceFor('petdb');
+    const abort = new AbortController();
+    const pending = watch(() =>
+      service.resolve(['CORE-1', 'CORE-2'], makeCall({ signal: abort.signal })),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    abort.abort(new Error('user aborted'));
+    await vi.runAllTimersAsync();
+    const outcome = await pending.outcome;
+    expect(outcome.error).toMatchObject({ message: 'user aborted' });
+  });
+
+  it('resolves Astromat ID-shaped name CE6C0200YJFM001EGP01 in find() too', async () => {
+    const idShaped = recorded('astromat-samples-lookup-id-shaped-name').data;
+    const profile = {
+      ...recorded('astromat-samples-profile').data[0],
+      sampleId: '36112f6a79bbda2596f48ed732fa8682',
+      sampleName: 'CE6C0200YJFM001EGP01',
+    };
+    const { find } = setUp('astromat', { lookup: idShaped, profiles: [profile as RawRecord] });
+    expect(await find('CE6C0200YJFM001EGP01')).toMatchObject({
+      outcome: 'found',
+      sample: { id: '36112f6a79bbda2596f48ed732fa8682' },
+    });
+  });
 });

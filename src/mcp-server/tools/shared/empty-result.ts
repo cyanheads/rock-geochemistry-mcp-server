@@ -22,8 +22,8 @@ const MAX_COUNTS = 4;
 
 /** Whether a failure leaves the empty result standing and only costs its explanation. */
 function isUnexplained(error: unknown): boolean {
-  const isUncountable = error instanceof McpError && error.data?.reason === 'unsupported_filter';
-  return isUncountable || isUnavailable(error);
+  const reason = error instanceof McpError ? error.data?.reason : undefined;
+  return reason === 'unsupported_filter' || reason === 'too_broad' || isUnavailable(error);
 }
 
 /** What a scan or a page read before it came back with nothing. Either fits as it is. */
@@ -38,12 +38,17 @@ function nameOf(filter: FilterName): string {
   return filter === 'year_from' || filter === 'year_to' ? 'The publication year' : filter;
 }
 
-/** A filter that can be left out, and what to call it. The two year bounds are one filter here. */
+/**
+ * The filters that can be left out, and what to call each. The two year bounds are one filter here,
+ * and it comes first, because only the first few are counted.
+ */
 function removableFilters(query: ResolvedQuery): { filter: FilterName; name: string }[] {
-  return activeFilters(query).flatMap((filter) => {
-    if (filter === 'variables' || filter === 'year_to') return [];
-    return [{ filter, name: nameOf(filter) }];
-  });
+  const byName = new Map(activeFilters(query).map((filter) => [nameOf(filter), filter]));
+  byName.delete('variables');
+  const isYear = (filter: FilterName) => Number(filter === 'year_from' || filter === 'year_to');
+  return [...byName]
+    .map(([name, filter]) => ({ filter, name }))
+    .sort((a, b) => isYear(b.filter) - isYear(a.filter));
 }
 
 async function countValues(
@@ -58,7 +63,7 @@ async function countValues(
 /**
  * The text for a call that left no analysis to use. It names the filter whose removal leaves the most
  * values, or says that the variables are what is missing. When that can't be counted, because of a
- * year range, a variable that can't scope a count, or a busy database, the text is the general one.
+ * variable that can't scope a count or a busy database, the text is the general one.
  *
  * @param read - The status of the empty scan, or the empty page. Records read and then dropped show
  * by themselves which filter emptied the result, so nothing more is requested.
@@ -79,7 +84,7 @@ export async function explainEmpty(
     variables: query.variables.map(({ id }) => id),
   });
   if (read.analysesRead > 0) {
-    const [only, ...others] = new Set(read.filteredHere.map(nameOf));
+    const [only, ...others] = read.filteredHere;
     if (only === undefined || others.length > 0) return emptyTexts.noAnalyses();
     return only === 'variables'
       ? missingVariables

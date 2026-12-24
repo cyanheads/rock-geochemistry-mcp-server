@@ -116,6 +116,21 @@ describe('two queries share a key', () => {
       {},
       { similar: [{ approxValues: 1, filter: 'features', term: 'JUAN DE FUCA' }] },
     ],
+    [
+      'when authorCitations come in another order',
+      {
+        authorCitations: [
+          { citationNumber: 218, year: 1980 },
+          { citationNumber: 164, year: 1979 },
+        ],
+      },
+      {
+        authorCitations: [
+          { citationNumber: 164, year: 1979 },
+          { citationNumber: 218, year: 1980 },
+        ],
+      },
+    ],
   ])('%s', (_name, a, b) => {
     expect(queryKey(query(a))).toBe(queryKey(query(b)));
   });
@@ -163,6 +178,12 @@ describe('two queries have different keys', () => {
     ],
     ['for a sample name', {}, { sampleName: 'ALV' }],
     ['for a paper', {}, { publications: [{ citationNumber: 6, input: '6' }] }],
+    ['for authorCitations vs none', {}, { authorCitations: [{ citationNumber: 54, year: 1977 }] }],
+    [
+      'for different authorCitations',
+      { authorCitations: [{ citationNumber: 54, year: 1977 }] },
+      { authorCitations: [{ citationNumber: 55, year: 1993 }] },
+    ],
   ])('%s', (_name, a, b) => {
     expect(queryKey(query(a))).not.toBe(queryKey(query(b)));
   });
@@ -225,6 +246,20 @@ describe('whether the filters narrow a search', () => {
     ],
     ['a variable', { variables: [variable('MgO')] }],
     ['years', { years: { from: 1990, to: 1990 } }],
+    [
+      'a PetDB comma laboratory alone',
+      {
+        database: 'petdb',
+        terms: { laboratories: [term('CEREGE', ['CEREGE, Université Aix-Marseille III'])] },
+      },
+    ],
+    [
+      'Astromat methods alone',
+      {
+        database: 'astromat',
+        terms: { methods: [term('EMP', ['ELECTRON MICROPROBE'])] },
+      },
+    ],
   ])('no: %s', (_name, overrides) => {
     expect(isNarrowed(query(overrides))).toBe(false);
   });
@@ -237,6 +272,40 @@ describe('whether the filters narrow a search', () => {
     ['an expedition', { terms: { expeditions: [term('Apollo 15', ['APOLLO 15'])] } }],
     ['an author', { terms: { authors: [term('Perfit', ['perfit, m. r.'])] } }],
     ['a laboratory', { terms: { laboratories: [term('X', ['X'])] } }],
+    [
+      'a PetDB method alone',
+      {
+        database: 'petdb',
+        terms: { methods: [term('TIMS', ['THERMAL IONIZATION MASS SPECTROMETRY'])] },
+      },
+    ],
+    [
+      'an Astromat method beside another narrowing filter',
+      {
+        database: 'astromat',
+        terms: {
+          features: [ICELAND],
+          methods: [term('EMP', ['ELECTRON MICROPROBE'])],
+        },
+      },
+    ],
+    [
+      'an Astromat comma laboratory',
+      {
+        database: 'astromat',
+        terms: { laboratories: [term('NHM', ['NATURAL HISTORY MUSEUM, LONDON'])] },
+      },
+    ],
+    [
+      'a PetDB comma laboratory beside another narrowing filter',
+      {
+        database: 'petdb',
+        terms: {
+          features: [ICELAND],
+          laboratories: [term('CEREGE', ['CEREGE, Université Aix-Marseille III'])],
+        },
+      },
+    ],
     ['a sample', { samples: FULL.samples }],
     ['a paper', { publications: [{ citationNumber: 0, input: '0' }] }],
     ['an area', { area: { kind: 'bbox', west: 0, south: 0, east: 1, north: 1 } }],
@@ -284,5 +353,37 @@ describe('a copy without some filters', () => {
   it('keeps the database', () => {
     const bare = omitFilters(query({ database: 'astromat' }), ['material']);
     expect(bare.database).toBe('astromat');
+  });
+
+  it('drops authorCitations with authors, and keeps them when omitting publication or years', () => {
+    const authorCitations = [
+      { citationNumber: 164, year: 1979 },
+      { citationNumber: 218, year: 1980 },
+    ] as const;
+    const withAuthors = query({
+      ...FULL,
+      authorCitations,
+      terms: { ...FULL.terms, authors: [term('Zindler, A.', ['Zindler, A.'])] },
+    });
+    expect(omitFilters(withAuthors, ['authors'])).not.toHaveProperty('authorCitations');
+    expect(omitFilters(withAuthors, ['publication']).authorCitations).toEqual(authorCitations);
+    expect(omitFilters(withAuthors, ['year_from']).authorCitations).toEqual(authorCitations);
+    expect(omitFilters(withAuthors, ['year_to']).authorCitations).toEqual(authorCitations);
+  });
+
+  it('drops methodCodes with methods and keeps them when omitting another filter', () => {
+    const withMethods = query({
+      ...FULL,
+      methodCodes: ['TIMS'],
+      terms: {
+        ...FULL.terms,
+        methods: [term('TIMS', ['THERMAL IONIZATION MASS SPECTROMETRY'])],
+      },
+    });
+    expect(omitFilters(withMethods, ['methods'])).not.toHaveProperty('methodCodes');
+    expect(omitFilters(withMethods, ['methods']).terms).not.toHaveProperty('methods');
+    expect(omitFilters(withMethods, ['features']).methodCodes).toEqual(['TIMS']);
+    const { methodCodes: _codes, ...withoutCodes } = withMethods;
+    expect(queryKey(withMethods)).toBe(queryKey(withoutCodes));
   });
 });

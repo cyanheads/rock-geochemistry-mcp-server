@@ -8,8 +8,17 @@
  * @module tests/services/earthchem/earthchem-client.failures
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSampleTable } from '@/mcp-server/tools/definitions/build-sample-table.tool.js';
+import { getSamples } from '@/mcp-server/tools/definitions/get-samples.tool.js';
+import { listTerms } from '@/mcp-server/tools/definitions/list-terms.tool.js';
+import { searchAnalyses } from '@/mcp-server/tools/definitions/search-analyses.tool.js';
+import { searchPublications } from '@/mcp-server/tools/definitions/search-publications.tool.js';
+import { searchSamples } from '@/mcp-server/tools/definitions/search-samples.tool.js';
+import { summarizeValues } from '@/mcp-server/tools/definitions/summarize-values.tool.js';
+import { disposeDatabaseSources, initDatabaseSources } from '@/services/database-sources.js';
 import {
   createEarthchemClient,
   type EarthchemClient,
@@ -469,4 +478,216 @@ describe('a caller that goes away', () => {
     expect(network.requests.map(({ at }) => at)).toEqual([0, 1_000, 5_000]);
     await vi.runAllTimersAsync();
   });
+});
+
+describe('upstream_unavailable on database outages', () => {
+  it.each([
+    [500, JsonRpcErrorCode.ServiceUnavailable, 1],
+    [502, JsonRpcErrorCode.ServiceUnavailable, 2],
+    [503, JsonRpcErrorCode.ServiceUnavailable, 2],
+    [504, JsonRpcErrorCode.Timeout, 2],
+    [520, JsonRpcErrorCode.ServiceUnavailable, 1],
+  ])(
+    'classifies HTTP %i as upstream_unavailable while keeping code %i',
+    async (code, expected, attempts) => {
+      const network = installFakeNetwork(status(code), status(code));
+      const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+      expect(error).toMatchObject({
+        code: expected,
+        message: expect.stringContaining('petdb'),
+        data: {
+          reason: 'upstream_unavailable',
+          database: 'petdb',
+          retryable: true,
+          status: code,
+        },
+      });
+      expect((error as McpError).cause).toBeInstanceOf(McpError);
+      expect(network.requests).toHaveLength(attempts);
+    },
+  );
+
+  it('classifies a failed network connection as upstream_unavailable without status', async () => {
+    const network = installFakeNetwork(
+      new TypeError('fetch failed'),
+      new TypeError('fetch failed'),
+    );
+    const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      message: expect.stringContaining('petdb'),
+      data: {
+        reason: 'upstream_unavailable',
+        database: 'petdb',
+        retryable: true,
+      },
+    });
+    expect((error as McpError).data).not.toHaveProperty('status');
+    expect(network.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ['an HTML maintenance page with HTTP 200', json('<html><body>Maintenance</body></html>')],
+    [
+      'a non-success JSON envelope with HTTP 200',
+      json({ status: 'error', message: 'index_closed_exception', data: [] }),
+    ],
+  ])(
+    'classifies %s as upstream_unavailable without leaking upstream text',
+    async (_name, reply) => {
+      const network = installFakeNetwork();
+      network.otherwise(() => reply.clone());
+      const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        message: expect.stringContaining('petdb'),
+        data: {
+          reason: 'upstream_unavailable',
+          database: 'petdb',
+          retryable: true,
+        },
+      });
+      expect((error as Error).message).not.toContain('index_closed_exception');
+      expect((error as Error).message).not.toContain('Maintenance');
+      expect(network.requests).toHaveLength(2);
+    },
+  );
+
+  it('does not classify HTTP 501 (retryable: false) as upstream_unavailable', async () => {
+    const network = installFakeNetwork(status(501));
+    const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { status: 501, retryable: false },
+    });
+    expect((error as McpError).data?.reason).not.toBe('upstream_unavailable');
+    expect(network.requests).toHaveLength(1);
+  });
+
+  it('does not classify changedUpstream (retryable: false) as upstream_unavailable', async () => {
+    const network = installFakeNetwork(
+      json({ status: 'success', data: [{ sampleName: 'no-id' }] }),
+    );
+    const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { retryable: false },
+    });
+    expect((error as McpError).data?.reason).not.toBe('upstream_unavailable');
+    expect(network.requests).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'HTTP 429',
+      status(429, { 'retry-after': '40' }),
+      JsonRpcErrorCode.RateLimited,
+      'upstream_busy',
+    ],
+    ['HTTP 400', status(400), JsonRpcErrorCode.InvalidParams, undefined],
+    ['HTTP 408', status(408), JsonRpcErrorCode.Timeout, undefined],
+  ])('keeps %s out of upstream_unavailable', async (_name, reply, expectedCode, expectedReason) => {
+    const network = installFakeNetwork();
+    network.otherwise(() => reply.clone());
+    const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+    expect(error).toMatchObject({ code: expectedCode });
+    expect((error as McpError).data?.reason).toBe(expectedReason);
+  });
+
+  it('keeps call deadline expiry as retry_deadline_exceeded, not upstream_unavailable', async () => {
+    installFakeNetwork(hangs, hangs);
+    const { error } = await finish(() => client.sample(SAMPLE_ID, makeCall()));
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.Timeout,
+      data: { reason: 'retry_deadline_exceeded' },
+    });
+  });
+
+  it('keeps caller abort as the caller reason, not upstream_unavailable', async () => {
+    const abortReason = new Error('caller cancelled');
+    installFakeNetwork(status(503));
+    const { error } = await finish(() =>
+      client.sample(SAMPLE_ID, makeCall({ signal: AbortSignal.abort(abortReason) })),
+    );
+    expect(error).toBe(abortReason);
+  });
+
+  it('declares upstream_unavailable on all seven database-reading tools', () => {
+    const dbTools = [
+      summarizeValues,
+      buildSampleTable,
+      searchAnalyses,
+      searchSamples,
+      getSamples,
+      searchPublications,
+      listTerms,
+    ];
+    for (const definition of dbTools) {
+      const entry = definition.errors?.find(({ reason }) => reason === 'upstream_unavailable');
+      expect(entry, `${definition.name} should declare upstream_unavailable`).toMatchObject({
+        reason: 'upstream_unavailable',
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        retryable: true,
+        thrownBy: 'service',
+      });
+      expect(entry?.recovery).toMatch(/few minutes/i);
+      expect(entry?.recovery).toMatch(/database/i);
+    }
+  });
+
+  it.each([
+    [502, JsonRpcErrorCode.ServiceUnavailable],
+    [504, JsonRpcErrorCode.Timeout],
+  ])(
+    'surfaces reason, retryable, and recovery hint on both error data and content[] for HTTP %i',
+    async (httpStatus, expectedCode) => {
+      initDatabaseSources();
+      try {
+        const network = installFakeNetwork();
+        network.otherwise(() => status(httpStatus));
+        const { value: result } = await finish(() =>
+          runToolContract(getSamples, {
+            database: 'petdb',
+            samples: ['ALV-519-4-1'],
+            limit: undefined,
+          }),
+        );
+        expect(result?.isError).toBe(true);
+        const structured = result?.structuredContent as {
+          error?: {
+            code?: number;
+            data?: {
+              database?: string;
+              reason?: string;
+              recovery?: { hint?: string };
+              retryable?: boolean;
+              status?: number;
+            };
+            message?: string;
+          };
+        };
+        expect(structured.error).toMatchObject({
+          code: expectedCode,
+          data: {
+            reason: 'upstream_unavailable',
+            database: 'petdb',
+            retryable: true,
+            status: httpStatus,
+            recovery: {
+              hint: expect.stringMatching(/few minutes.*database.*sample IDs.*citation numbers/i),
+            },
+          },
+        });
+        const hint = structured.error?.data?.recovery?.hint ?? '';
+        const textBlock = result?.content?.[0];
+        expect(textBlock?.type).toBe('text');
+        const contentText = textBlock?.type === 'text' ? textBlock.text : '';
+        expect(contentText).toContain('petdb');
+        expect(contentText).toContain(hint);
+        expect(contentText).toContain('upstream_unavailable');
+      } finally {
+        disposeDatabaseSources();
+      }
+    },
+  );
 });

@@ -4,19 +4,28 @@
  * @module tests/services/errors
  */
 
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import {
+  JsonRpcErrorCode,
+  McpError,
+  serviceUnavailable,
+  timeout,
+} from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it } from 'vitest';
 import {
   ambiguousTerm,
   conflictingFilters,
   invalidArea,
+  isTimeout,
+  isUnavailable,
   noFilter,
-  SCOPED_COUNT_HINTS,
+  ranOutOfTime,
+  sampleResolutionTimeout,
   tooBroad,
   tooManyVariables,
   unknownTerm,
   unsupportedFilter,
   upstreamBusy,
+  upstreamUnavailable,
 } from '@/services/errors.js';
 
 describe('reasons and codes', () => {
@@ -53,6 +62,11 @@ describe('reasons and codes', () => {
       'upstream_busy',
       JsonRpcErrorCode.RateLimited,
       upstreamBusy({ cause: new Error('429'), database: 'petdb', retryAfterSeconds: 9 }),
+    ],
+    [
+      'upstream_unavailable',
+      JsonRpcErrorCode.ServiceUnavailable,
+      upstreamUnavailable({ cause: new Error('502'), database: 'petdb' }),
     ],
   ])('%s', (reason, code, error) => {
     expect(error).toMatchObject({ code, data: { reason } });
@@ -101,6 +115,25 @@ describe('a term that matches nothing', () => {
     expect(error.literals).toEqual(
       expect.arrayContaining(['Icland', 'ICELAND', 'COUNTRY > ICELAND', 'IRELAND']),
     );
+  });
+
+  it('says so when the names are all there are, and asks for no search among them', () => {
+    const { data, message } = unknownTerm({
+      areAllListed: true,
+      database: 'petdb',
+      field: 'tectonic_settings',
+      input: 'hotspot',
+      nearest: [{ term: 'TRENCH' }, { term: 'SEAMOUNT' }],
+    });
+    expect(message).toBe(
+      'Nothing in petdb matches "hotspot" for tectonic_settings. All the names for tectonic_settings: TRENCH; SEAMOUNT.',
+    );
+    expect(data).toMatchObject({
+      candidates: [{ term: 'TRENCH' }, { term: 'SEAMOUNT' }],
+      recovery: {
+        hint: 'Use the names this error lists that cover what you mean, or leave tectonic_settings out.',
+      },
+    });
   });
 
   it('claims no nearest name when there is none', () => {
@@ -175,19 +208,14 @@ describe('a filter the database has no data for', () => {
     expect(message).toContain('near');
   });
 
-  it('carries the hint for counts that a year range or a bracketed variable cannot scope', () => {
+  it('carries a recovery of its own when given one', () => {
     const { data } = unsupportedFilter({
       database: 'petdb',
       field: 'variables',
-      hint: SCOPED_COUNT_HINTS.variable('FO[EM]'),
+      hint: 'Leave out FO[EM].',
       why: 'FO[EM] cannot scope a count.',
     });
-    expect(data).toMatchObject({
-      recovery: { hint: 'Leave out FO[EM], or read it with rockchem_search_analyses.' },
-    });
-    expect(SCOPED_COUNT_HINTS.years).toBe(
-      'Set year_from and year_to to the same year, or leave them out.',
-    );
+    expect(data).toMatchObject({ recovery: { hint: 'Leave out FO[EM].' } });
   });
 });
 
@@ -248,4 +276,119 @@ it('keeps the upstream error as the cause of a busy one, and says how long to wa
   expect(error.cause).toBe(cause);
   expect(error.data).toEqual({ reason: 'upstream_busy', database: 'astromat', retryAfter: 17 });
   expect(error.message).toContain('17 seconds');
+});
+
+describe('an unavailable database', () => {
+  it('names the database without echoing raw upstream error text', () => {
+    const cause = serviceUnavailable('index_closed_exception: [petdb-v5]');
+    const error = upstreamUnavailable({ cause, database: 'petdb' });
+    expect(error).toBeInstanceOf(McpError);
+    expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+    expect(error.cause).toBe(cause);
+    expect(error.data).toEqual({
+      reason: 'upstream_unavailable',
+      database: 'petdb',
+      retryable: true,
+    });
+    expect(error.message).toContain('petdb');
+    expect(error.message).not.toContain('index_closed_exception');
+    expect(isUnavailable(error)).toBe(true);
+  });
+
+  it('preserves numeric HTTP status and the underlying Timeout code on HTTP 504', () => {
+    const cause = timeout('Fetch failed for https://api.astromat.org/v5/metrics. Status: 504', {
+      status: 504,
+      statusCode: 504,
+    });
+    const error = upstreamUnavailable({ cause, database: 'astromat' });
+    expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(error.cause).toBe(cause);
+    expect(error.data).toEqual({
+      reason: 'upstream_unavailable',
+      database: 'astromat',
+      retryable: true,
+      status: 504,
+    });
+    expect(error.message).toContain('astromat');
+    expect(isUnavailable(error)).toBe(true);
+  });
+
+  it('preserves numeric HTTP status on ServiceUnavailable causes and omits non-numeric status', () => {
+    const withStatus = upstreamUnavailable({
+      cause: serviceUnavailable('Status: 502', { status: 502 }),
+      database: 'petdb',
+    });
+    expect(withStatus.data).toEqual({
+      reason: 'upstream_unavailable',
+      database: 'petdb',
+      retryable: true,
+      status: 502,
+    });
+
+    const withoutNumericStatus = upstreamUnavailable({
+      cause: serviceUnavailable('Network error', { status: 'bad' }),
+      database: 'petdb',
+    });
+    expect(withoutNumericStatus.data).toEqual({
+      reason: 'upstream_unavailable',
+      database: 'petdb',
+      retryable: true,
+    });
+  });
+});
+
+describe('a sample resolution timeout with partial progress', () => {
+  it('carries resolved IDs and remaining inputs in data, message, and literals', () => {
+    const cause = new Error('budget spent');
+    const error = sampleResolutionTimeout({
+      cause,
+      database: 'petdb',
+      resolved: [
+        { input: 'ALV-526-6', id: '3ed01b2f00d103d14fc020557a7c6ee2' },
+        { input: '15R1-80', id: '9a208cec6512cc80b702871621aa1043' },
+      ],
+      remaining: ['CORE-3', 'CORE-4'],
+    });
+    expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(isTimeout(error)).toBe(true);
+    expect(ranOutOfTime(error)).toBe(true);
+    expect(error.cause).toBe(cause);
+    expect(error.data).toMatchObject({
+      database: 'petdb',
+      field: 'samples',
+      resolved: [
+        { input: 'ALV-526-6', id: '3ed01b2f00d103d14fc020557a7c6ee2' },
+        { input: '15R1-80', id: '9a208cec6512cc80b702871621aa1043' },
+      ],
+      remaining: ['CORE-3', 'CORE-4'],
+      recovery: { hint: expect.stringMatching(/resolved IDs/) },
+    });
+    for (const token of [
+      'ALV-526-6',
+      '3ed01b2f00d103d14fc020557a7c6ee2',
+      '15R1-80',
+      '9a208cec6512cc80b702871621aa1043',
+      'CORE-3',
+      'CORE-4',
+    ]) {
+      expect(error.message).toContain(token);
+      expect(error.literals).toContain(token);
+    }
+  });
+
+  it('handles zero resolved inputs cleanly', () => {
+    const error = sampleResolutionTimeout({
+      database: 'astromat',
+      resolved: [],
+      remaining: ['NWA 7034', 'Allende'],
+    });
+    expect(error.code).toBe(JsonRpcErrorCode.Timeout);
+    expect(error.data).toMatchObject({
+      resolved: [],
+      remaining: ['NWA 7034', 'Allende'],
+    });
+    expect(error.message).not.toContain('Resolved (0)');
+    expect(error.message).toContain('NWA 7034');
+    expect(error.literals).toEqual(['NWA 7034', 'Allende']);
+  });
 });

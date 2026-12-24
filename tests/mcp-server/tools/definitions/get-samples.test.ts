@@ -359,7 +359,7 @@ describe('a sample of Astromat', () => {
     expect(sent()).toEqual([
       ['/samples/lookup', { q: '15555' }],
       [`/samples/${APOLLO_15555}`, {}],
-      ['/search/results', { sample: `id::${APOLLO_15555}` }],
+      ['/search/results', { sample: `id::[${APOLLO_15555}]` }],
     ]);
     for (const { url } of network.requests) expect(url.hostname).toBe('api.astromat.org');
   });
@@ -370,7 +370,7 @@ describe('a sample of Astromat', () => {
     expect(result).toMatchObject({ input: APOLLO_15555, found: true, total_variables: 2 });
     expect(sent()).toEqual([
       [`/samples/${APOLLO_15555}`, {}],
-      ['/search/results', { sample: `id::${APOLLO_15555}`, variables: 'MAJ::[MgO]||REE::[La]' }],
+      ['/search/results', { sample: `id::[${APOLLO_15555}]`, variables: 'MAJ::[MgO]||REE::[La]' }],
     ]);
   });
 
@@ -475,7 +475,7 @@ describe('a sample of PetDB', () => {
     expect(sent()).toEqual([
       ['/search/results', { sampleNames: 'ALV-526-6' }],
       [`/samples/${ALV_526_6}`, {}],
-      ['/search/results', { sample: `id::${ALV_526_6}` }],
+      ['/search/results', { sample: `id::[${ALV_526_6}]` }],
     ]);
   });
 
@@ -485,7 +485,7 @@ describe('a sample of PetDB', () => {
     expect(data.results[0]?.sample?.parent).toBe('ALV0526-006');
     expect(sent()).toEqual([
       [`/samples/${ALV_526_6}`, {}],
-      ['/search/results', { sample: `id::${ALV_526_6}` }],
+      ['/search/results', { sample: `id::[${ALV_526_6}]` }],
     ]);
   });
 });
@@ -551,6 +551,14 @@ describe('an input that leads to no sample', () => {
     useSamples(PETDB);
     const { data } = await ask({ samples: ['1256D-23R-1, 5-10'] });
     expect(data.results[0]?.guidance).toBe(noneIn('petdb', '1256D-23R-1, 5-10'));
+  });
+
+  it('is sent to Astromat when PetDB is asked for the number of an Apollo sample', async () => {
+    useSamples(PETDB);
+    const { data } = await ask({ samples: ['10017'] });
+    expect(data.results[0]?.guidance).toBe(
+      `${noneIn('petdb', '10017')} For Apollo sample 10017, set database to astromat and samples to 10017.`,
+    );
   });
 
   it('can be an ID that no sample has', async () => {
@@ -624,6 +632,14 @@ describe('an input that leads to several samples', () => {
     const { candidates = [], guidance } = data.results[0] ?? {};
     expect(guidance).toBe(severalFor(14, 'QV-7'));
     expect(candidates.map(({ n_values }) => n_values)).toEqual([14, 13, 12, 11, 10, 9, 8, 7, 6, 5]);
+  });
+
+  it('says where the Apollo sample is, when PetDB has several names with its number', async () => {
+    useSamples({ lookup: lookupEntries(2, '10017-') });
+    const { data } = await ask({ samples: ['10017'] });
+    expect(data.results[0]?.guidance).toBe(
+      `${severalFor(2, '10017')} For Apollo sample 10017, set database to astromat and samples to 10017.`,
+    );
   });
 });
 
@@ -741,7 +757,7 @@ describe('the variables asked for', () => {
     const both = await askOne({ samples: ['Allende'], variables: 'MgO, TiO2' });
     expect(both.data.resolved.variables.map(({ code }) => code)).toEqual(['MgO', 'TiO2']);
     expect(searches().at(-1)?.[1]).toEqual({
-      sample: `id::${ALLENDE}`,
+      sample: `id::[${ALLENDE}]`,
       variables: 'MAJ::[MgO]||MAJ::[TiO2]',
     });
   });
@@ -1323,7 +1339,7 @@ describe('an answer with everything in it', () => {
     });
     return ask({
       samples: [ALV_526_6, 'D516-PC75L 9.5 A', 'zzqx', 'q4', 'q5', 'q|6*'],
-      // One in square brackets isn't sent, so all are picked from the records here.
+      // One in square brackets is sent as its whole group, so they are picked from the records here.
       variables: ['U', 'Sr87_Sr86', 'OL[MODE]'],
       limit: 1,
     });
@@ -1357,7 +1373,10 @@ describe('an answer with everything in it', () => {
       `${ALV_526_6}: 1 value could not be read as a number and is left out.`,
     ]);
     expect(result?.scan?.filtered_here).toEqual(['variables']);
-    expect(searches()).toContainEqual(['/search/results', { sample: `id::${ALV_526_6}` }]);
+    expect(searches()).toContainEqual([
+      '/search/results',
+      { sample: `id::[${ALV_526_6}]`, variables: 'TE::[U]||IR::[Sr87_Sr86]||MODE' },
+    ]);
     expectBothSurfaces(getSamples, { ...answer, result: undefined as never });
   });
 
@@ -1388,5 +1407,6 @@ it('is declared as the design says', () => {
     ['ambiguous_term', ValidationError],
     ['too_many_variables', ValidationError],
     ['upstream_busy', RateLimited],
+    ['upstream_unavailable', ServiceUnavailable],
   ]);
 });

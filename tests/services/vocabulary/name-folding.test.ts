@@ -9,11 +9,15 @@ import {
   bareForm,
   editDistance,
   exactForm,
+  foldDigraphs,
+  foldedBareForm,
+  foldedLooseForm,
   looseForm,
   plainText,
   plainWords,
   spacedWords,
   tidySpaces,
+  umlautBareForms,
 } from '@/services/vocabulary/name-folding.js';
 
 describe('the exact form', () => {
@@ -126,5 +130,39 @@ describe('the edit distance', () => {
   ])('from %j to %j is %i', (from, to, distance) => {
     expect(editDistance(from, to)).toBe(distance);
     expect(editDistance(to, from)).toBe(distance);
+  });
+});
+
+describe('umlaut and digraph folding', () => {
+  it('folds ae, oe, and ue to their base vowels without touching other vowel pairs', () => {
+    expect(foldDigraphs('goettingen')).toBe('gottingen');
+    expect(foldDigraphs('zuerich')).toBe('zurich');
+    expect(foldDigraphs('universitaet')).toBe('universitat');
+    expect(foldDigraphs('freiberg')).toBe('freiberg');
+    expect(foldDigraphs('kiel')).toBe('kiel');
+  });
+
+  it('folds bare and loose forms per word without fusing across word boundaries', () => {
+    expect(foldedBareForm('ETH Z\u00fcrich')).toBe(foldedBareForm('ETH Zuerich'));
+    expect(foldedBareForm('UCLA Earth')).toBe('uclaearth');
+    expect(foldedLooseForm('Universitaets')).toBe('universitat');
+  });
+
+  it('expands each real umlaut to plain and digraph forms while keeping plain vowels fixed', () => {
+    expect(umlautBareForms('W\u00f6rner')).toEqual(['worner', 'woerner']);
+    expect(umlautBareForms('Mu\u0308nker')).toEqual(['munker', 'muenker']);
+    expect(umlautBareForms('M\u00dcNKER')).toEqual(['munker', 'muenker']);
+    expect(umlautBareForms('Kr\u00e4henb\u00fchl')).toEqual([
+      'krahenbuhl',
+      'krahenbuehl',
+      'kraehenbuhl',
+      'kraehenbuehl',
+    ]);
+    expect(umlautBareForms('Kr\u00e5henb\u00fchl')).toEqual(['krahenbuhl', 'krahenbuehl']);
+    expect(umlautBareForms('kr\u0308ahenb\u0308uhl')).toEqual(['krahenbuhl']);
+    expect(umlautBareForms('Bauer')).toEqual(['bauer']);
+    expect(umlautBareForms('Baur')).toEqual(['baur']);
+    // Bounds pathological inputs with many umlauts to all-plain + all-digraph.
+    expect(umlautBareForms('\u00e4\u00f6\u00fc\u00e4\u00f6')).toEqual(['aouao', 'aeoeueaeoe']);
   });
 });

@@ -132,6 +132,28 @@ const analysisSchema = z
       .optional()
       .describe('What is recorded about the inclusion, in an inclusion analysis.'),
     spot: z.string().optional().describe('Spot or grain, as recorded.'),
+    heated: z
+      .boolean()
+      .optional()
+      .describe(
+        'Whether an inclusion was rehomogenized before analysis. Absent when not recorded.',
+      ),
+    temperature: z
+      .string()
+      .optional()
+      .describe('Rehomogenization temperature paired with heated, as recorded.'),
+    grain: z
+      .string()
+      .optional()
+      .describe(
+        'Crystal type on mineral analyses, as recorded. Common codes: PC (phenocryst), XC (xenocryst), GM (groundmass).',
+      ),
+    rim_core: z
+      .string()
+      .optional()
+      .describe('Crystal position on Astromat mineral and inclusion analyses, as recorded.'),
+    inclusion_size: z.string().optional().describe('Inclusion size as free text, as recorded.'),
+    mineral_size: z.string().optional().describe('Mineral size as free text, as recorded.'),
     is_average: z
       .boolean()
       .optional()
@@ -189,7 +211,21 @@ function toSubstance({ material }: ReducedAnalysis): Pick<AnalysisOutput, 'inclu
 }
 
 function toAnalysis(analysis: ReducedAnalysis): AnalysisOutput {
-  const { comment, isAverage, publication, recordedMaterial, replicates, sample, spot } = analysis;
+  const {
+    comment,
+    grain,
+    heated,
+    inclusionSize,
+    isAverage,
+    mineralSize,
+    publication,
+    recordedMaterial,
+    replicates,
+    rimCore,
+    sample,
+    spot,
+    temperature,
+  } = analysis;
   const { id, latitude, longitude, name, parent, typePath } = sample;
   return {
     analysis_id: analysis.analysisId,
@@ -205,6 +241,12 @@ function toAnalysis(analysis: ReducedAnalysis): AnalysisOutput {
     ...(recordedMaterial !== undefined && { material: recordedMaterial }),
     ...toSubstance(analysis),
     ...(spot !== undefined && { spot }),
+    ...(heated !== undefined && { heated }),
+    ...(temperature !== undefined && { temperature }),
+    ...(grain !== undefined && { grain }),
+    ...(rimCore !== undefined && { rim_core: rimCore }),
+    ...(inclusionSize !== undefined && { inclusion_size: inclusionSize }),
+    ...(mineralSize !== undefined && { mineral_size: mineralSize }),
     ...(isAverage !== undefined && { is_average: isAverage }),
     ...(replicates !== undefined && { replicates }),
     ...(comment !== undefined && { comment }),
@@ -267,6 +309,12 @@ function renderAnalysis(analysis: AnalysisOutput): string {
     'inclusion mineral': orAbsent(inclusion?.mineral),
     host_mineral: orAbsent(inclusion?.host_mineral),
     spot: orAbsent(analysis.spot),
+    heated: orAbsent(analysis.heated),
+    temperature: orAbsent(analysis.temperature),
+    grain: orAbsent(analysis.grain),
+    rim_core: orAbsent(analysis.rim_core),
+    inclusion_size: orAbsent(analysis.inclusion_size),
+    mineral_size: orAbsent(analysis.mineral_size),
     is_average: orAbsent(analysis.is_average),
     replicates: orAbsent(analysis.replicates),
   });
@@ -319,7 +367,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
         "Analyses in the database's order. An analysis that a later paper reprints is listed again under that paper and is not marked.",
       ),
     matching_approx: matchingApproxField.describe(
-      "The database's own count of all matching analyses, which is approximate. It leaves out filtered_here. With several samples it covers those that this page read.",
+      "The database's own count of all matching analyses, which is approximate. It leaves out filtered_here.",
     ),
     analyses_read: z
       .number()
@@ -345,7 +393,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No narrowing filter is set',
       recovery:
-        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
       thrownBy: 'service',
     },
     {
@@ -395,6 +443,14 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       thrownBy: 'service',
     },
     {
+      reason: 'too_broad',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The authors filter matches more papers than one request can carry',
+      recovery:
+        'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'invalid_cursor',
       code: JsonRpcErrorCode.InvalidParams,
       when: 'The cursor was made under other filters or variables, or is not one this tool returned',
@@ -410,6 +466,15 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
       thrownBy: 'service',
     },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
+      thrownBy: 'service',
+    },
   ],
 
   async handler(input, ctx) {
@@ -423,7 +488,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
 
     const source = getDatabaseSource(input.database);
     const query = await source.resolve(filters, call);
-    const position = cursor === undefined ? { query: 0 } : decodeCursor(cursor, query);
+    const position = cursor === undefined ? {} : decodeCursor(cursor, query);
     if (!position) throw invalidCursor();
     const page = await source.page(query, { limit: limit.value, position }, call);
     const { analyses, analysesRead, malformed, next } = page;

@@ -6,7 +6,11 @@
 
 import { describe, expect, it } from 'vitest';
 import type { DatabaseId } from '@/services/types.js';
-import { namesMeant } from '@/services/vocabulary/term-aliases.js';
+import {
+  isMareBasaltAlias,
+  namesMeant,
+  otherSettings,
+} from '@/services/vocabulary/term-aliases.js';
 import {
   type NamedFilter,
   resolveTerms,
@@ -109,6 +113,12 @@ describe('a common name leads to what it means', () => {
     ['Iron meteorites', IRONS],
     ['lunar basalt', LUNAR_BASALTS],
     ['Lunar Basalts', LUNAR_BASALTS],
+    ['mare basalt', LUNAR_BASALTS],
+    ['Mare Basalts', LUNAR_BASALTS],
+    ['KREEP basalt', ['LUNAR > BASALT > KREEP BASALT']],
+    ['basalt', ['LUNAR > BASALT']],
+    ['regolith', ['LUNAR > CORE', 'LUNAR > Soil']],
+    ['lunar regolith', ['LUNAR > CORE', 'LUNAR > Soil']],
   ])('sample type %j', (input, paths) => {
     expect(read('sample_types', input, METEORITES).paths).toEqual(paths);
   });
@@ -147,8 +157,36 @@ describe('a common name', () => {
     expect(read('sample_types', 'iron', rocks).paths).toEqual(['sedimentary > ironstone']);
   });
 
-  it('lists the name it could also be as similar', () => {
-    const { similar } = read('tectonic_settings', 'island arc', SETTINGS);
-    expect(similar.map(({ term }) => term)).not.toContain('VOLCANIC ARC');
+  it.each([
+    ['tectonic_settings', 'island arc', SETTINGS, 'ISLAND ARC ACCRETED'],
+    ['sample_types', 'regolith', METEORITES, 'LUNAR > BRECCIA > REGOLITH BRECCIA'],
+    ['sample_types', 'iron', METEORITES, 'METEORITE > Stony-iron (Differentiated)'],
+  ] as const)(
+    'lists the name with its own words as similar: %s %s',
+    (filter, input, vocabulary, term) => {
+      expect(read(filter, input, vocabulary).similar.map((similar) => similar.term)).toEqual([
+        term,
+      ]);
+    },
+  );
+
+  it('returns settings without a note for MORB and with the subtype note for MORB subtypes', () => {
+    expect(otherSettings('petdb', 'sample_types', 'MORB')).toEqual({
+      settings: 'sample_types to basalt and tectonic_settings to mid-ocean ridge',
+    });
+    expect(otherSettings('petdb', 'sample_types', 'N-MORB')).toEqual({
+      settings: 'sample_types to basalt and tectonic_settings to mid-ocean ridge',
+      note: 'PetDB does not record MORB subtypes; separate them by La/Sm with variables La and Sm in rockchem_build_sample_table.',
+    });
+    expect(otherSettings('astromat', 'sample_types', 'N-MORB')).toBeUndefined();
+  });
+
+  it('recognizes only the mare basalt alias for the KREEP notice check', () => {
+    expect(isMareBasaltAlias('mare basalt')).toBe(true);
+    expect(isMareBasaltAlias('Mare Basalts')).toBe(true);
+    expect(isMareBasaltAlias('mare-basalt')).toBe(true);
+    expect(isMareBasaltAlias('lunar basalt')).toBe(false);
+    expect(isMareBasaltAlias('basalt')).toBe(false);
+    expect(isMareBasaltAlias('KREEP basalt')).toBe(false);
   });
 });

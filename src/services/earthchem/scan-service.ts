@@ -5,7 +5,7 @@
  */
 
 import { remainingMs } from '../call.js';
-import { invalidCursor, isTimeout, tooBroad } from '../errors.js';
+import { isTimeout, tooBroad, unsupportedFilter } from '../errors.js';
 import { createTurns } from '../measurements/turns.js';
 import { isNarrowed, queryKey } from '../resolved-query.js';
 import { createSharedCache, type SharedCache } from '../shared-cache.js';
@@ -25,7 +25,15 @@ import type { VocabularyService } from '../vocabulary/vocabulary-service.js';
 import { finishScan, reduceRecord, requestedValues } from './analysis-reduction.js';
 import type { EarthchemClient, ResultsPage } from './earthchem-client.js';
 import type { SearchFilters } from './earthchem-parameters.js';
-import { checkedFilters, passesChecks, planSearch, type QueryPlan } from './query-planner.js';
+import {
+  checkedFilters,
+  firstCommaLaboratory,
+  matchesMethod,
+  methodFilterOf,
+  passesChecks,
+  planSearch,
+  type QueryPlan,
+} from './query-planner.js';
 
 /** Analyses of one database. */
 export interface ScanService {
@@ -37,8 +45,7 @@ export interface ScanService {
    * `analysesRead` counts the records returned or passed over, so the counts of successive pages add
    * up to the records of the query.
    *
-   * @throws `invalid_cursor` for a position in a request that the query doesn't have, before any
-   * analysis is read. Also `upstream_busy`, `ServiceUnavailable`, `Timeout`
+   * @throws `upstream_busy`, `ServiceUnavailable`, `Timeout`
    */
   page(query: ResolvedQuery, request: PageRequest, call: Call): Promise<AnalysisPage>;
 
@@ -53,9 +60,8 @@ export interface ScanService {
    * nothing to use is `sampled` with `analysesUsed` 0.
    *
    * @throws `too_broad` when more match than `options.maxAnalyses` or the time budget allow and
-   * either the database is Astromat, the plan has several requests, or `options.overflow` is
-   * `refuse`. Also `upstream_busy` and `ServiceUnavailable`, and `Timeout` when not even the first
-   * page arrived.
+   * either the database is Astromat or `options.overflow` is `refuse`. Also `upstream_busy` and
+   * `ServiceUnavailable`, and `Timeout` when not even the first page arrived.
    */
   scan(query: ResolvedQuery, options: ScanOptions, call: Call): Promise<ScanResult>;
 }
@@ -77,7 +83,7 @@ const SCAN_TTL_MS = 3_600_000;
 /** Memory kept over all cached scans, by the estimate below. */
 const MAX_CACHED_BYTES = 200_000_000;
 
-/** What an analysis takes in memory without its values, and what each value adds, as measured. */
+/** What an analysis takes in memory without its values, and what each value adds. */
 const ANALYSIS_BYTES = 1_400;
 const VALUE_BYTES = 140;
 
@@ -91,19 +97,17 @@ type StopReason = Extract<ScanStatus, { status: 'sampled' }>['stoppedBy'];
 
 /** Reads one page of results, or nothing when the call has no time for it. */
 type PageReader = (
-  filters: SearchFilters,
-  page: { readonly after: string | undefined; readonly size: number },
+  page: PagePosition & { readonly size: number },
 ) => Promise<ResultsPage | undefined>;
 
 /** Reads pages on one call's clock. The first page is always asked for, and its failure is thrown. */
-function createPageReader(client: EarthchemClient, call: Call): PageReader {
+function createPageReader(client: EarthchemClient, filters: SearchFilters, call: Call): PageReader {
   let hasRead = false;
   let slowestMs = 0;
-  return async (filters, { after, size }) => {
+  return async (page) => {
     if (hasRead && remainingMs(call) < TIME_MARGIN * slowestMs) return;
     const startedAt = Date.now();
     try {
-      const page = { size, ...(after !== undefined && { after }) };
       const results = await client.searchResults(filters, page, call);
       hasRead = true;
       slowestMs = Math.max(slowestMs, Date.now() - startedAt);
@@ -120,7 +124,26 @@ function createPageReader(client: EarthchemClient, call: Call): PageReader {
  * so the tools refuse such a call before it gets here.
  */
 function planNarrowed(query: ResolvedQuery): QueryPlan {
-  if (!isNarrowed(query)) throw new Error('A search for analyses needs a filter that narrows it.');
+  if (!isNarrowed(query)) {
+    const commaLab = firstCommaLaboratory(query);
+    if (commaLab !== undefined) {
+      throw unsupportedFilter({
+        database: query.database,
+        field: 'laboratories',
+        hint: 'Add another narrowing filter such as features, sample_types, authors, an area, or publication beside this laboratory.',
+        why: `${query.database} can't search by a laboratory whose name holds a comma ("${commaLab}") without another narrowing filter.`,
+      });
+    }
+    if (query.database === 'astromat' && (query.terms.methods?.length ?? 0) > 0) {
+      throw unsupportedFilter({
+        database: query.database,
+        field: 'methods',
+        hint: 'Add another narrowing filter such as features, sample_types, authors, expeditions, samples, or publication beside methods on astromat.',
+        why: 'astromat cannot search by methods without another narrowing filter.',
+      });
+    }
+    throw new Error('A search for analyses needs a filter that narrows it.');
+  }
   return planSearch(query);
 }
 
@@ -146,30 +169,38 @@ export function createScanService(
     { limit, position }: PageRequest,
     call: Call,
   ): Promise<AnalysisPage> {
-    const { checks, requests } = planNarrowed(query);
-    const nameVariable = await vocabulary.variableNamer(call);
+    const plan = planNarrowed(query);
     const readAt = new Date().toISOString();
-    const read = createPageReader(client, call);
+    if (plan.isEmpty) {
+      return {
+        analyses: [],
+        analysesRead: 0,
+        filteredHere: checkedFilters(plan.checks),
+        malformed: 0,
+        matchingApprox: 0,
+        readAt,
+      };
+    }
+    const { checks, filters } = plan;
+    const methodFilter = methodFilterOf(query);
+    const nameVariable = await vocabulary.variableNamer(call);
+    const read = createPageReader(client, filters, call);
     const analyses: ReducedAnalysis[] = [];
-    const matching = new Map<number, number>();
     let analysesRead = 0;
     let malformed = 0;
+    let matchingApprox = 0;
     let next: PagePosition | undefined = position;
 
     while (next && analyses.length < limit) {
-      const { after, query: index }: PagePosition = next;
-      const filters = requests[index];
-      // Only the position the caller gave can be past the last request.
-      if (!filters) throw invalidCursor();
       const size =
         checks.length === 0
           ? // One more than is wanted, which shows whether anything follows.
             limit - analyses.length + 1
           : Math.min(CHECKED_PAGE_SIZE, MAX_CHECKED_RECORDS - analysesRead);
       if (size <= 0) break;
-      const results = await read(filters, { after, size });
+      const results = await read({ ...next, size });
       if (!results) break;
-      matching.set(index, results.matchingApprox);
+      matchingApprox = results.matchingApprox;
 
       const { malformedAt, records } = results;
       let used = 0;
@@ -178,7 +209,11 @@ export function createScanService(
         used += 1;
         const analysis = reduceRecord(record, database, nameVariable);
         if (!passesChecks(analysis, checks)) continue;
-        const measurements = requestedValues(analysis.measurements, query.variables);
+        let measurements = requestedValues(analysis.measurements, query.variables);
+        if (methodFilter) {
+          measurements = measurements.filter((value) => matchesMethod(value, methodFilter));
+          if (measurements.length === 0) continue;
+        }
         analyses.push({ ...analysis, measurements });
       }
       analysesRead += used;
@@ -186,10 +221,8 @@ export function createScanService(
       const isAllUsed = used === records.length;
       malformed += malformedAt.filter((before) => isAllUsed || before < used).length;
 
-      const last = records[used - 1]?.batchId;
-      if (!isAllUsed && last !== undefined) next = { query: index, after: last };
-      else if (results.next !== undefined) next = { query: index, after: results.next };
-      else next = index + 1 < requests.length ? { query: index + 1 } : undefined;
+      const after = isAllUsed ? results.next : records[used - 1]?.batchId;
+      next = after === undefined ? undefined : { after };
     }
 
     return {
@@ -197,7 +230,7 @@ export function createScanService(
       analysesRead,
       filteredHere: checkedFilters(checks),
       malformed,
-      matchingApprox: [...matching.values()].reduce((sum, count) => sum + count, 0),
+      matchingApprox,
       readAt,
       ...(next && { next }),
     };
@@ -209,30 +242,44 @@ export function createScanService(
     call: Call,
   ): Promise<ScanResult> {
     const { callerSetsMax, maxAnalyses, measurements, overflow } = options;
-    const { checks, requests } = planNarrowed(query);
-    // Only PetDB returns analyses in an order that makes the first of them a fair sample. With several
-    // requests, those read first would crowd out the rest.
-    const canSample = database === 'petdb' && requests.length === 1 && overflow === 'sample';
-    const nameVariable = await vocabulary.variableNamer(call);
+    const plan = planNarrowed(query);
     const readAt = new Date().toISOString();
-    const read = createPageReader(client, call);
+    if (plan.isEmpty) {
+      return {
+        analyses: [],
+        readAt,
+        status: {
+          analysesRead: 0,
+          analysesUsed: 0,
+          database,
+          filteredHere: checkedFilters(plan.checks),
+          matchingApprox: 0,
+          setAside: [],
+          status: 'empty',
+        },
+      };
+    }
+    const { checks, filters } = plan;
+    // Both databases return analyses in order of ID. PetDB's IDs are hashes, so the first of them are a
+    // fair sample. Astromat's begin with the sample's number, so the first are of a few samples.
+    const canSample = database === 'petdb' && overflow === 'sample';
+    const nameVariable = await vocabulary.variableNamer(call);
+    const read = createPageReader(client, filters, call);
     const turns = createTurns(call.ctx.signal);
-    const seen = new Set<string>();
     const kept: ReducedAnalysis[] = [];
+    let analysesRead = 0;
     let malformed = 0;
     let matchingApprox = 0;
 
-    /** Reads what one request matches. Returns what ended it early, if anything did. */
-    async function readMatches(filters: SearchFilters): Promise<StopReason | undefined> {
+    /** Reads the matches. Returns what ended it early, if anything did. */
+    async function readMatches(): Promise<StopReason | undefined> {
       let after: string | undefined;
-      let isFirst = true;
       do {
         // At the maximum, one more record settles whether anything is left out.
-        const size = Math.min(SCAN_PAGE_SIZE, Math.max(1, maxAnalyses - seen.size));
-        const results = await read(filters, { after, size });
+        const size = Math.min(SCAN_PAGE_SIZE, Math.max(1, maxAnalyses - analysesRead));
+        const results = await read({ size, ...(after !== undefined && { after }) });
         if (!results) return 'time';
-        if (isFirst) matchingApprox += results.matchingApprox;
-        isFirst = false;
+        if (after === undefined) matchingApprox = results.matchingApprox;
         after = results.next;
         // The count is approximate, and can be too high for a set that this page completes.
         const isOverMaximum = after !== undefined && matchingApprox > maxAnalyses;
@@ -242,26 +289,22 @@ export function createScanService(
         const parsed = results.records.reduce((sum, { variables }) => sum + variables.length, 0);
         if (turns.isOver(parsed)) await turns.next();
         for (const record of results.records) {
-          if (seen.has(record.batchId)) continue;
-          if (seen.size === maxAnalyses) return 'max_analyses';
-          seen.add(record.batchId);
+          if (analysesRead === maxAnalyses) return 'max_analyses';
+          analysesRead += 1;
           const analysis = reduceRecord(record, database, nameVariable);
           if (passesChecks(analysis, checks)) kept.push(analysis);
           if (turns.isOver(record.variables.length)) await turns.next();
         }
-        if (isOverMaximum && seen.size === maxAnalyses) return 'max_analyses';
+        if (isOverMaximum && analysesRead === maxAnalyses) return 'max_analyses';
       } while (after !== undefined);
       return;
     }
 
-    let stoppedBy: StopReason | undefined;
-    for (const [index, filters] of requests.entries()) {
-      stoppedBy = await readMatches(filters);
-      if (!stoppedBy || canSample) continue;
+    const stoppedBy = await readMatches();
+    if (stoppedBy && !canSample) {
       const outOfTime = stoppedBy === 'time';
       throw tooBroad({
-        // A larger maximum is no advice while the requests still to come are uncounted.
-        callerSetsMax: callerSetsMax && index === requests.length - 1,
+        callerSetsMax,
         database,
         limit: maxAnalyses,
         // The database's count can fall short of what it returns.
@@ -270,7 +313,13 @@ export function createScanService(
       });
     }
 
-    const analyses = await finishScan(kept, query.variables, nameVariable, call.ctx.signal);
+    const analyses = await finishScan(
+      kept,
+      query.variables,
+      nameVariable,
+      call.ctx.signal,
+      methodFilterOf(query),
+    );
     const returned =
       measurements === 'none'
         ? analyses.map((analysis) => ({ ...analysis, measurements: [] }))
@@ -283,7 +332,7 @@ export function createScanService(
       { reason: 'malformed_record', count: malformed },
     ];
     const counts = {
-      analysesRead: seen.size,
+      analysesRead,
       analysesUsed: returned.length,
       database,
       filteredHere: checkedFilters(checks),

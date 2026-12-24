@@ -14,7 +14,7 @@ import { notices } from './notices.js';
 export const maxAnalysesLimit = countLimit({
   name: 'max_analyses',
   counts:
-    'Analyses to read at most. When more match, petdb answers from this many of them, and astromat or a call with several samples fails as too_broad. A call has time for about 6,000 to 10,000 on petdb, whatever is set here, and answers from those it read',
+    'Analyses to read at most. When more match, petdb answers from this many of them, and astromat fails as too_broad. On petdb a call has time for 6,000 or more, depending on how many values each analysis holds, and answers from those it read',
   default: 10_000,
   cap: MAX_SCAN_ANALYSES,
 });
@@ -48,7 +48,9 @@ export function valueNotices(status: ScanStatus, facts: AnalysisFacts): string[]
     );
     return counts.length > 0 ? [COUNTED[kind](counts)] : [];
   };
+  const hasAges = variables.some(({ units, variable }) => variable === 'AGE' && units.length > 0);
   return [
+    ...(hasAges && status.database === 'astromat' ? [notices.mixedAges] : []),
     ...(reprinted > 0 ? [notices.reprinted(reprinted)] : []),
     ...(averages > 0 ? [notices.averages(averages)] : []),
     ...counted('calculated'),

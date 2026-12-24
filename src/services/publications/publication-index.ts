@@ -8,11 +8,14 @@ import type { EarthchemClient } from '../earthchem/earthchem-client.js';
 import type { AnalysisRecord, CitationRow, MethodRow } from '../earthchem/earthchem-schemas.js';
 import { unknownTerm } from '../errors.js';
 import type { AttributedValue } from '../measurements/counted-values.js';
+import { compareText, getOrAdd, rankByCount } from '../measurements/order.js';
 import { withoutPlaceholder } from '../measurements/values.js';
 import { createSharedCache } from '../shared-cache.js';
 import type {
+  AuthorCitation,
   Call,
   DatabaseId,
+  MethodCatalogEntry,
   MethodNote,
   Publication,
   PublicationDataset,
@@ -21,8 +24,9 @@ import type {
   PublicationUse,
   ReducedAnalysis,
   ResolvedPublication,
+  ResolvedTerm,
 } from '../types.js';
-import { plainText, tidySpaces } from '../vocabulary/name-folding.js';
+import { exactForm, plainText, tidySpaces, umlautBareForm } from '../vocabulary/name-folding.js';
 
 /** Papers of one database. */
 interface PublicationService {
@@ -189,6 +193,109 @@ export function doiUrl(doi: string): string {
 }
 
 /* ------------------------------------------------------------------ */
+/* Display text                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Core HTML named entities found in EarthChem publication records. */
+const HTML_ENTITIES = new Map<string, string>([
+  ['amp', '&'],
+  ['apos', "'"],
+  ['gt', '>'],
+  ['lt', '<'],
+  ['nbsp', ' '],
+  ['quot', '"'],
+]);
+
+/** LaTeX accent marks paired with their Unicode combining characters. */
+const LATEX_COMBINING = new Map<string, string>([
+  ["'", '\u0301'],
+  ['`', '\u0300'],
+  ['"', '\u0308'],
+  ['^', '\u0302'],
+  ['~', '\u0303'],
+  ['.', '\u0307'],
+]);
+
+/** LaTeX Greek-letter commands used inside `$...$` math spans. */
+const LATEX_MATH_SYMBOLS = new Map<string, string>([
+  ['alpha', 'α'],
+  ['beta', 'β'],
+  ['gamma', 'γ'],
+  ['delta', 'δ'],
+  ['epsilon', 'ε'],
+  ['mu', 'μ'],
+  ['sigma', 'σ'],
+  ['omega', 'ω'],
+  ['Gamma', 'Γ'],
+  ['Delta', 'Δ'],
+  ['Sigma', 'Σ'],
+  ['Omega', 'Ω'],
+]);
+
+const HAS_MARKUP_TRIGGER = /[\\<&${]/;
+const ESCAPED_LINEBREAK = /\\N(?=\s|$)/g;
+const FORMATTING_TAGS = /<\/?(?:sub|sup|i|b)>/gi;
+const HTML_ENTITY = /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,10}));/gi;
+const LATEX_MATH_SUP = /\$[ \t]{0,4}sup[ \t]{1,4}([0-9A-Za-z+-]{1,16})[ \t]{0,4}\$/g;
+const LATEX_MATH_CMD = /\$\\([A-Za-z]{2,12})\$/g;
+const LATEX_RING_A = /\{\\?(aa|AA)\}/g;
+const LATEX_ACCENT = /\{\\?(['`"^~.])([A-Za-z])\}/g;
+const LATEX_BARE_BRACES = /\{([0-9A-Za-z]{1,16})\}/g;
+
+function decodeHtmlEntity(
+  match: string,
+  hex: string | undefined,
+  dec: string | undefined,
+  named: string | undefined,
+): string {
+  if (named !== undefined) return HTML_ENTITIES.get(named.toLowerCase()) ?? match;
+  const codePoint = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? '', 10);
+  const valid =
+    codePoint <= 0x10ffff &&
+    !(codePoint >= 0xd800 && codePoint <= 0xdfff) &&
+    (codePoint >= 0x20 || codePoint === 0x09 || codePoint === 0x0a);
+  return valid ? String.fromCodePoint(codePoint) : match;
+}
+
+/**
+ * Decodes database markup without collapsing real newlines, for multi-line fields such as
+ * method-note descriptions. Runs `\/` → `/` before stripping formatting tags because PetDB stores
+ * `<\/SUB>` and `<\/SUP>`, and strips tags before decoding entities so `&lt;sub&gt;` stays literal.
+ */
+function decodeMarkup(value: string): string {
+  if (!HAS_MARKUP_TRIGGER.test(value)) return value;
+  return value
+    .replaceAll('\\/', '/')
+    .replace(ESCAPED_LINEBREAK, ' ')
+    .replace(FORMATTING_TAGS, '')
+    .replace(HTML_ENTITY, decodeHtmlEntity)
+    .replace(LATEX_MATH_SUP, '$1')
+    .replace(LATEX_MATH_CMD, (match, name: string) => LATEX_MATH_SYMBOLS.get(name) ?? match)
+    .replaceAll('~{}', ' ')
+    .replace(LATEX_RING_A, (_, letters: string) => (letters === 'AA' ? 'Å' : 'å'))
+    .replace(LATEX_ACCENT, (_, accent: string, letter: string) =>
+      `${letter}${LATEX_COMBINING.get(accent) ?? ''}`.normalize('NFC'),
+    )
+    .replace(LATEX_BARE_BRACES, '$1');
+}
+
+const COLLAPSE_SPACES = /\s{2,}|[^\S ]/g;
+
+/** Single ASCII spaces, trimmed, skipping already-normalized single spaces to avoid allocation spikes. */
+function collapseSpaces(value: string): string {
+  return value.replace(COLLAPSE_SPACES, ' ').trim();
+}
+
+/**
+ * Decodes HTML entities, formatting tags (`sub`, `sup`, `i`, `b`), backslash escapes, and Astromat
+ * LaTeX markup from a recorded publication text, then collapses whitespace to single spaces.
+ * Leaves non-tag angle brackets, DOIs, bare ampersands, and plain tildes untouched.
+ */
+export function decodeRecordText(value: string): string {
+  return collapseSpaces(decodeMarkup(value));
+}
+
+/* ------------------------------------------------------------------ */
 /* References                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -217,8 +324,9 @@ function toRef(fields: CitationFields, citationNumber: number): PublicationRef {
   const bibcode = fields.citationIdentifiers.find(({ type }) => type === 'BIBCODE')?.value.trim();
   return {
     citationNumber,
-    code: citationCode === undefined ? `citation ${citationNumber}` : tidySpaces(citationCode),
-    ...(citationTitle !== undefined && { title: tidySpaces(citationTitle) }),
+    code:
+      citationCode === undefined ? `citation ${citationNumber}` : decodeRecordText(citationCode),
+    ...(citationTitle !== undefined && { title: decodeRecordText(citationTitle) }),
     ...(year !== undefined && { year }),
     ...(doi !== undefined && { doi }),
     ...(bibcode !== undefined && { bibcode }),
@@ -267,15 +375,18 @@ export function countSources(values: readonly AttributedValue[]): PublicationUse
  */
 function toAuthor(author: CitationRow['citationAuthors'][number]): string | undefined {
   const { familyName, fullName, givenName } = author;
-  if (familyName === undefined) return givenName && tidySpaces(givenName);
-  const initials = fullName?.split(',').at(-1)?.trim().toUpperCase();
-  return tidySpaces(initials ? `${familyName.trim()}, ${initials}` : familyName);
+  if (familyName === undefined) return givenName && decodeRecordText(givenName);
+  const initials = fullName ? decodeRecordText(fullName.split(',').at(-1) ?? '').toUpperCase() : '';
+  const family = decodeRecordText(familyName);
+  return collapseSpaces(initials ? `${family}, ${initials}` : family);
 }
 
-/** A text on one line, or `undefined` for a placeholder. */
+/** A decoded text on one line, or `undefined` for a placeholder or empty markup. */
 function recorded(text: string | undefined): string | undefined {
   const known = withoutPlaceholder(text);
-  return known === undefined ? undefined : tidySpaces(known);
+  if (known === undefined) return undefined;
+  const decoded = decodeRecordText(known);
+  return decoded === '' ? undefined : decoded;
 }
 
 /** One entry for each dataset and material. Several tables of one paper can share a title. */
@@ -285,11 +396,11 @@ function toDatasets(rows: readonly CitationRow[]): PublicationDataset[] {
     const title = recorded(datasetTitle);
     const key = JSON.stringify([title, analysisType]);
     const codes = methods
-      .map(({ methodCode }) => withoutPlaceholder(methodCode))
+      .map(({ methodCode }) => recorded(methodCode))
       .filter((code) => code !== undefined);
     byDataset.set(key, {
       ...(title !== undefined && { title }),
-      material: tidySpaces(analysisType),
+      material: decodeRecordText(analysisType),
       methods: [...new Set([...(byDataset.get(key)?.methods ?? []), ...codes])],
     });
   }
@@ -330,6 +441,51 @@ function addTo(lookup: Map<string, number[]>, key: string, citationNumber: numbe
   else lookup.set(key, [citationNumber]);
 }
 
+function buildMethodCatalog(rows: readonly CitationRow[]): MethodCatalogEntry[] {
+  const byName = new Map<
+    string,
+    {
+      readonly codeCounts: Map<string, number>;
+      count: number;
+      readonly name: string;
+      readonly spellings: Set<string>;
+    }
+  >();
+  for (const row of rows) {
+    const seenInRow = new Set<string>();
+    for (const { methodCode, methodName } of row.methods) {
+      if (methodName === undefined || withoutPlaceholder(methodName) === undefined) continue;
+      const key = exactForm(methodName);
+      const entry = getOrAdd(byName, key, () => ({
+        codeCounts: new Map(),
+        count: 0,
+        name: tidySpaces(methodName),
+        spellings: new Set(),
+      }));
+      entry.spellings.add(methodName);
+      if (!seenInRow.has(key)) {
+        seenInRow.add(key);
+        entry.count += 1;
+      }
+      const code = withoutPlaceholder(methodCode);
+      if (code !== undefined) {
+        entry.codeCounts.set(code, (entry.codeCounts.get(code) ?? 0) + 1);
+      }
+    }
+  }
+  return [...byName.values()]
+    .map(({ codeCounts, count, name, spellings }): MethodCatalogEntry => {
+      const [first = name, ...rest] = spellings;
+      return {
+        codes: rankByCount(codeCounts).map(([code]) => code),
+        count,
+        name,
+        spellings: [first, ...rest],
+      };
+    })
+    .sort((a, b) => b.count - a.count || compareText(a.name, b.name));
+}
+
 function buildIndex(rows: readonly CitationRow[], database: DatabaseId): PublicationIndex {
   const rowsByPaper = new Map<number, [CitationRow, ...CitationRow[]]>();
   for (const row of rows.toSorted((a, b) => a.citationNum - b.citationNum)) {
@@ -337,16 +493,57 @@ function buildIndex(rows: readonly CitationRow[], database: DatabaseId): Publica
     if (known) known.push(row);
     else rowsByPaper.set(row.citationNum, [row]);
   }
+  const byAuthor = new Map<string, number[]>();
   const byCitationNumber = new Map<number, Publication>();
   const byDoi = new Map<string, number[]>();
   const byTitle = new Map<string, number[]>();
   for (const [citationNumber, ownRows] of rowsByPaper) {
     const [row] = ownRows;
-    byCitationNumber.set(citationNumber, toPublication(ownRows, database));
+    const paper = toPublication(ownRows, database);
+    byCitationNumber.set(citationNumber, paper);
     for (const doi of doisOf(row)) addTo(byDoi, doi, citationNumber);
+    // Keyed on raw citationTitle so scoped citationTitles counts join byte-for-byte.
     if (row.citationTitle !== undefined) addTo(byTitle, row.citationTitle, citationNumber);
+    const authorKeys = new Set(paper.authors.map(umlautBareForm).filter(Boolean));
+    for (const key of authorKeys) addTo(byAuthor, key, citationNumber);
   }
-  return { byCitationNumber, byDoi, byTitle };
+  return { byAuthor, byCitationNumber, byDoi, byTitle, methods: buildMethodCatalog(rows) };
+}
+
+/**
+ * Umlaut-preserving normalized key for matching a raw vocabulary author spelling against recorded
+ * `Publication.authors`. Keeps `ä`/`ö`/`ü` distinct from plain `a`/`o`/`u` so digraph-selected
+ * authors never pull in plain-vowel papers.
+ */
+export function authorIndexKey(name: string): string {
+  return umlautBareForm(decodeRecordText(name));
+}
+
+/**
+ * Papers matched by a resolved `authors` filter, matching each vocabulary spelling's decoded
+ * umlaut-preserving key against the publication index's decoded `Publication.authors`. Sorted by
+ * citation number ascending, without duplicates.
+ */
+export function citationsForAuthors(
+  authors: readonly ResolvedTerm[],
+  index: PublicationIndex,
+): AuthorCitation[] {
+  const keys = new Set(
+    authors.flatMap(({ nodes }) =>
+      nodes.flatMap(({ spellings }) => spellings.map(([name = '']) => authorIndexKey(name))),
+    ),
+  );
+  keys.delete('');
+  const numbers = new Set<number>();
+  for (const key of keys) {
+    for (const citationNumber of index.byAuthor.get(key) ?? []) numbers.add(citationNumber);
+  }
+  return [...numbers]
+    .sort((a, b) => a - b)
+    .map((citationNumber) => {
+      const year = index.byCitationNumber.get(citationNumber)?.year;
+      return year === undefined ? { citationNumber } : { citationNumber, year };
+    });
 }
 
 /* ------------------------------------------------------------------ */
@@ -356,12 +553,15 @@ function buildIndex(rows: readonly CitationRow[], database: DatabaseId): Publica
 /** Leaves out rows that say neither where nor how. The index already has their method. */
 function toMethodNotes(rows: readonly MethodRow[]): MethodNote[] {
   return rows.flatMap((row) => {
-    const laboratory = withoutPlaceholder(row.laboratory);
-    const code = withoutPlaceholder(row.methodCode);
-    const name = withoutPlaceholder(row.methodName);
+    const laboratory = recorded(row.laboratory);
+    const code = recorded(row.methodCode);
+    const name = recorded(row.methodName);
     const dataset = recorded(row.datasetTitle);
     const description = [row.analysisActionDescription, row.analysisComment]
-      .map(withoutPlaceholder)
+      .map((part) => {
+        const known = withoutPlaceholder(part);
+        return known === undefined ? undefined : decodeMarkup(known);
+      })
       .filter((text) => text !== undefined)
       .join(' ');
     if (laboratory === undefined && description === '') return [];

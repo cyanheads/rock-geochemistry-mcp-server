@@ -1,7 +1,7 @@
 /**
  * @fileoverview Single pages of analyses and the position each hands to the next. A walk from the
  * first page to the last has to give every analysis once, in the database's order, whatever the page
- * size, across queries, and with filters applied here.
+ * size, and with filters applied here.
  *
  * The text of a cursor, and the check that it belongs to the filters it comes with, are the tool's.
  * @module tests/services/earthchem/scan-service.pages
@@ -47,9 +47,14 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const START: PagePosition = { query: 0 };
+const START: PagePosition = {};
 
-const samples = (...ids: string[]) => ids.map((id) => ({ id, input: id, names: [] }));
+/** A circle, which goes out as its box and is checked here, and an analysis inside and outside it. */
+const IN_CIRCLE: Partial<ResolvedQuery> = {
+  area: { kind: 'near', latitude: 0, longitude: 0, radiusKm: 100 },
+};
+const INSIDE = { sampleGeometry: { coordinates: [0, 0], type: 'point' } };
+const OUTSIDE = { sampleGeometry: { coordinates: [5, 5], type: 'point' } };
 
 function setUp(
   database: DatabaseId,
@@ -128,7 +133,7 @@ describe('a walk over the 26 analyses of Apollo 15555', () => {
     const { page } = setUp('astromat', { analyses: APOLLO }, APOLLO_QUERY);
     const { analysesRead, next } = await page(7);
     expect(analysesRead).toBe(7);
-    expect(next).toEqual({ query: 0, after: APOLLO_IDS[6] });
+    expect(next).toEqual({ after: APOLLO_IDS[6] });
   });
 
   it('marks no reprint, since a page cannot show the original', async () => {
@@ -178,101 +183,72 @@ describe('a page', () => {
   });
 });
 
-describe('pages over several queries', () => {
-  const bySample = (numbers: Readonly<Record<string, number>>): FakeDatabaseOptions => ({
-    analyses: ({ sample = '' }) => {
-      const id = sample.replace('id::', '');
-      return rawRecords(numbers[id] ?? 0, (index) => ({
-        batchId: `${id}-${hexId(index)}`,
-        sampleId: id,
-      }));
-    },
-  });
-  const numbers = { a: 5, b: 0, c: 7, d: 1 };
-  const expected = Object.entries(numbers).flatMap(([id, count]) =>
-    Array.from({ length: count }, (_, index) => `${id}-${hexId(index)}`),
-  );
-
-  it.each([1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 50])(
-    'join one query to the next without a gap or a repeat, %d at a time',
-    async (limit) => {
-      const { walk } = setUp('petdb', bySample(numbers), { samples: samples('d', 'c', 'b', 'a') });
-      const pages = await walk(limit);
-      expect(idsOf(...pages)).toEqual(expected);
-      expect(readOf(pages)).toBe(13);
-      // Full pages, but for the last ones.
-      expect(pages.slice(0, Math.floor(13 / limit)).map(({ analyses }) => analyses.length)).toEqual(
-        Array(Math.floor(13 / limit)).fill(limit),
-      );
-      expect(pages.at(-1)).not.toHaveProperty('next');
-    },
-  );
-
-  it('ask each query for no more than the page still needs, and one', async () => {
-    const { fake, page } = setUp('petdb', bySample(numbers), { samples: samples('a', 'b', 'c') });
-    const { matchingApprox, next } = await page(8);
-    expect(fake.searches().map(({ sample, size }) => [sample, size])).toEqual([
-      ['id::a', '9'],
-      ['id::b', '4'],
-      ['id::c', '4'],
-    ]);
-    expect(next).toEqual({ query: 2, after: `c-${hexId(2)}` });
-    // The three queries that were asked match 5, 0, and 7.
-    expect(matchingApprox).toBe(12);
-  });
-
-  it('stop asking when the page is full', async () => {
-    const { fake, page } = setUp('petdb', bySample(numbers), { samples: samples('a', 'b', 'c') });
-    expect((await page(5)).next).toEqual({ query: 1 });
-    expect(fake.searches()).toHaveLength(1);
+describe('pages over years, samples, and papers', () => {
+  it('ask for them together, and take no more than one request each', async () => {
+    const { fake, page } = setUp(
+      'petdb',
+      { analyses: rawRecords(12) },
+      {
+        publications: [4_477, 1_500].map((citationNumber) => ({ citationNumber, input: 'x' })),
+        samples: ['b', 'a'].map((id) => ({ id, input: id, names: [] })),
+        years: { to: 2_019 },
+      },
+    );
+    const first = await page(5);
+    // The records are of 2000 and of paper 1, so none of them was checked here.
+    expect(first).toMatchObject({ analysesRead: 5, filteredHere: [], matchingApprox: 12 });
+    expect(await page(5, first.next)).toMatchObject({ analysesRead: 5, matchingApprox: 12 });
+    const sent = {
+      citation: 'citationNum::[1500]||citationNum::[4477]',
+      expeditions: 'X',
+      publicationYears: '1800||2019',
+      sample: 'id::[a]||id::[b]',
+      size: '6',
+    };
+    expect(fake.searches()).toEqual([sent, { ...sent, afterKey: hexId(5) }]);
   });
 });
 
 describe('pages with filters applied here', () => {
-  /** Years 2000 to 2009 in turn, so that one in ten is from 2005. */
-  const byYear = (count: number) =>
-    rawRecords(count, (index) => ({ citationPublicationYear: 2_000 + (index % 10) }));
-  const from2005 = { years: { from: 2_005, to: 2_006 } };
-  const isWanted = (index: number) => index % 10 === 5 || index % 10 === 6;
+  /** Two in ten are inside the circle. */
+  const isInside = (index: number) => index % 10 === 5 || index % 10 === 6;
+  const scattered = (count: number) =>
+    rawRecords(count, (index) => (isInside(index) ? INSIDE : OUTSIDE));
   const expected = (count: number) =>
-    byYear(count).flatMap(({ batchId }, index) => (isWanted(index) ? [batchId] : []));
+    scattered(count).flatMap(({ batchId }, index) => (isInside(index) ? [batchId] : []));
 
   it.each([2, 9, 10, 100, 137, 400])(
     'give each match once and in order, %d at a time',
     async (limit) => {
       // More than one request of 500 holds, so that some page spans two.
-      const { walk } = setUp('petdb', { analyses: byYear(620) }, from2005);
+      const { walk } = setUp('petdb', { analyses: scattered(620) }, IN_CIRCLE);
       const pages = await walk(limit);
       expect(idsOf(...pages)).toEqual(expected(620));
       expect(readOf(pages)).toBe(620);
-      expect(new Set(pages.flatMap(({ filteredHere }) => filteredHere))).toEqual(
-        new Set(['year_from', 'year_to']),
-      );
+      expect(new Set(pages.flatMap(({ filteredHere }) => filteredHere))).toEqual(new Set(['near']));
       expect(pages.at(-1)).not.toHaveProperty('next');
     },
   );
 
   it('read 500 at a time and stop in the middle of a request when the page is full', async () => {
-    const { fake, page } = setUp('petdb', { analyses: byYear(1_234) }, from2005);
+    const { fake, page } = setUp('petdb', { analyses: scattered(1_234) }, IN_CIRCLE);
     const { analyses, analysesRead, next } = await page(3);
     // The matches are at places 5, 6, and 15, so 16 records were returned or passed over.
     expect(analyses).toHaveLength(3);
     expect(analysesRead).toBe(16);
-    expect(next).toEqual({ query: 0, after: hexId(16) });
+    expect(next).toEqual({ after: hexId(16) });
     expect(fake.searches().map(({ size }) => size)).toEqual(['500']);
   });
 
   it('read at most 2,000 and come back empty with a next position', async () => {
-    const analyses = rawRecords(5_000, (index) => ({
-      citationPublicationYear: index === 4_321 ? 2_005 : 1_999,
-    }));
-    const { fake, page, walk } = setUp('petdb', { analyses }, from2005);
+    const analyses = rawRecords(5_000, (index) => (index === 4_321 ? INSIDE : OUTSIDE));
+    const { fake, page, walk } = setUp('petdb', { analyses }, IN_CIRCLE);
     const first = await page(10);
     expect(first).toMatchObject({
       analyses: [],
       analysesRead: 2_000,
-      next: { query: 0, after: hexId(2_000) },
-      filteredHere: ['year_from', 'year_to'],
+      next: { after: hexId(2_000) },
+      filteredHere: ['near'],
     });
     expect(fake.searches().map(({ size }) => size)).toEqual(['500', '500', '500', '500']);
     const pages = await walk(10);
@@ -280,26 +256,6 @@ describe('pages with filters applied here', () => {
       [0, 2_000],
       [0, 2_000],
       [1, 1_000],
-    ]);
-  });
-
-  it('go on to the next query, and read at most 2,000 over all of them', async () => {
-    const { fake, page } = setUp(
-      'petdb',
-      { analyses: rawRecords(700, () => ({ citationPublicationYear: 1_999 })) },
-      { ...from2005, samples: samples('a', 'b', 'c') },
-    );
-    const { analysesRead, next } = await page(10);
-    expect(analysesRead).toBe(2_000);
-    expect(next).toEqual({ query: 2, after: hexId(600) });
-    // 700 in each query: 500 and 200, 500 and 200, then the 600 that are left of the 2,000.
-    expect(fake.searches().map(({ sample, size }) => [sample, size])).toEqual([
-      ['id::a', '500'],
-      ['id::a', '500'],
-      ['id::b', '500'],
-      ['id::b', '500'],
-      ['id::c', '500'],
-      ['id::c', '100'],
     ]);
   });
 
@@ -319,7 +275,9 @@ describe('records that cannot be read', () => {
   /** Made up: an analysis without its list of values. */
   const spoiled = (record: RawRecord): RawRecord => ({ ...record, variables: null });
   const withSpoiled = (count: number, ...places: number[]) =>
-    rawRecords(count).map((record, index) => (places.includes(index) ? spoiled(record) : record));
+    rawRecords(count, () => INSIDE).map((record, index) =>
+      places.includes(index) ? spoiled(record) : record,
+    );
   const readable = (count: number, ...places: number[]) =>
     rawRecords(count).flatMap(({ batchId }, index) => (places.includes(index) ? [] : [batchId]));
 
@@ -338,11 +296,7 @@ describe('records that cannot be read', () => {
     'are counted once when filters are applied here too, %d at a time',
     async (limit) => {
       // One spoiled record among 60. Whatever page it is on, only that page may count it.
-      const { walk } = setUp(
-        'petdb',
-        { analyses: withSpoiled(60, 40) },
-        { years: { from: 1_999, to: 2_001 } },
-      );
+      const { walk } = setUp('petdb', { analyses: withSpoiled(60, 40) }, IN_CIRCLE);
       const pages = await walk(limit);
       expect(idsOf(...pages)).toEqual(readable(60, 40));
       expect(readOf(pages)).toBe(59);
@@ -354,34 +308,25 @@ describe('records that cannot be read', () => {
 describe('a position', () => {
   it('is sent on as it is, since the database keeps the order', async () => {
     const { fake, page } = setUp('petdb', { analyses: rawRecords(5) });
-    expect(idsOf(await page(10, { query: 0, after: hexId(3) }))).toEqual([hexId(4), hexId(5)]);
+    expect(idsOf(await page(10, { after: hexId(3) }))).toEqual([hexId(4), hexId(5)]);
     expect(fake.searches()[0]?.afterKey).toBe(hexId(3));
   });
-
-  it.each([1, 7, -1, 0.5, Number.NaN])(
-    'in a query that the filters do not have fails, and nothing is searched: %d',
-    async (index) => {
-      const { fake, outcome } = setUp('petdb', { analyses: rawRecords(5) });
-      expect((await outcome(10, { query: index })).error).toBeInstanceOf(Error);
-      expect(fake.searches()).toEqual([]);
-    },
-  );
 });
 
 describe('a page that runs out of time', () => {
-  const nothingYet = { years: { from: 2_010 } };
+  const analyses = rawRecords(5_000, () => OUTSIDE);
 
   it('comes back short, with the position to go on from', async () => {
     const { fake, page } = setUp(
       'petdb',
-      { analyses: rawRecords(5_000), search: (body) => answerAfter(16_000, body) },
-      nothingYet,
+      { analyses, search: (body) => answerAfter(16_000, body) },
+      IN_CIRCLE,
     );
     // Two requests end at about 33 s, and the 17 s left are less than 1.5 × 16.
     expect(await page(10)).toMatchObject({
       analyses: [],
       analysesRead: 1_000,
-      next: { query: 0, after: hexId(1_000) },
+      next: { after: hexId(1_000) },
     });
     expect(fake.searches()).toHaveLength(2);
   });
@@ -389,14 +334,11 @@ describe('a page that runs out of time', () => {
   it('comes back short when a later request is never answered', async () => {
     const { outcome } = setUp(
       'petdb',
-      {
-        analyses: rawRecords(5_000),
-        search: (body, index) => (index === 0 ? body : hangs),
-      },
-      nothingYet,
+      { analyses, search: (body, index) => (index === 0 ? body : hangs) },
+      IN_CIRCLE,
     );
     const { at, value } = await outcome(10);
-    expect(value).toMatchObject({ analysesRead: 500, next: { query: 0, after: hexId(500) } });
+    expect(value).toMatchObject({ analysesRead: 500, next: { after: hexId(500) } });
     expect(at).toBeLessThanOrEqual(50_000);
   });
 
@@ -408,11 +350,8 @@ describe('a page that runs out of time', () => {
   it('fails when a later request finds the database unavailable', async () => {
     const { outcome } = setUp(
       'petdb',
-      {
-        analyses: rawRecords(5_000),
-        search: (body, index) => (index === 0 ? body : status(503)),
-      },
-      nothingYet,
+      { analyses, search: (body, index) => (index === 0 ? body : status(503)) },
+      IN_CIRCLE,
     );
     expect((await outcome(10)).error).toMatchObject({ code: JsonRpcErrorCode.ServiceUnavailable });
   });

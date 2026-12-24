@@ -4,7 +4,7 @@
  * @module tests/services/vocabulary/vocabulary-service
  */
 
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createEarthchemClient,
@@ -49,7 +49,7 @@ function counts(values: Readonly<Record<string, number>>): Response {
   return json({ status: 'success', data });
 }
 
-const inYear = (publicationYear: number): SearchFilters => ({ publicationYear });
+const inYear = (year: number): SearchFilters => ({ publicationYears: { from: year, to: year } });
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-23T12:00:00Z') });
@@ -66,7 +66,7 @@ describe('a whole vocabulary', () => {
     const network = installFakeNetwork();
     network.otherwise(() => json(recordedText('petdb-vocabularies-tectonicsettings')));
     const service = serviceFor('petdb');
-    const read = () => finish(() => service.nodes('tectonicSettings', [], makeCall()));
+    const read = () => finish(() => service.nodes('tectonicSettings', {}, makeCall()));
 
     // 31 names on record, with seamount, ophiolite, and oceanic plateau each in two cases.
     expect((await read()).value).toHaveLength(28);
@@ -78,21 +78,13 @@ describe('a whole vocabulary', () => {
     expect(network.requests).toHaveLength(2);
   });
 
-  it('is the same one for an empty scope and for none', async () => {
-    const network = installFakeNetwork(counts({ RIFT: 1 }));
-    const service = serviceFor('petdb');
-    await finish(() => service.nodes('tectonicSettings', [], makeCall()));
-    await finish(() => service.nodes('tectonicSettings', [{}], makeCall()));
-    expect(network.requests).toHaveLength(1);
-  });
-
   it('is separate for each field and each database', async () => {
     const network = installFakeNetwork();
     network.otherwise(({ url }) => counts({ [url.hostname]: 1 }));
     const [petdb, astromat] = [serviceFor('petdb'), serviceFor('astromat')];
-    await finish(() => petdb.nodes('authors', [], makeCall()));
-    await finish(() => petdb.nodes('laboratories', [], makeCall()));
-    const { value } = await finish(() => astromat.nodes('authors', [], makeCall()));
+    await finish(() => petdb.nodes('authors', {}, makeCall()));
+    await finish(() => petdb.nodes('laboratories', {}, makeCall()));
+    const { value } = await finish(() => astromat.nodes('authors', {}, makeCall()));
     expect(value?.map(({ path }) => path[0])).toEqual(['api.astromat.org']);
     expect(network.requests.map(({ url }) => url.pathname)).toEqual([
       '/v5/vocabularies/authors',
@@ -104,7 +96,7 @@ describe('a whole vocabulary', () => {
   it('is read again after a failure, which is not kept', async () => {
     const network = installFakeNetwork(status(404), counts({ RIFT: 1 }));
     const service = serviceFor('petdb');
-    const read = () => finish(() => service.nodes('tectonicSettings', [], makeCall()));
+    const read = () => finish(() => service.nodes('tectonicSettings', {}, makeCall()));
     expect((await read()).error).toBeDefined();
     expect((await read()).value).toHaveLength(1);
     expect(network.requests).toHaveLength(2);
@@ -132,7 +124,7 @@ describe('a vocabulary under filters', () => {
     const network = installFakeNetwork();
     network.otherwise(() => counts({ RIFT: 1 }));
     const service = serviceFor('petdb');
-    const read = () => finish(() => service.nodes('tectonicSettings', [inYear(1999)], makeCall()));
+    const read = () => finish(() => service.nodes('tectonicSettings', inYear(1999), makeCall()));
     await read();
     await vi.advanceTimersByTimeAsync(HOUR_MS - 60_000);
     await read();
@@ -145,10 +137,13 @@ describe('a vocabulary under filters', () => {
   it('never stands in for the whole one', async () => {
     const network = installFakeNetwork(counts({ RIFT: 1 }), counts({ RIFT: 50, TRENCH: 2 }));
     const service = serviceFor('petdb');
-    await finish(() => service.nodes('tectonicSettings', [inYear(1999)], makeCall()));
-    const { value } = await finish(() => service.nodes('tectonicSettings', [], makeCall()));
+    await finish(() => service.nodes('tectonicSettings', inYear(1999), makeCall()));
+    const { value } = await finish(() => service.nodes('tectonicSettings', {}, makeCall()));
     expect(value).toHaveLength(2);
-    expect(network.requests[0]?.parameters).toEqual({ publicationYears: '1999', size: '9999' });
+    expect(network.requests[0]?.parameters).toEqual({
+      publicationYears: '1999||1999',
+      size: '9999',
+    });
     expect(network.requests[1]?.parameters).toEqual({ size: '9999' });
   });
 
@@ -156,11 +151,11 @@ describe('a vocabulary under filters', () => {
     const network = installFakeNetwork(counts({ RIFT: 1 }));
     const service = serviceFor('petdb');
     const scopes: SearchFilters[] = [
-      { authors: ['Doe, J.', 'Roe, R.'], publicationYear: 1999 },
-      { publicationYear: 1999, authors: ['Roe, R.', 'Doe, J.'] },
+      { authors: ['Doe, J.', 'Roe, R.'], ...inYear(1999) },
+      { ...inYear(1999), authors: ['Roe, R.', 'Doe, J.'] },
     ];
     for (const scope of scopes) {
-      const { value } = await finish(() => service.nodes('tectonicSettings', [scope], makeCall()));
+      const { value } = await finish(() => service.nodes('tectonicSettings', scope, makeCall()));
       expect(value).toHaveLength(1);
     }
     expect(network.requests).toHaveLength(1);
@@ -169,9 +164,9 @@ describe('a vocabulary under filters', () => {
   it('is another for filters with another value', async () => {
     const network = installFakeNetwork(counts({ RIFT: 1 }), counts({ RIFT: 2 }));
     const service = serviceFor('petdb');
-    await finish(() => service.nodes('tectonicSettings', [inYear(1999)], makeCall()));
+    await finish(() => service.nodes('tectonicSettings', inYear(1999), makeCall()));
     const { value } = await finish(() =>
-      service.nodes('tectonicSettings', [inYear(2000)], makeCall()),
+      service.nodes('tectonicSettings', inYear(2000), makeCall()),
     );
     expect(value?.[0]?.approxValues).toBe(2);
     expect(network.requests).toHaveLength(2);
@@ -180,7 +175,7 @@ describe('a vocabulary under filters', () => {
   it('can have no names at all', async () => {
     installFakeNetwork(json(recordedText('petdb-search-empty')));
     const service = serviceFor('petdb');
-    const { value } = await finish(() => service.nodes('authors', [inYear(1800)], makeCall()));
+    const { value } = await finish(() => service.nodes('authors', inYear(1800), makeCall()));
     expect(value).toEqual([]);
   });
 
@@ -189,8 +184,7 @@ describe('a vocabulary under filters', () => {
     const network = installFakeNetwork();
     network.otherwise(() => counts(names));
     const service = serviceFor('petdb');
-    const read = (year: number) =>
-      finish(() => service.nodes('authors', [inYear(year)], makeCall()));
+    const read = (year: number) => finish(() => service.nodes('authors', inYear(year), makeCall()));
     for (let year = 1; year <= 29; year++) await read(year);
     await read(1);
     expect(network.requests).toHaveLength(29);
@@ -207,70 +201,24 @@ describe('a vocabulary under filters', () => {
     network.otherwise(() => counts({ RIFT: 1 }));
     const service = serviceFor('petdb');
     const read = (year: number) =>
-      finish(() => service.nodes('tectonicSettings', [inYear(year)], makeCall()));
+      finish(() => service.nodes('tectonicSettings', inYear(year), makeCall()));
     for (let year = 1; year <= 300; year++) await read(year);
     await read(1);
     expect(network.requests).toHaveLength(300);
   });
 });
 
-describe('a vocabulary under several sets of filters', () => {
-  it('adds the counts up by name', async () => {
-    const network = installFakeNetwork(
-      counts({ RIFT: 3, SEAMOUNT: 10 }),
-      counts({ RIFT: 4, Seamount: 5, TRENCH: 1 }),
-    );
-    const service = serviceFor('petdb');
+describe('names on record in two cases', () => {
+  it('are one, with both spellings and their counts added up', async () => {
+    installFakeNetwork(counts({ RIFT: 3, SEAMOUNT: 10, Seamount: 5 }));
     const { value } = await finish(() =>
-      service.nodes('tectonicSettings', [inYear(1999), inYear(2000)], makeCall()),
+      serviceFor('petdb').nodes('tectonicSettings', {}, makeCall()),
     );
     expect(value?.map(({ approxValues, path }) => [path[0], approxValues])).toEqual([
-      ['RIFT', 7],
+      ['RIFT', 3],
       ['SEAMOUNT', 15],
-      ['TRENCH', 1],
     ]);
-    expect(value?.[0]?.spellings).toEqual([['RIFT']]);
     expect(value?.[1]?.spellings).toEqual([['SEAMOUNT'], ['Seamount']]);
-    expect(network.requests).toHaveLength(2);
-  });
-
-  it('adds up a nested one at every level', async () => {
-    const part = (values: number) => ({
-      name: 'MAJ',
-      docCount: values,
-      subValues: [{ name: 'MgO', docCount: values }],
-    });
-    installFakeNetwork(
-      json({ status: 'success', data: [part(2)] }),
-      json({ status: 'success', data: [part(5)] }),
-    );
-    const { value } = await finish(() =>
-      serviceFor('petdb').nodes('variables', [inYear(1), inYear(2)], makeCall()),
-    );
-    expect(value?.map(({ approxValues, path }) => [path, approxValues])).toEqual([
-      [['MAJ'], 7],
-      [['MAJ', 'MgO'], 7],
-    ]);
-  });
-
-  it('asks only for the sets it has not read, and leaves those it has as they were', async () => {
-    const network = installFakeNetwork(counts({ RIFT: 3 }), counts({ RIFT: 4 }));
-    const service = serviceFor('petdb');
-    const read = (...years: number[]) =>
-      finish(() => service.nodes('tectonicSettings', years.map(inYear), makeCall()));
-    await read(1999);
-    expect((await read(1999, 2000)).value?.[0]?.approxValues).toBe(7);
-    expect((await read(1999)).value?.[0]?.approxValues).toBe(3);
-    expect(network.requests).toHaveLength(2);
-  });
-
-  it('fails as a whole when one of them does', async () => {
-    const network = installFakeNetwork(counts({ RIFT: 3 }), status(404));
-    const { error } = await finish(() =>
-      serviceFor('petdb').nodes('tectonicSettings', [inYear(1), inYear(2)], makeCall()),
-    );
-    expect(error).toBeInstanceOf(McpError);
-    expect(network.requests).toHaveLength(2);
   });
 });
 
@@ -296,9 +244,9 @@ describe('callers that wait for one vocabulary', () => {
     const service = serviceFor('petdb');
     const leaver = new AbortController();
     const first = watch(() =>
-      service.nodes('tectonicSettings', [], makeCall({ signal: leaver.signal })),
+      service.nodes('tectonicSettings', {}, makeCall({ signal: leaver.signal })),
     );
-    const second = watch(() => service.nodes('tectonicSettings', [], makeCall()));
+    const second = watch(() => service.nodes('tectonicSettings', {}, makeCall()));
     await vi.advanceTimersByTimeAsync(2_000);
     leaver.abort(reason);
     await vi.advanceTimersByTimeAsync(0);
@@ -315,14 +263,14 @@ describe('callers that wait for one vocabulary', () => {
     const service = serviceFor('petdb');
     const leavers = [new AbortController(), new AbortController()];
     const waiting = leavers.map(({ signal }) =>
-      watch(() => service.nodes('tectonicSettings', [], makeCall({ signal }))),
+      watch(() => service.nodes('tectonicSettings', {}, makeCall({ signal }))),
     );
     await vi.advanceTimersByTimeAsync(2_000);
     for (const leaver of leavers) leaver.abort(reason);
     await vi.advanceTimersByTimeAsync(0);
     for (const { outcome } of waiting) expect((await outcome).error).toBe(reason);
     expect(network.requests[0]?.signal.aborted).toBe(true);
-    const { value } = await finish(() => service.nodes('tectonicSettings', [], makeCall()));
+    const { value } = await finish(() => service.nodes('tectonicSettings', {}, makeCall()));
     expect(value).toHaveLength(1);
     expect(network.requests).toHaveLength(2);
   });

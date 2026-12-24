@@ -55,6 +55,7 @@ export const TERM_FILTERS = [
   'expeditions',
   'authors',
   'laboratories',
+  'methods',
 ] as const;
 
 /** A filter whose values are vocabulary names. */
@@ -113,6 +114,9 @@ export type Area =
       /** The ring as given, closed or not. */
       readonly points: readonly Position[];
     };
+
+/** The first and last year a caller can give. They stand in for a bound that is left out. */
+export const YEAR_LIMITS = { from: 1800, to: 2100 } as const;
 
 /** Publication years, inclusive. At least one bound is set. */
 export type YearRange =
@@ -228,6 +232,12 @@ export interface ResolvedPublication {
   readonly input: string;
 }
 
+/** A paper matched by an `authors` filter that routes through `citation=`. */
+export interface AuthorCitation {
+  readonly citationNumber: number;
+  readonly year?: number;
+}
+
 /** A name close to a selected one that was not used. */
 export interface SimilarTerm {
   readonly approxValues: number;
@@ -242,8 +252,16 @@ export interface SimilarTerm {
  */
 export interface ResolvedQuery {
   readonly area?: Area;
+  /**
+   * Papers matched by `terms.authors` when the database can't take those author names in `authors=`.
+   * Present (possibly empty) iff `authors` routes through `citation=`; absent otherwise. Narrowed
+   * against `publications` and `years` at plan time.
+   */
+  readonly authorCitations?: readonly AuthorCitation[];
   readonly database: DatabaseId;
   readonly material: ResolvedMaterial;
+  /** Method codes corresponding to `terms.methods`, populated when `/citations` was consulted. */
+  readonly methodCodes?: readonly string[];
   readonly publications: readonly ResolvedPublication[];
   /** Part of a sample name, matched ignoring case. */
   readonly sampleName?: string;
@@ -272,6 +290,7 @@ export const LISTED_TERM_FIELDS = [
   'expeditions',
   'authors',
   'laboratories',
+  'methods',
   'publication_years',
 ] as const;
 
@@ -318,6 +337,8 @@ interface MeasurementBase {
   readonly laboratory?: string;
   /** Method code, from the value. Placeholders are absent. */
   readonly method?: string;
+  /** Full method name, from the value. Placeholders are absent. */
+  readonly methodName?: string;
   /**
    * ID of the earlier analysis this one reprints, set when that analysis, or an earlier reprint of
    * it, already holds the variable. Statistics and sample values leave such a measurement out.
@@ -436,6 +457,12 @@ export interface ReducedAnalysis {
   readonly database: DatabaseId;
   /** Compilation the record came from: `PetDB`, `MetBase`. */
   readonly dataSource?: string;
+  /** Crystal type on mineral analyses, as recorded: `PC`, `XC`, `GM`, `PHENOCRYST`, `GROUNDMASS`. */
+  readonly grain?: string;
+  /** Whether an inclusion was rehomogenized. True or false only where the record says so. */
+  readonly heated?: boolean;
+  /** Inclusion size as free text, as recorded. */
+  readonly inclusionSize?: string;
   /** True or false only where the record says so. "Cannot be averaged" and unlisted codes are absent. */
   readonly isAverage?: boolean;
   readonly material: AnalyzedMaterial;
@@ -444,6 +471,8 @@ export interface ReducedAnalysis {
    * repeats inside the analysis as one. From a page: every matching value as recorded.
    */
   readonly measurements: readonly Measurement[];
+  /** Mineral size as free text, as recorded. */
+  readonly mineralSize?: string;
   /** Absent when the record names no paper. */
   readonly publication?: PublicationRef;
   /** Upstream name of the material: `WHOLE ROCK`. */
@@ -452,10 +481,14 @@ export interface ReducedAnalysis {
   readonly repeatsAnalysis?: string;
   /** Number of replicates, as recorded. */
   readonly replicates?: string;
+  /** Crystal position on Astromat mineral and inclusion analyses, as recorded: `Rim`, `Core`. */
+  readonly rimCore?: string;
   readonly sample: AnalysisSample;
   readonly spot?: string;
   /** `rock`, or the mineral, component, or inclusion in capitals: `OLIVINE`, `GLASS inclusion in PLAG`. */
   readonly substance: string;
+  /** Rehomogenization temperature paired with `heated`, as recorded. */
+  readonly temperature?: string;
   /** Values the record holds, whichever were requested. */
   readonly valueCount: number;
 }
@@ -523,8 +556,6 @@ export interface ScanResult {
 export interface PagePosition {
   /** ID of the last analysis returned or passed over. Absent at the start of a query. */
   readonly after?: string;
-  /** Index into the plan's upstream queries. */
-  readonly query: number;
 }
 
 /** What `DatabaseSource.page` reads. */
@@ -541,7 +572,7 @@ export interface AnalysisPage {
   readonly filteredHere: readonly FilterName[];
   /** Records left out because they couldn't be read. Not in `analysesRead`. */
   readonly malformed: number;
-  /** Over all the plan's queries that were asked, approximate. */
+  /** The database's own count for the whole query, which is approximate. */
   readonly matchingApprox: number;
   /** Set exactly when more may follow. */
   readonly next?: PagePosition;
@@ -671,13 +702,29 @@ export interface Publication extends PublicationRef {
   readonly volume?: string;
 }
 
+/** Analytical method code ↔ name pairs seen in one database's publication rows. */
+export interface MethodCatalogEntry {
+  /** Method codes observed for this name, most frequent first. */
+  readonly codes: readonly string[];
+  /** Citation rows referencing this method name. */
+  readonly count: number;
+  /** Full method name as recorded, trimmed with single spaces. */
+  readonly name: string;
+  /** Every raw upstream spelling of `name`, byte for byte. */
+  readonly spellings: readonly [string, ...string[]];
+}
+
 /** Every paper in one database, with the lookups the tools need. */
 export interface PublicationIndex {
+  /** Citation numbers by umlaut-preserving bare form of each decoded author name. */
+  readonly byAuthor: ReadonlyMap<string, readonly number[]>;
   readonly byCitationNumber: ReadonlyMap<number, Publication>;
   /** Citation numbers by normalized DOI. */
   readonly byDoi: ReadonlyMap<string, readonly number[]>;
   /** Citation numbers by exact upstream title, the key that joins scoped title counts. */
   readonly byTitle: ReadonlyMap<string, readonly number[]>;
+  /** Named analytical methods with their observed codes, derived from `/citations`. */
+  readonly methods: readonly MethodCatalogEntry[];
 }
 
 /** How a paper measured one dataset. Third-party text. */
@@ -722,14 +769,17 @@ export interface DatabaseSource {
   /** Method notes of one paper, by `PublicationRef.citationId`. Empty when it has none. */
   methodNotes(citationId: string, call: Call): Promise<readonly MethodNote[]>;
 
-  /**
-   * Reads one page of analyses in the database's order. Reprints aren't marked.
-   * @throws `invalid_cursor` for a position in a request that the query doesn't have
-   */
+  /** Reads one page of analyses in the database's order. Reprints aren't marked. */
   page(query: ResolvedQuery, request: PageRequest, call: Call): Promise<AnalysisPage>;
 
   /** Every paper in the database. The first call in 24 hours takes about 15 seconds. */
   publications(call: Call): Promise<PublicationIndex>;
+
+  /**
+   * Checks that this database can list `field`, synchronously before any upstream work runs.
+   * @throws `unsupported_filter`
+   */
+  requireTermField(field: TermField): void;
 
   /**
    * Looks up every name in the filters. Of analyses, only those of a PetDB sample given by name are
@@ -760,8 +810,8 @@ export interface DatabaseSource {
   /**
    * Lists a vocabulary with counts, unordered: for the whole database, or under a scope. An area
    * counts its bounding box.
-   * @throws `unsupported_filter` when the scope holds a year range or a variable whose code has
-   * square brackets, since neither can be checked on a count
+   * @throws `unsupported_filter` when the scope holds a variable whose code has square brackets, since
+   * only its whole group can be counted
    */
   terms(field: TermField, scope: ResolvedQuery | undefined, call: Call): Promise<readonly Term[]>;
   /** Filters this database has no data for. `resolve` refuses them. */

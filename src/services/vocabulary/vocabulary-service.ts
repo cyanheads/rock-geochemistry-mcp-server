@@ -15,12 +15,14 @@ import {
   tooManyVariables,
   unknownTerm,
 } from '../errors.js';
-import { mostValuesFirst } from '../measurements/order.js';
+import { getOrAdd, mostValuesFirst } from '../measurements/order.js';
+import { withoutPlaceholder } from '../measurements/values.js';
 import { nodeName, nodePath } from '../resolved-query.js';
 import { createSharedCache } from '../shared-cache.js';
 import type {
   Call,
   DatabaseId,
+  MethodCatalogEntry,
   ResolvedTerm,
   ResolvedVariable,
   SimilarTerm,
@@ -29,20 +31,29 @@ import type {
   TermFilter,
   VocabularyNode,
 } from '../types.js';
-import { familyForm, matchAuthor } from './author-matching.js';
-import { exactForm, looseForm, plainWords, tidySpaces } from './name-folding.js';
+import { familyForms, matchAuthor, matchedAuthorFamilies } from './author-matching.js';
+import { bareForm, closest, exactForm, looseForm, plainWords, tidySpaces } from './name-folding.js';
+import { areOnePlace, withSamePlaces } from './place-names.js';
 import { namesMeant, otherSettings } from './term-aliases.js';
 import {
+  byWords,
   type IndexedNode,
   indexNodes,
   isAbove,
   type MatchedNodes,
   MIN_PARTIAL_LENGTH,
+  matched,
   matchTerm,
   nearestNames,
+  type TermMatch,
 } from './term-matching.js';
 import { type CatalogVariable, catalogVariables } from './variable-catalog.js';
-import { matchVariable, nearestVariables, similarVariables } from './variable-matching.js';
+import {
+  inputsOfRatio,
+  matchVariable,
+  nearestVariables,
+  similarVariables,
+} from './variable-matching.js';
 
 /** A filter whose values `resolveTerms` looks up. */
 export type NamedFilter = TermFilter | 'components' | 'minerals';
@@ -82,13 +93,12 @@ export interface VocabularyService {
    * A vocabulary as nodes, every level of a nested one in the same list, nodes that differ only in
    * case or spaces merged. Kept for 24 hours whole, and for an hour under filters.
    *
-   * @param scopes - Filters to count under, one request each, with counts added up by node. An empty
-   * list reads the whole database.
+   * @param scope - Filters to count under. `{}` for the whole database.
    * @throws `upstream_busy`, `ServiceUnavailable`, `Timeout`
    */
   nodes(
     field: VocabularyField,
-    scopes: readonly SearchFilters[],
+    scope: SearchFilters,
     call: Call,
   ): Promise<readonly VocabularyNode[]>;
 
@@ -117,7 +127,7 @@ const HOUR_MS = 3_600_000;
 /** Above the number of vocabularies a database has, so only age removes one. */
 const MAX_WHOLE_VOCABULARIES = 14;
 
-/** Names kept over a database's vocabularies under filters. A name takes about 0.3 KB, as measured. */
+/** Names kept over a database's vocabularies under filters. A name takes about 0.3 KB. */
 const MAX_SCOPED_NODES = 150_000;
 
 /** Characters of a key that take about the space of one name. */
@@ -129,6 +139,7 @@ const VOCABULARY_FIELDS: Readonly<Record<NamedFilter, VocabularyField>> = {
   expeditions: 'expeditions',
   features: 'geoFeatures',
   laboratories: 'laboratories',
+  methods: 'methods',
   minerals: 'analysisTypes',
   sample_types: 'taxons',
   tectonic_settings: 'tectonicSettings',
@@ -158,37 +169,26 @@ export function createVocabularyService(client: EarthchemClient): VocabularyServ
     weigh: (nodes, key) => nodes.length + Math.ceil(key.length / KEY_CHARACTERS_PER_NODE),
   });
 
-  function readNodes(
-    field: VocabularyField,
-    scope: SearchFilters,
-    call: Call,
-  ): Promise<readonly VocabularyNode[]> {
-    const cache = Object.keys(scope).length === 0 ? whole : scoped;
-    return cache.get(scopeKey(field, scope), call, async (shared) =>
-      toNodes(await client.vocabulary(field, scope, shared)),
-    );
-  }
-
   const service: VocabularyService = {
-    async nodes(field, scopes, call) {
-      const [scope = {}, ...others] = scopes;
-      if (others.length === 0) return readNodes(field, scope, call);
-      const counted = await Promise.all(scopes.map((each) => readNodes(field, each, call)));
-      return mergeNodes(counted.flat());
+    nodes(field, scope, call) {
+      const cache = Object.keys(scope).length === 0 ? whole : scoped;
+      return cache.get(scopeKey(field, scope), call, async (shared) =>
+        toNodes(await client.vocabulary(field, scope, shared)),
+      );
     },
 
     async resolveTerms(filter, inputs, call) {
-      const nodes = await service.nodes(VOCABULARY_FIELDS[filter], [], call);
+      const nodes = await service.nodes(VOCABULARY_FIELDS[filter], {}, call);
       return resolveTerms(filter, inputs, { database, nodes: selectable(filter, database, nodes) });
     },
 
     async resolveVariables(inputs, call) {
-      const nodes = await service.nodes('variables', [], call);
+      const nodes = await service.nodes('variables', {}, call);
       return resolveVariables(inputs, { database, nodes });
     },
 
     async variableNamer(call) {
-      return catalogVariables(await service.nodes('variables', [], call)).nameOf;
+      return catalogVariables(await service.nodes('variables', {}, call)).nameOf;
     },
   };
   return service;
@@ -206,28 +206,6 @@ function selectable(
 
 function mineralNodes(nodes: readonly VocabularyNode[]): VocabularyNode[] {
   return nodes.filter(({ path }) => path.length === 2 && path[0] === 'mineral');
-}
-
-/** Adds up nodes that have the same path. The first one's path is the one shown. */
-function mergeNodes(nodes: Iterable<VocabularyNode>): VocabularyNode[] {
-  const merged = new Map<string, VocabularyNode>();
-  for (const node of nodes) {
-    const key = JSON.stringify(node.path.map(exactForm));
-    const known = merged.get(key);
-    if (!known) {
-      merged.set(key, node);
-      continue;
-    }
-    const spelled = new Set(known.spellings.map((spelling) => JSON.stringify(spelling)));
-    const added = node.spellings.filter((spelling) => !spelled.has(JSON.stringify(spelling)));
-    merged.set(key, {
-      approxValues: known.approxValues + node.approxValues,
-      isBranch: known.isBranch || node.isBranch,
-      path: known.path,
-      spellings: [...known.spellings, ...added],
-    });
-  }
-  return [...merged.values()];
 }
 
 function* flatten(
@@ -248,10 +226,27 @@ function* flatten(
 
 /**
  * Flattens a vocabulary's entries into nodes. Names that differ only in case or in spaces are one
- * node with several spellings, counts added.
+ * node with several spellings, counts added. It shows the first spelling's path.
  */
 export function toNodes(entries: readonly VocabularyEntry[]): VocabularyNode[] {
-  return mergeNodes(flatten(entries));
+  const merged = new Map<string, VocabularyNode>();
+  for (const node of flatten(entries)) {
+    const key = JSON.stringify(node.path.map(exactForm));
+    const known = merged.get(key);
+    if (!known) {
+      merged.set(key, node);
+      continue;
+    }
+    const spelled = new Set(known.spellings.map((spelling) => JSON.stringify(spelling)));
+    const added = node.spellings.filter((spelling) => !spelled.has(JSON.stringify(spelling)));
+    merged.set(key, {
+      approxValues: known.approxValues + node.approxValues,
+      isBranch: known.isBranch || node.isBranch,
+      path: known.path,
+      spellings: [...known.spellings, ...added],
+    });
+  }
+  return [...merged.values()];
 }
 
 /** Most names one filter may hold. */
@@ -262,6 +257,16 @@ const MAX_CANDIDATES = 25;
 
 const MAX_NEAREST = 5;
 const MAX_SIMILAR = 5;
+
+/**
+ * Most names of a vocabulary that an `unknown_term` error lists in full. PetDB's 28 tectonic settings
+ * and Astromat's 12 expeditions and 18 components fit, and every other vocabulary has over 100 names.
+ */
+const MAX_WHOLE_LIST = 40;
+
+/** Recovery for a place PetDB has no name for. Its samples are still found by where they are. */
+const AREA_INSTEAD =
+  'Call rockchem_list_terms with field features and part of the name as query, or leave features out and set near or bbox to the coordinates of the place. Lunar samples and meteorites need database astromat.';
 
 /** Filters and fields whose names have a path. */
 const NESTED: ReadonlySet<string> = new Set([
@@ -277,12 +282,12 @@ const NESTED: ReadonlySet<string> = new Set([
  * first.
  *
  * A feature type such as `VOLCANIC_ARC` stands for every name under it, because the API selects
- * features by name only.
+ * features by name only. A place on record under two names of one type is selected under both.
  *
  * @param filter - Names the filter in errors and in `similar`. For `minerals` and `components` the
  * nodes are those of `analysisTypes` that the filter can select.
- * @throws `unknown_term` with up to five nearest names, or `ambiguous_term` with the names that
- * matched, also when the filter would hold more than 100 names.
+ * @throws `unknown_term` with up to five nearest names, or with every name of a vocabulary of up to 40.
+ * `ambiguous_term` with the names that matched, also when the filter would hold more than 100 names.
  */
 export function resolveTerms(
   filter: NamedFilter,
@@ -306,27 +311,43 @@ export function resolveTerms(
   }
 
   function unknown(input: string) {
-    const settings = otherSettings(database, filter, input);
-    if (settings !== undefined) {
-      const hint = `Set ${settings}, then call this tool again.`;
+    const other = otherSettings(database, filter, input);
+    if (other !== undefined) {
+      const base = `Set ${other.settings}, then call this tool again.`;
+      const hint = other.note === undefined ? base : `${base} ${other.note}`;
       return unknownTerm({ database, field: filter, hint, input });
     }
-    const nearest = nearestNames(input, index, MAX_NEAREST).map(([{ name, node }, ...sharing]) =>
+    const areAllListed = index.length <= MAX_WHOLE_LIST;
+    const count = areAllListed ? index.length : MAX_NEAREST;
+    const nearest = nearestNames(input, index, count).map(([{ name, node }, ...sharing]) =>
       // A name that several nodes share selects them all, so no one path stands for it.
       sharing.length > 0
         ? { term: name, approxValues: node.approxValues }
         : toCandidate(node, name),
     );
-    return unknownTerm({ database, field: filter, input, nearest });
+    // Only PetDB has coordinates to search by.
+    const hasAreas = filter === 'features' && database === 'petdb';
+    return unknownTerm({
+      areAllListed,
+      database,
+      field: filter,
+      input,
+      nearest,
+      ...(hasAreas && { hint: AREA_INSTEAD }),
+    });
   }
 
   function lookUp(input: string): { isNarrower: boolean; nodes: MatchedNodes } {
     const match =
       (filter === 'authors' ? matchAuthor(input, index) : undefined) ??
-      matchTerm(input, index, namesMeant(filter, input));
+      matchTerm(input, index, namesMeant(filter, input), {
+        foldUmlauts: filter === 'laboratories',
+      });
     if (match.outcome === 'none') throw unknown(input);
-    if (match.outcome === 'found') {
-      return { isNarrower: match.isNarrower ?? false, nodes: match.nodes };
+    const isPlace = filter === 'features';
+    if (match.outcome === 'found' || (isPlace && areOnePlace(match.nodes))) {
+      const nodes = isPlace ? withSamePlaces(match.nodes, index) : match.nodes;
+      return { isNarrower: match.isNarrower ?? false, nodes };
     }
     throw ambiguous(
       input,
@@ -357,10 +378,20 @@ function isPart(part: string, whole: string): boolean {
   return part.length >= MIN_PARTIAL_LENGTH && whole.includes(part);
 }
 
+/** Whether a name goes on from one of its words as the part does: `LAU` in `CENTRAL LAU`, not `KOOLAU`. */
+function startsAtWord(part: string, name: string): boolean {
+  const words = plainWords(name);
+  return (
+    part.length >= MIN_PARTIAL_LENGTH &&
+    words.some((_, start) => words.slice(start).join('').startsWith(part))
+  );
+}
+
 /**
  * Names close to the selected ones that weren't selected: those that contain a selected name, those
  * whose words are all in a selected name, and those that contain what the caller wrote where the name
- * used says more. For authors, others with the same family name.
+ * used says more. For a common name, those with its own words, as `REGOLITH BRECCIA` for "regolith".
+ * For authors, others with the same family name.
  */
 function similarTerms(
   filter: NamedFilter,
@@ -377,18 +408,31 @@ function similarTerms(
 
   let isClose: (node: IndexedNode) => boolean;
   if (filter === 'authors') {
-    const families = new Set(selected.map(familyForm));
-    isClose = (node) => families.has(familyForm(node));
+    const families = new Set(
+      matches.flatMap(({ input, nodes }) => [...matchedAuthorFamilies(input, nodes)]),
+    );
+    isClose = (node) => familyForms(node).some((family) => families.has(family));
   } else {
     const wanted = [
       ...selected.map(({ loose }) => loose),
       ...matches.flatMap(({ input, isNarrower }) => (isNarrower ? [looseForm(input)] : [])),
     ];
     const selectedWords = selected.map(({ name }) => new Set(plainWords(name)));
-    isClose = ({ keys, loose, name }) => {
+    // What a common name says word for word, beside what it means.
+    const saidByWords = new Set(
+      matches.flatMap(({ input }) =>
+        namesMeant(filter, input).length > 0 ? byWords(input, index) : [],
+      ),
+    );
+    isClose = (node) => {
+      const { keys, loose, name } = node;
       // A feature type isn't a place, so "SUMISU RIFT" isn't close to `RIFT`.
       if (filter === 'features' && keys.length === 1) return false;
-      if (wanted.some((close) => isPart(close, loose))) return true;
+      if (saidByWords.has(node)) return true;
+      // A rock's name can end in another's, as `TRACHYBASALT` does. A place's can't.
+      const holds = (close: string) =>
+        filter === 'features' ? startsAtWord(close, name) : isPart(close, loose);
+      if (wanted.some(holds)) return true;
       // Whole words only: `RAT` isn't part of "KAAPVAAL CRATON".
       const words = plainWords(name);
       return words.length > 0 && selectedWords.some((all) => words.every((word) => all.has(word)));
@@ -401,6 +445,243 @@ function similarTerms(
     .toSorted(mostValuesFirst)
     .slice(0, MAX_SIMILAR)
     .map((node) => ({ approxValues: node.approxValues, filter, term: nodePath(node) }));
+}
+
+/** Every method input resolved, plus any method codes known from `/citations`. */
+export interface MethodResolution extends TermResolution {
+  /** Method codes unambiguously covered by the resolved methods (from `/citations`, when loaded). */
+  readonly methodCodes?: readonly string[];
+}
+
+/** Turns `/citations` method catalog entries into vocabulary nodes (used on Astromat). */
+export function methodNodesFromCatalog(entries: readonly MethodCatalogEntry[]): VocabularyNode[] {
+  return entries.map(({ count, name, spellings }) => {
+    const [first, ...rest] = spellings;
+    return {
+      approxValues: count,
+      isBranch: false,
+      path: [name],
+      spellings: [[first], ...rest.map((spelling) => [spelling])],
+    };
+  });
+}
+
+const namedMethodIndexes = new WeakMap<readonly VocabularyNode[], readonly IndexedNode[]>();
+
+/** Indexed non-placeholder method nodes, cached for as long as the vocabulary list is kept. */
+function namedMethodIndex(nodes: readonly VocabularyNode[]): readonly IndexedNode[] {
+  const known = namedMethodIndexes.get(nodes);
+  if (known) return known;
+  const index = indexNodes(
+    nodes.filter((node) => withoutPlaceholder(nodeName(node)) !== undefined),
+  );
+  namedMethodIndexes.set(nodes, index);
+  return index;
+}
+
+/** Matches a whole method name by exact, bare, or loose form (never partial/word stages). */
+function matchWholeMethodName(
+  input: string,
+  index: readonly IndexedNode[],
+): Exclude<TermMatch, { outcome: 'none' }> | undefined {
+  const exact = exactForm(input);
+  const whole = matched(
+    index.filter(({ key }) => key === exact),
+    true,
+  );
+  if (whole) return whole;
+  const bare = bareForm(input);
+  const loose = looseForm(input);
+  if (bare === '' && loose === '') return;
+  const alike = index.filter(
+    (node) => node.bare !== '' && (node.bare === bare || node.loose === loose),
+  );
+  const samePlural = alike.filter((node) => node.bare === bare);
+  const closestNodes = samePlural.length > 0 ? samePlural : alike;
+  return matched(closestNodes, new Set(closestNodes.map(({ key }) => key)).size === 1);
+}
+
+/**
+ * Whether `input` matches a named method by whole name alone (so PetDB can skip loading
+ * `/citations` when every input is already a full method name).
+ */
+export function hasWholeMethodName(input: string, nodes: readonly VocabularyNode[]): boolean {
+  return matchWholeMethodName(input, namedMethodIndex(nodes))?.outcome === 'found';
+}
+
+/**
+ * Looks up analytical method inputs against a database's method vocabulary and optional per-database
+ * `/citations` code ↔ name catalog. Exact/loose whole-name matches run first, then exact/bare code
+ * matches (so codes like `ICPMS` or `TIMS` never fall into partial-name matches like
+ * `LASER ABLATION MULTICOLLECTOR ICPMS`), then word/partial fallback.
+ *
+ * @throws `unknown_term`, `ambiguous_term`
+ */
+export function resolveMethods(
+  inputs: readonly string[],
+  vocabulary: Vocabulary,
+  catalog?: readonly MethodCatalogEntry[],
+): MethodResolution {
+  const { database } = vocabulary;
+  const index = namedMethodIndex(vocabulary.nodes);
+
+  const byExactCode = new Map<string, IndexedNode[]>();
+  const byBareCode = new Map<string, Map<string, IndexedNode[]>>();
+  const codesByNodeKey = new Map<string, string[]>();
+  const nodeByKey = new Map(index.map((entry) => [entry.key, entry]));
+
+  for (const entry of catalog ?? []) {
+    const indexed = nodeByKey.get(exactForm(entry.name));
+    if (!indexed) continue;
+    const nodeCodes = getOrAdd(codesByNodeKey, indexed.key, () => []);
+    for (const code of entry.codes) {
+      if (!nodeCodes.includes(code)) nodeCodes.push(code);
+      const exactCode = exactForm(code);
+      const exactList = getOrAdd(byExactCode, exactCode, () => []);
+      if (!exactList.includes(indexed)) exactList.push(indexed);
+
+      const bareCode = bareForm(code);
+      if (bareCode !== '') {
+        const byExact = getOrAdd(byBareCode, bareCode, () => new Map());
+        const bareList = getOrAdd(byExact, exactCode, () => []);
+        if (!bareList.includes(indexed)) bareList.push(indexed);
+      }
+    }
+  }
+
+  function toCandidate(node: VocabularyNode): TermCandidate {
+    return { term: nodeName(node), approxValues: node.approxValues };
+  }
+
+  function ambiguous(input: string, nodes: readonly VocabularyNode[]) {
+    const candidates = nodes.toSorted(mostValuesFirst).slice(0, MAX_CANDIDATES).map(toCandidate);
+    return ambiguousTerm({ candidates, database, field: 'methods', input, total: nodes.length });
+  }
+
+  function unknown(input: string) {
+    const wanted = bareForm(input);
+    const ranked = index.toSorted((a, b) => mostValuesFirst(a.node, b.node));
+    const nearest = closest(
+      wanted,
+      ranked,
+      (item) => [item.bare, ...(codesByNodeKey.get(item.key) ?? []).map(bareForm)].filter(Boolean),
+      MAX_NEAREST,
+    ).map(({ node }) => toCandidate(node));
+    return unknownTerm({ database, field: 'methods', input, nearest });
+  }
+
+  const explicitCodes = new Set<string>();
+
+  function lookUp(input: string): { isNarrower: boolean; nodes: MatchedNodes } {
+    const whole = matchWholeMethodName(input, index);
+    if (whole) {
+      if (whole.outcome === 'found') return { isNarrower: false, nodes: whole.nodes };
+      throw ambiguous(
+        input,
+        whole.nodes.map(({ node }) => node),
+      );
+    }
+
+    const exactCode = exactForm(input);
+    const [firstExact, ...restExact] = byExactCode.get(exactCode) ?? [];
+    if (firstExact) {
+      explicitCodes.add(exactCode);
+      return { isNarrower: false, nodes: [firstExact, ...restExact] };
+    }
+
+    const bareCode = bareForm(input);
+    const bareMatches = bareCode !== '' ? byBareCode.get(bareCode) : undefined;
+    if (bareMatches && bareMatches.size > 0) {
+      if (bareMatches.size === 1) {
+        const [[matchedExactCode, [first, ...rest]] = ['', []]] = bareMatches;
+        if (first) {
+          explicitCodes.add(matchedExactCode);
+          return { isNarrower: false, nodes: [first, ...rest] };
+        }
+      }
+      const all = [...new Set([...bareMatches.values()].flat())];
+      throw ambiguous(
+        input,
+        all.map(({ node }) => node),
+      );
+    }
+
+    const match = matchTerm(input, index, []);
+    if (match.outcome === 'none') throw unknown(input);
+    if (match.outcome === 'found') {
+      return { isNarrower: match.isNarrower ?? false, nodes: match.nodes };
+    }
+    throw ambiguous(
+      input,
+      match.nodes.map(({ node }) => node),
+    );
+  }
+
+  const matches = inputs.map((input) => ({ input, ...lookUp(input) }));
+  const resolved = matches.map(
+    ({ input, isNarrower, nodes: [first, ...others] }): ResolvedTerm => ({
+      input,
+      isNarrower,
+      nodes: [first.node, ...others.map(({ node }) => node)],
+    }),
+  );
+
+  const tooWide = resolved.find(({ nodes }) => nodes.length > MAX_NAMES);
+  if (tooWide) throw ambiguous(tooWide.input, tooWide.nodes);
+  const selectedNodes = new Set(resolved.flatMap(({ nodes }) => nodes));
+  if (selectedNodes.size > MAX_NAMES) throw ambiguous(inputs.join(', '), [...selectedNodes]);
+
+  const selectedKeys = new Set(matches.flatMap(({ nodes }) => nodes.map(({ key }) => key)));
+  const selectedCodes = [
+    ...new Set([...selectedKeys].flatMap((key) => codesByNodeKey.get(key) ?? []).map(exactForm)),
+  ].filter((code) => code.length >= MIN_PARTIAL_LENGTH);
+
+  const byNameSimilar = similarTerms('methods', matches, index);
+  const byCodeSimilar: SimilarTerm[] =
+    selectedCodes.length === 0
+      ? []
+      : index
+          .filter(
+            (item) =>
+              !selectedKeys.has(item.key) &&
+              (codesByNodeKey.get(item.key) ?? []).some((code) => {
+                const folded = exactForm(code);
+                return selectedCodes.some(
+                  (wanted) => folded.includes(wanted) || wanted.includes(folded),
+                );
+              }),
+          )
+          .map(({ node }) => ({
+            approxValues: node.approxValues,
+            filter: 'methods' as const,
+            term: nodePath(node),
+          }));
+  const seenSimilar = new Set<string>();
+  const similar = [...byNameSimilar, ...byCodeSimilar]
+    .filter(({ term }) => {
+      if (seenSimilar.has(term)) return false;
+      seenSimilar.add(term);
+      return true;
+    })
+    .sort(mostValuesFirst)
+    .slice(0, MAX_SIMILAR);
+
+  let methodCodes: string[] | undefined;
+  if (catalog !== undefined) {
+    const keptCodes = new Set<string>();
+    for (const key of selectedKeys) {
+      for (const code of codesByNodeKey.get(key) ?? []) {
+        const folded = exactForm(code);
+        const allNodesForCode = byExactCode.get(folded) ?? [];
+        const allSelected =
+          allNodesForCode.length > 0 && allNodesForCode.every((item) => selectedKeys.has(item.key));
+        if (explicitCodes.has(folded) || allSelected) keptCodes.add(code);
+      }
+    }
+    methodCodes = [...keptCodes];
+  }
+
+  return { resolved, similar, ...(methodCodes !== undefined && { methodCodes }) };
 }
 
 /**
@@ -426,6 +707,11 @@ export function resolveVariables(
   for (const input of inputs) {
     const match = matchVariable(input, catalog);
     if (match.outcome === 'none') {
+      const inputsNeeded = inputsOfRatio(input, catalog);
+      if (inputsNeeded) {
+        const hint = `Set variables to ${inputsNeeded.join(' and ')} in rockchem_build_sample_table, and work it out for each sample from the two.`;
+        throw unknownTerm({ database, field, hint, input });
+      }
       const nearest = nearestVariables(input, catalog, MAX_NEAREST).map(toCandidate);
       throw unknownTerm({ database, field, input, nearest });
     }

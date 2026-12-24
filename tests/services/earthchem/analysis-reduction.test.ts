@@ -117,6 +117,7 @@ describe('every field of a recorded analysis', () => {
     });
     const laboratory = 'INSTITUT DE PHYSIQUE DU GLOBE';
     const method = 'MC-ICP-MS';
+    const methodName = 'MULTICOLLECTOR INDUCTIVELY COUPLED PLASMA MASS SPECTROMETRY';
     expect(measurements).toEqual([
       {
         code: 'MgO',
@@ -128,6 +129,7 @@ describe('every field of a recorded analysis', () => {
         reportedUnit: 'wt%',
         laboratory,
         method,
+        methodName,
       },
       {
         code: 'DELTA_Cr53',
@@ -141,6 +143,7 @@ describe('every field of a recorded analysis', () => {
         deviationType: '2S',
         laboratory,
         method,
+        methodName,
       },
       {
         code: 'Cr',
@@ -152,6 +155,7 @@ describe('every field of a recorded analysis', () => {
         reportedUnit: 'ppm',
         laboratory,
         method,
+        methodName,
       },
     ]);
   });
@@ -180,8 +184,14 @@ const FIELDS: readonly FieldCase[] = [
   ['analyzedMaterialName', (one) => one.recordedMaterial, 'WHOLE ROCK', undefined],
   ['calcAvg', (one) => one.isAverage, 'N', undefined],
   ['dataSource', (one) => one.dataSource, 'MetBase', undefined],
+  ['grain', (one) => one.grain, 'PC', undefined],
+  ['heated', (one) => one.heated, 'YES', undefined],
+  ['inclusionSize', (one) => one.inclusionSize, '20-120 MICRONS', undefined],
+  ['mineralSize', (one) => one.mineralSize, '0.4-2.0 mm', undefined],
   ['numberOfReplicates', (one) => one.replicates, '3', undefined],
+  ['rimCore', (one) => one.rimCore, 'Core', undefined],
   ['spotId', (one) => one.spot, 'c2', undefined],
+  ['temperature', (one) => one.temperature, '1250', undefined],
   ['rootParent', (one) => one.sample.parent, 'MIDFELL', undefined],
   ['sampleExpedition', (one) => one.sample.expedition, 'WFL2011', undefined],
   ['sampleGeologicAgeAge', (one) => one.sample.geologicAge, 'HOLOCENE', undefined],
@@ -216,6 +226,7 @@ const TYPE: FieldCase = ['sampleTaxon', (one) => one.sample.typePath, 'exotic|KI
 
 const FILLED: ReadonlyMap<string, unknown> = new Map<string, unknown>([
   ['calcAvg', false],
+  ['heated', true],
   ['sampleGeoFeatures', [{ name: 'AXIAL' }]],
   ['citationIdentifiers', '10.1016/x'],
   ['sampleGeometry', [-21, 64]],
@@ -302,10 +313,30 @@ describe('coordinates', () => {
 
 describe('a placeholder for nothing recorded', () => {
   it.each(['UNKNOWN', 'Unknown', 'N/A', 'not given', 'nr'])('%j is absent', (text) => {
-    const raw = { ...melt(), spotId: text, sampleExpedition: text };
+    const raw = {
+      ...melt(),
+      grain: text,
+      heated: text,
+      inclusionSize: text,
+      mineralSize: text,
+      rimCore: text,
+      sampleExpedition: text,
+      spotId: text,
+      temperature: text,
+    };
     const value = { ...rawValue('MgO', 7), laboratory: text, methodCode: text };
     const one = reduce({ ...raw, variables: [value] });
-    expect(one).not.toHaveProperty('spot');
+    for (const field of [
+      'grain',
+      'heated',
+      'inclusionSize',
+      'mineralSize',
+      'rimCore',
+      'spot',
+      'temperature',
+    ]) {
+      expect(one).not.toHaveProperty(field);
+    }
     expect(one.sample).not.toHaveProperty('expedition');
     expect(one.measurements[0]).not.toHaveProperty('laboratory');
     expect(one.measurements[0]).not.toHaveProperty('method');
@@ -352,6 +383,97 @@ describe('whether an analysis is an average', () => {
     for (const calcAvg of ['Cannot be averaged', 'N', null]) {
       expect(reduce({ ...melt(), calcAvg, ...words }).isAverage).toBe(true);
     }
+  });
+});
+
+describe('heating, crystal type, rim/core, and size', () => {
+  it.each<[string | null | undefined, boolean | undefined]>([
+    ['YES', true],
+    ['Y', true],
+    ['Yes', true],
+    ['yes', true],
+    [' y ', true],
+    ['NO', false],
+    ['N', false],
+    ['No', false],
+    ['no', false],
+    [' n ', false],
+    ['UNHEATED', undefined],
+    ['UNKNOWN', undefined],
+    ['not given', undefined],
+    ['maybe', undefined],
+    ['', undefined],
+    [null, undefined],
+    [undefined, undefined],
+  ])('parses heated %j case-insensitively as %j', (heated, expected) => {
+    const one = reduce({ ...melt(), heated });
+    expect(one.heated).toBe(expected);
+    expect(Object.hasOwn(one, 'heated')).toBe(expected !== undefined);
+  });
+
+  it('keeps real PetDB inclusion and mineral values, trimming spaces and dropping placeholders', () => {
+    const heatedInclusion = reduce({
+      ...melt(),
+      spotId: ' XL 16 MI 1 ',
+      heated: 'YES',
+      temperature: ' 35 DEGREES CELSIUS ',
+      inclusionSize: ' BUBBLE: 18x18 μm; INCLUSION: 82x47 μm ',
+    });
+    expect(heatedInclusion).toMatchObject({
+      spot: 'XL 16 MI 1',
+      heated: true,
+      temperature: '35 DEGREES CELSIUS',
+      inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+    });
+
+    const mineral = reduce({
+      ...melt(),
+      analysisType: 'Mineral Analysis',
+      analyzedMaterialName: 'MINERAL',
+      mineralName: 'OLIVINE',
+      spotId: 'not given',
+      grain: ' PC ',
+      mineralSize: ' 0.4-2.0 mm ',
+    });
+    expect(mineral).toMatchObject({ grain: 'PC', mineralSize: '0.4-2.0 mm' });
+    expect(mineral).not.toHaveProperty('spot');
+    expect(mineral).not.toHaveProperty('heated');
+  });
+
+  it('keeps real Astromat inclusion and mineral values, including No and rimCore on both', () => {
+    const astromatInclusion = reduce(
+      {
+        ...averaged(),
+        analysisType: 'Inclusion Analysis',
+        analyzedMaterialName: 'INCLUSION',
+        inclusionType: 'GLASS',
+        spotId: 'NMI1a',
+        heated: 'No',
+        rimCore: 'Rim',
+        inclusionSize: '21 diameter(µm)',
+      },
+      'astromat',
+    );
+    expect(astromatInclusion).toMatchObject({
+      spot: 'NMI1a',
+      heated: false,
+      rimCore: 'Rim',
+      inclusionSize: '21 diameter(µm)',
+    });
+
+    const astromatMineral = reduce(
+      {
+        ...entry('astromat-search-mineral-olivine', '185311-6768-M-10'),
+        grain: 'GROUNDMASS',
+        mineralSize: '2-4 MM FRAGMENTS',
+      },
+      'astromat',
+    );
+    expect(astromatMineral).toMatchObject({
+      grain: 'GROUNDMASS',
+      rimCore: 'Core',
+      mineralSize: '2-4 MM FRAGMENTS',
+    });
   });
 });
 
@@ -413,7 +535,35 @@ describe('a value', () => {
     const value = { ...rawValue('MgO', 7), methodCode: null, laboratory: '' };
     const [one] = reduce({ ...raw, variables: [value] }).measurements;
     expect(one).not.toHaveProperty('method');
+    expect(one).not.toHaveProperty('methodName');
     expect(one).not.toHaveProperty('laboratory');
+  });
+
+  it('carries methodName alongside method code and omits placeholder methodName', () => {
+    const [raw = {}] = recorded('petdb-search-iceland-tims').data;
+    const { measurements } = reduce(raw);
+    expect(measurements).toContainEqual(
+      expect.objectContaining({
+        code: 'MU_Nd142',
+        method: 'TIMS',
+        methodName: 'THERMAL IONIZATION MASS SPECTROMETRY',
+      }),
+    );
+    expect(measurements).toContainEqual(
+      expect.objectContaining({
+        code: 'Nd143_Nd144(I)',
+        method: 'TIMS-ID',
+        methodName: 'THERMAL IONIZATION MASS SPECTROMETRY ISOTOPE DILUTION',
+      }),
+    );
+    const placeholder = {
+      ...rawValue('MgO', 7),
+      methodCode: 'Unknown',
+      methodName: 'UNKNOWN',
+    };
+    const [stripped] = reduce({ ...raw, variables: [placeholder] }).measurements;
+    expect(stripped).not.toHaveProperty('method');
+    expect(stripped).not.toHaveProperty('methodName');
   });
 
   it('that no reader can be sure of keeps its text and has no number', () => {
@@ -600,6 +750,132 @@ describe('a finished scan', () => {
   it('has every variable when none was named', async () => {
     const [one] = await finishScan(printings(majors()), [], namers.petdb);
     expect(one?.measurements.map((value) => value.variable)).toEqual(['SiO2', 'CaO', 'MgO']);
+  });
+
+  it('filters measurements per value after findReprints and drops analyses with 0 kept values', async () => {
+    // Original and reprint share SiO2/CaO (ICP-OES) and Th (TIMS): full analysis settles reprint
+    // before per-value method filtering cuts each down to TIMS alone.
+    const icp = {
+      methodCode: 'ICP-OES',
+      methodName: 'INDUCTIVELY COUPLED PLASMA OPTICAL EMISSION SPECTROMETRY',
+    };
+    const tims = { methodCode: 'TIMS', methodName: 'THERMAL IONIZATION MASS SPECTROMETRY' };
+    const shared = () => [
+      { ...rawValue('SiO2', 50.1), ...icp },
+      { ...rawValue('CaO', 11.2), ...icp },
+      { ...rawValue('Th', 4.6, 'TE'), ...tims },
+    ];
+    const timsOnly = {
+      codes: new Set(['tims']),
+      names: new Set(['thermal ionization mass spectrometry']),
+    };
+
+    const [first, second] = await finishScan(
+      printings(shared(), shared()),
+      [variable('Th', 'TE')],
+      namers.petdb,
+      undefined,
+      timsOnly,
+    );
+    expect(first).not.toHaveProperty('repeatsAnalysis');
+    expect(second?.repeatsAnalysis).toBe(first?.analysisId);
+    expect(second?.measurements).toEqual([
+      expect.objectContaining({
+        variable: 'Th',
+        method: 'TIMS',
+        repeatsAnalysis: first?.analysisId,
+      }),
+    ]);
+
+    // Asking for SiO2 + TIMS on recorded Iceland TIMS analyses drops multi-method analyses whose
+    // SiO2 was measured by ICP-OES (and drops every record that has no TIMS SiO2).
+    const icelandTims = recorded('petdb-search-iceland-tims').data.map((raw) => reduce(raw));
+    const filteredAll = await finishScan(icelandTims, [], namers.petdb, undefined, timsOnly);
+    expect(filteredAll).toHaveLength(5);
+    for (const item of filteredAll) {
+      expect(item.measurements.length).toBeGreaterThan(0);
+      expect(item.measurements.every(({ method }) => method === 'TIMS')).toBe(true);
+    }
+    const filteredSiO2 = await finishScan(
+      icelandTims,
+      [variable('SiO2')],
+      namers.petdb,
+      undefined,
+      timsOnly,
+    );
+    expect(filteredSiO2).toEqual([]);
+  });
+
+  it('drops dangling repeatsAnalysis and keeps reprint values when methodFilter drops the original or its compared variable', async () => {
+    const xrf = { methodCode: 'XRF', methodName: 'X-RAY FLUORESCENCE' };
+    const icpms = {
+      methodCode: 'ICPMS',
+      methodName: 'INDUCTIVELY COUPLED PLASMA MASS SPECTROMETRY',
+    };
+    const tims = { methodCode: 'TIMS', methodName: 'THERMAL IONIZATION MASS SPECTROMETRY' };
+    const timsOnly = {
+      codes: new Set(['tims']),
+      names: new Set(['thermal ionization mass spectrometry']),
+    };
+    const sharedMajors = () => [
+      { ...rawValue('SiO2', 50.1), ...xrf },
+      { ...rawValue('MgO', 7.2), ...xrf },
+      { ...rawValue('CaO', 10.3), ...xrf },
+    ];
+    const orig = [
+      ...sharedMajors(),
+      { ...rawValue('Sr87_Sr86', 0.703_12, 'IR'), unit: 'unitless', ...icpms },
+      { ...rawValue('Nd143_Nd144', 0.513_01, 'IR'), unit: 'unitless', ...tims },
+    ];
+    const reprint = [
+      ...sharedMajors(),
+      { ...rawValue('Sr87_Sr86', 0.703_12, 'IR'), unit: 'unitless', ...tims },
+    ];
+
+    // Case 5a: original dropped entirely by methodFilter, reprint survives -> no dangling
+    // repeatsAnalysis on the surviving reprint or its value.
+    const srOnly = await finishScan(
+      printings(orig, reprint),
+      [variable('Sr87_Sr86', 'IR')],
+      namers.petdb,
+      undefined,
+      timsOnly,
+    );
+    expect(srOnly).toHaveLength(1);
+    expect(srOnly[0]).not.toHaveProperty('repeatsAnalysis');
+    expect(srOnly[0]?.measurements).toHaveLength(1);
+    expect(srOnly[0]?.measurements[0]).not.toHaveProperty('repeatsAnalysis');
+
+    // Case 5a with a second surviving reprint: first surviving reprint becomes representative and
+    // second points to it instead of the dropped original.
+    const twoReprints = await finishScan(
+      printings(orig, reprint, reprint),
+      [variable('Sr87_Sr86', 'IR')],
+      namers.petdb,
+      undefined,
+      timsOnly,
+    );
+    expect(twoReprints).toHaveLength(2);
+    expect(twoReprints[0]).not.toHaveProperty('repeatsAnalysis');
+    expect(twoReprints[0]?.measurements[0]).not.toHaveProperty('repeatsAnalysis');
+    expect(twoReprints[1]?.repeatsAnalysis).toBe(twoReprints[0]?.analysisId);
+    expect(twoReprints[1]?.measurements[0]?.repeatsAnalysis).toBe(twoReprints[0]?.analysisId);
+
+    // Case 5b: original survives with Nd143_Nd144 (TIMS) while losing Sr87_Sr86 (ICP-MS); reprint
+    // keeps Sr87_Sr86 (TIMS) and its measurement counts rather than repeating a dropped value.
+    const srAndNd = await finishScan(
+      printings(orig, reprint),
+      [variable('Sr87_Sr86', 'IR'), variable('Nd143_Nd144', 'IR')],
+      namers.petdb,
+      undefined,
+      timsOnly,
+    );
+    expect(srAndNd).toHaveLength(2);
+    expect(srAndNd[0]?.measurements.map(({ variable: id }) => id)).toEqual(['Nd143_Nd144']);
+    expect(srAndNd[1]?.repeatsAnalysis).toBe(srAndNd[0]?.analysisId);
+    expect(srAndNd[1]?.measurements).toHaveLength(1);
+    expect(srAndNd[1]?.measurements[0]).toMatchObject({ variable: 'Sr87_Sr86', method: 'TIMS' });
+    expect(srAndNd[1]?.measurements[0]).not.toHaveProperty('repeatsAnalysis');
   });
 });
 

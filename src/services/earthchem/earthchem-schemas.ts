@@ -122,6 +122,7 @@ const recordedValueSchema = z.object({
   displayValue: optionalNumber,
   laboratory: optionalText,
   methodCode: optionalText,
+  methodName: optionalText,
   stdevType: optionalText,
   stdevValue: optionalText,
   unit: optionalText,
@@ -155,11 +156,16 @@ export const analysisRecordSchema = z.object({
   citationPublicationYear: optionalNumber,
   citationTitle: optionalText,
   dataSource: optionalText,
+  grain: optionalText,
+  heated: optionalText,
   hostMineral: optionalText,
   inclusionMineral: optionalText,
+  inclusionSize: optionalText,
   inclusionType: optionalText,
   mineralName: optionalText,
+  mineralSize: optionalText,
   numberOfReplicates: optionalText,
+  rimCore: optionalText,
   rootParent: optionalText,
   sampleExpedition: optionalText,
   sampleGeoFeatures: geoFeatures,
@@ -172,6 +178,7 @@ export const analysisRecordSchema = z.object({
   /** `igneous:volcanic:mafic|BASALT` on PetDB, `LUNAR:BASALT:OLIVINE BASALT` on Astromat. */
   sampleTaxon: optionalText,
   spotId: optionalText,
+  temperature: optionalText,
   variables: z.array(recordedValueSchema),
 });
 

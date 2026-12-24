@@ -90,6 +90,29 @@ export function matchVariable(input: string, catalog: VariableCatalog): Variable
   return alias.outcome === 'none' ? ignoringCase(name, scope) : alias;
 }
 
+/** `Mg#`, `Mg number`, and `Mg-number`: molar Mg over Mg and Fe. */
+const MG_NUMBER = /^mg[ -]?(?:#|no\.?|number)$/i;
+
+/**
+ * The two variables that give a ratio the databases don't record: `La` and `Sm` for `La/Sm`, and
+ * `MgO` and `FeOT` for `Mg#`. Ask only once the input is known to match nothing.
+ *
+ * @returns `undefined` for an input that isn't a ratio of two variables on record.
+ */
+export function inputsOfRatio(
+  input: string,
+  catalog: VariableCatalog,
+): readonly string[] | undefined {
+  const text = plainText(input);
+  const parts = MG_NUMBER.test(text) ? ['MgO', 'FeOT'] : text.split(/ ?\/ ?/);
+  if (parts.length !== 2) return;
+  const ids = parts.flatMap((part) => {
+    const match = matchVariable(part, catalog);
+    return match.outcome === 'found' && match.variables.length === 1 ? [match.variables[0].id] : [];
+  });
+  return ids.length === 2 ? ids : undefined;
+}
+
 /**
  * The variables closest to an input that matched nothing, by edit distance to the code or its plain
  * meaning, then most values first.

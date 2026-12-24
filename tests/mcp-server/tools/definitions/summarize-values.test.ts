@@ -474,7 +474,7 @@ describe('a value that only a reprint has', () => {
 
 describe('groups of what the records hold', () => {
   /** Filters on a field that no test here groups by. A filter on the grouped field names the groups. */
-  const INPUT = { ...MGO, features: [], authors: ["O'Hara, M. J."] };
+  const INPUT = { ...MGO, features: [], authors: ['White, W. M.'] };
 
   beforeEach(() => useDatabase({ analyses: THIRTEEN }));
 
@@ -874,7 +874,7 @@ describe('groups that the caller names', () => {
     const analyses = rawRecords(4, (index) => ({ citationNum: index < 2 ? 54 : 7_886 }));
     useDatabase({
       analyses: ({ citation }) =>
-        analyses.filter(({ citationNum }) => citation === `citationNum::${citationNum}`),
+        analyses.filter(({ citationNum }) => citation?.includes(`citationNum::[${citationNum}]`)),
     });
     const { data } = await summarize({
       database: 'astromat',
@@ -884,7 +884,7 @@ describe('groups that the caller names', () => {
       group_by: 'publication',
     });
     expect(data.statistics).toMatchObject([{ group: BORG_DOI, n: 4, n_publications: 2 }]);
-    expect(database.searches()).toHaveLength(2);
+    expect(database.searches()).toHaveLength(1);
   });
 
   it('do not come from a filter on another field', async () => {
@@ -1117,12 +1117,17 @@ describe('iron', () => {
     ]);
   });
 
-  it('is counted for one year, which the database can filter by', async () => {
+  it.each([
+    ['years', { year_from: 1_990, year_to: 2_020 }, { publicationYears: '1990||2020' }],
+    // The count goes without variables, so one that can't scope a count is no obstacle.
+    ['a variable whose code has brackets', { variables: ['FeO', 'OL[MODE]'] }, {}],
+  ])('is counted under %s', async (_name, input, sent) => {
     useDatabase({ analyses: THIRTEEN, other: holding(HELD) });
-    const { data, notices } = await summarize({ ...IRON, year_from: 2_008, year_to: 2_008 });
+    const { data, notices } = await summarize({ ...IRON, ...input });
     expect(data.iron_forms).toHaveLength(2);
     expect(notices).toContain(FORMS);
-    expect(counts()).toMatchObject([['/vocabularies/variables', { publicationYears: '2008' }]]);
+    expect(counts()).toMatchObject([['/vocabularies/variables', sent]]);
+    expect(counts()[0]?.[1]).not.toHaveProperty('variables');
   });
 
   it('adds up a form that the database files in two groups', async () => {
@@ -1206,19 +1211,6 @@ describe('iron', () => {
       FORMS,
       'iron_forms: Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.',
     ]);
-  });
-
-  it.each([
-    ['a range of years', { year_from: 1_990, year_to: 2_020 }],
-    ['a variable that cannot be sent', { variables: ['FeO', 'OL[MODE]'] }],
-  ])('cannot be counted under %s, and nothing is asked', async (_what, input) => {
-    useDatabase({ analyses: THIRTEEN, other: holding(HELD) });
-    const { data, notices } = await summarize({ ...IRON, ...input });
-    expect(data).not.toHaveProperty('iron_forms');
-    expect(data.statistics.length).toBeGreaterThan(0);
-    expect(notices).toContain(UNCOUNTED);
-    expect(notices).not.toContain(FORMS);
-    expect(counts()).toEqual([]);
   });
 
   it.each([
@@ -1504,11 +1496,15 @@ describe('an empty result', () => {
     ]);
   });
 
-  it('says when no record read was from the years', async () => {
-    useDatabase({ analyses: withMgO([7], [8]) });
+  it('says when it is the years that leave nothing', async () => {
+    useDatabase({
+      analyses: withMgO([7], [8]),
+      // Nothing under the years, whatever else is left out.
+      other: countsOf(({ publicationYears }) => (publicationYears === undefined ? 1_200 : 0)),
+    });
     const { data, notices } = await summarize({ ...MGO, year_from: 1_970, year_to: 1_980 });
     expect(data.scan).toMatchObject([
-      { status: 'empty', analyses_read: 2, analyses_used: 0, filtered_here: expect.any(Array) },
+      { status: 'empty', analyses_read: 0, analyses_used: 0, filtered_here: [] },
     ]);
     expect(notices).toEqual([
       expect.stringMatching(
@@ -1519,11 +1515,12 @@ describe('an empty result', () => {
 
   it('says when only part was read, and none of that passed', async () => {
     useDatabase({ analyses: withMgO([7], [8], [9]) });
+    // None of the records has coordinates.
+    const { features: _features, ...anywhere } = MGO;
     const { data, notices } = await summarize({
-      ...MGO,
+      ...anywhere,
       max_analyses: 2,
-      year_from: 1_970,
-      year_to: 1_980,
+      near: { latitude: 0, longitude: 0, radius_km: 10 },
     });
     expect(data.scan).toMatchObject([{ status: 'sampled', analyses_used: 0 }]);
     expect(notices).toEqual([
@@ -1628,7 +1625,7 @@ describe('both surfaces', () => {
     ['publication', { citationCode: 'O*NEIL* | CO, 1979', citationNum: 9 }],
   ])('keep Markdown in the name of a %s', async (field, record) => {
     useDatabase({ analyses: rawRecords(1, () => record) });
-    const input = { ...MGO, features: [], authors: ["O'Hara, M. J."], group_by: field };
+    const input = { ...MGO, features: [], authors: ['White, W. M.'], group_by: field };
     const { data, text } = await summarize(input);
     const [group] = data.statistics.map((row) => row.group);
     const [written] = Object.values(record).flat();
@@ -1755,17 +1752,15 @@ describe('what is sent', () => {
     expect(database.network.requests).toHaveLength(length);
   });
 
-  it('is a year only when one year is meant, and a range is checked here', async () => {
+  it('is the range of years, so that only analyses of those years are read', async () => {
     useDatabase({ analyses: THIRTEEN });
-    const one = await summarize({ ...MGO, year_from: 2_008, year_to: 2_008 });
-    expect(one.data.scan[0]?.filtered_here).toEqual([]);
-    const range = await summarize({ ...MGO, year_from: 1_999, year_to: 2_008 });
+    const { data } = await summarize({ ...MGO, year_from: 1_999, year_to: 2_008 });
     // SINTON, 1999, KOPYLOVA, 2000, TIAN, 2008, and WITTIG, 2008 have 7.49, 44.25, 2.07, and 45.79.
-    expect(range.data.statistics).toMatchObject([{ n: 3, n_analyses: 4, median: 7.49 }]);
-    expect(range.data.scan[0]?.filtered_here.toSorted()).toEqual(['year_from', 'year_to']);
-    const [first, second] = database.searches();
-    expect(first?.publicationYears).toBe('2008');
-    expect(second).not.toHaveProperty('publicationYears');
+    expect(data.statistics).toMatchObject([{ n: 3, n_analyses: 4, median: 7.49 }]);
+    expect(data.scan).toMatchObject([
+      { analyses_read: 17, filtered_here: [], matching_approx: 17, status: 'complete' },
+    ]);
+    expect(database.searches()).toMatchObject([{ publicationYears: '1999||2008' }]);
   });
 });
 
@@ -1848,7 +1843,12 @@ describe('inputs as clients send them', () => {
     ['its accent composed', { features: ['Camag\u00fcey'] }, 'geoFeatures', 'CAMAGÜEY'],
     ['its accent apart', { features: ['Camagu\u0308ey'] }, 'geoFeatures', 'CAMAGÜEY'],
     ['no accent', { features: ['Camaguey'] }, 'geoFeatures', 'CAMAGÜEY'],
-    ['a curly apostrophe', { authors: ['O’Hara, M. J.'] }, 'authors', "o'hara, M. J."],
+    [
+      'a curly apostrophe',
+      { database: 'astromat', authors: ['O’Hara, M. J.'] },
+      'authors',
+      "o'hara, M. J.",
+    ],
     ['a plural', { sample_types: ['harzburgites'] }, 'taxons', 'HARZBURGITE'],
     ['a path', { sample_types: ['igneous > volcanic > mafic'] }, 'taxons', 'mafic::[]'],
   ])('a name is found when it is written with %s', async (_how, input, parameter, name) => {
@@ -1895,9 +1895,9 @@ describe('inputs as clients send them', () => {
     expect(data.statistics).toMatchObject([{ variable: 'MgO', n: 6, n_analyses: 8 }]);
   });
 
-  it('a code in brackets is picked here from every analysis that the filters match', async () => {
+  it('a code in brackets is picked here from the analyses with any of its group', async () => {
     const { data, search } = await understood({ ...INPUT, variables: ['OL[MODE]', 'MgO'] });
-    expect(search).not.toHaveProperty('variables');
+    expect(search).toHaveProperty('variables', 'MODE||MAJ::[MgO]');
     expect(data.scan).toMatchObject([
       { analyses_read: 30, analyses_used: 9, matching_approx: 30, filtered_here: ['variables'] },
     ]);
@@ -1941,7 +1941,7 @@ describe('failures', () => {
     expectFailure(await fail({ variables: ['MgO'], ...input }), {
       code: ValidationError,
       reason: 'no_filter',
-      hint: 'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+      hint: 'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
     });
     expect(database.network.requests).toEqual([]);
   });
@@ -1992,16 +1992,27 @@ describe('failures', () => {
   });
 
   it.each([
-    ['a sample type', { sample_types: ['hartzburgite'] }, 'HARZBURGITE'],
-    ['a place among known ones', { features: ['Iceland', 'Icelund'] }, 'ICELAND'],
-    ['a variable', { ...PLACE, variables: ['MgO', 'Mgg'] }, 'Mg'],
-  ])('unknown_term for %s, with the nearest names', async (_what, input, nearest) => {
+    [
+      'a sample type',
+      { sample_types: ['hartzburgite'] },
+      'HARZBURGITE',
+      'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
+    ],
+    [
+      'a place among known ones',
+      { features: ['Iceland', 'Icelund'] },
+      'ICELAND',
+      'Call rockchem_list_terms with field features and part of the name as query, or leave features out and set near or bbox to the coordinates of the place. Lunar samples and meteorites need database astromat.',
+    ],
+    [
+      'a variable',
+      { ...PLACE, variables: ['MgO', 'Mgg'] },
+      'Mg',
+      'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
+    ],
+  ])('unknown_term for %s, with the nearest names', async (_what, input, nearest, hint) => {
     const failure = await fail({ ...MGO, features: [], ...input });
-    expectFailure(failure, {
-      code: NotFound,
-      reason: 'unknown_term',
-      hint: 'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
-    });
+    expectFailure(failure, { code: NotFound, reason: 'unknown_term', hint });
     expect(failure.data.candidates).toContainEqual(expect.objectContaining({ term: nearest }));
     expect(failure.text).toContain(nearest);
     expect(database.searches()).toEqual([]);
@@ -2172,6 +2183,112 @@ describe('failures', () => {
   });
 });
 
+describe('PetDB comma laboratory with iron variables', () => {
+  it('filters locally and emits ironUncounted instead of crashing countOtherIron', async () => {
+    const COMMA_LAB = 'CEREGE, Université Aix-Marseille III';
+    useDatabase({
+      analyses: [
+        ...rawRecords(2, (index) => ({
+          batchId: hexId(index + 1),
+          sampleId: hexId(index + 100),
+          variables: [{ ...rawValue('FeO', 8.5 + index), laboratory: COMMA_LAB }],
+        })),
+        ...rawRecords(1, () => ({
+          batchId: hexId(3),
+          sampleId: hexId(103),
+          variables: [{ ...rawValue('FeO', 15), laboratory: 'OTHER LAB' }],
+        })),
+      ],
+    });
+    const { data, notices, text } = await summarize({
+      ...PLACE,
+      material: 'rock',
+      variables: ['FeO'],
+      laboratories: [COMMA_LAB],
+    });
+    expect(data.scan[0]?.filtered_here).toEqual(['laboratories']);
+    expect(data.statistics).toHaveLength(1);
+    expect(data.statistics[0]?.n_analyses).toBe(2);
+    expect(data.iron_forms).toBeUndefined();
+    expect(notices).toContain(
+      'Iron is recorded in several forms that are not interchangeable: FeO, FeOT, Fe2O3, Fe2O3T, Fe, and FeTOT. The others were not counted here.',
+    );
+    expect(text).toContain('laboratories');
+    expect(database.searches()[0]?.laboratories).toBeUndefined();
+  });
+});
+
+describe('methods filter (#9)', () => {
+  it('filters PetDB values to TIMS, preserves group_by method, and checks both surfaces', async () => {
+    const icelandTims = recorded('petdb-search-iceland-tims').data;
+    useDatabase({
+      analyses: icelandTims,
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({
+              status: 'success',
+              data:
+                parameters.analysisTypes === 'rock'
+                  ? [
+                      {
+                        citationId: 'c1',
+                        citationNum: 4954,
+                        citationCode: 'PETERS, 2025',
+                        citationTitle: 'TIMS Paper',
+                        citationPublicationYear: 2_025,
+                        citationIdentifiers: [],
+                        citationAuthors: [],
+                        methods: [
+                          {
+                            methodCode: 'TIMS',
+                            methodName: 'THERMAL IONIZATION MASS SPECTROMETRY',
+                          },
+                        ],
+                      },
+                    ]
+                  : [],
+            })
+          : undefined,
+    });
+    const answer = await summarize({
+      features: ['Iceland'],
+      variables: ['Th'],
+      methods: ['TIMS'],
+      group_by: 'method',
+    });
+    expect(database.searches()[0]?.methods).toBe('THERMAL IONIZATION MASS SPECTROMETRY');
+    expect(answer.data.scan[0]?.filtered_here).toEqual(['methods']);
+    expect(answer.data.statistics).toHaveLength(1);
+    expect(answer.data.statistics[0]).toMatchObject({
+      variable: 'Th',
+      group: 'TIMS',
+      n_analyses: 1,
+      methods: [{ code: 'TIMS', n_analyses: 1 }],
+    });
+    expectBothSurfaces(summarizeValues, answer);
+  });
+
+  it('filters Astromat methods locally and emits ironUncounted for iron variables', async () => {
+    const australia = recorded('astromat-search-australia-methods').data;
+    useDatabase({ analyses: australia });
+    const answer = await summarize({
+      database: 'astromat',
+      features: ['Australia'],
+      material: 'any',
+      variables: ['FeO'],
+      methods: ['EMP'],
+    });
+    expect(database.searches()[0]?.methods).toBeUndefined();
+    expect(answer.data.scan[0]?.filtered_here).toEqual(['methods']);
+    expect(answer.data.statistics.length).toBeGreaterThan(0);
+    expect(answer.data.iron_forms).toBeUndefined();
+    expect(answer.notices).toContain(
+      'Iron is recorded in several forms that are not interchangeable: FeO, FeOT, Fe2O3, Fe2O3T, Fe, and FeTOT. The others were not counted here.',
+    );
+    expectBothSurfaces(summarizeValues, answer);
+  });
+});
+
 it('is declared as the design says', () => {
   expect(summarizeValues.name).toBe('rockchem_summarize_values');
   expect(summarizeValues.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
@@ -2188,5 +2305,6 @@ it('is declared as the design says', () => {
     ['too_many_variables', ValidationError],
     ['too_broad', ValidationError],
     ['upstream_busy', RateLimited],
+    ['upstream_unavailable', ServiceUnavailable],
   ]);
 });

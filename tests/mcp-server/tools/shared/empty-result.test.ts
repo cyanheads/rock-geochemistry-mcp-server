@@ -8,7 +8,7 @@
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it } from 'vitest';
 import { explainEmpty } from '@/mcp-server/tools/shared/empty-result.js';
-import { SCOPED_COUNT_HINTS, unsupportedFilter, upstreamBusy } from '@/services/errors.js';
+import { tooManyAuthorCitations, unsupportedFilter, upstreamBusy } from '@/services/errors.js';
 import { activeFilters } from '@/services/resolved-query.js';
 import type {
   DatabaseSource,
@@ -50,6 +50,7 @@ function counting(answer: (left: readonly FilterName[]) => readonly Term[]): {
       methodNotes: unused,
       page: unused,
       publications: unused,
+      requireTermField() {},
       resolve: unused,
       sample: unused,
       samples: unused,
@@ -205,6 +206,27 @@ describe('the number of counts', () => {
   });
 });
 
+describe('publication years', () => {
+  it.each([
+    ['a range', { from: 1_990, to: 1_995 }],
+    ['a first year', { from: 1_990 }],
+    ['a last year', { to: 1_995 }],
+  ] as const)('are blamed as one filter, and left out as one: %s', async (_name, years) => {
+    const { asked, source } = counting((left) =>
+      left.includes('year_from') || left.includes('year_to') ? [] : MAJOR,
+    );
+    const dated = query({
+      material: { kind: 'any', given: [], nodes: [] },
+      terms: { features: [term('Iceland', ['COUNTRY', 'ICELAND'])] },
+      years,
+    });
+    await expect(explainEmpty(source, dated, NOTHING_READ, makeCall())).resolves.toBe(
+      blaming('The publication year'),
+    );
+    expect(asked).toEqual([['features']]);
+  });
+});
+
 describe('variables that were not measured', () => {
   const measured = query({ ...THREE_NAMES, ...VARIABLES });
 
@@ -236,7 +258,7 @@ describe('records that were read and then left out here', () => {
   it.each<[string, FilterName[], string[]]>([
     ['one filter', ['near'], ['near']],
     ['bracketed variables', ['variables'], ['variables']],
-    ['a year range and a circle', ['near', 'year_from', 'year_to'], ['near', 'year_from']],
+    ['a circle and bracketed variables', ['near', 'variables'], ['near', 'variables']],
   ])('blame no filter for good when only part was read: %s', async (_name, filteredHere, named) => {
     const { asked, source } = counting(() => MAJOR);
     const status: ScanStatus = {
@@ -278,8 +300,6 @@ describe('records that were read and then left out here', () => {
   it.each<[string, FilterName[], string]>([
     ['the circle', ['near'], blaming('near')],
     ['bracketed variables', ['variables'], without('Os, MODE:OLIVINE')],
-    ['a year range', ['year_from', 'year_to'], blaming('The publication year')],
-    ['one end of a year range', ['year_from'], blaming('The publication year')],
     ['two filters', ['near', 'variables'], GENERAL],
   ])('show what emptied the result without a count: %s', async (_name, filteredHere, text) => {
     const { asked, source } = counting(() => MAJOR);
@@ -298,22 +318,16 @@ describe('when the database cannot count', () => {
     ['it is down', new McpError(JsonRpcErrorCode.ServiceUnavailable, 'PetDB answered 503.')],
     ['the time is up', new McpError(JsonRpcErrorCode.Timeout, 'The call ran out of time.')],
     [
-      'a year range is set',
-      unsupportedFilter({
-        database: 'petdb',
-        field: 'year_from',
-        hint: SCOPED_COUNT_HINTS.years,
-        why: 'A year range cannot scope counts.',
-      }),
-    ],
-    [
       'a variable has square brackets',
       unsupportedFilter({
         database: 'petdb',
         field: 'variables',
-        hint: SCOPED_COUNT_HINTS.variable('FO[EM]'),
         why: 'FO[EM] cannot scope counts.',
       }),
+    ],
+    [
+      'omitting years exceeds the author citation limit',
+      tooManyAuthorCitations({ count: 401, database: 'petdb' }),
     ],
   ])('because %s, the text names no filter', async (_why, failure) => {
     const { source } = counting(() => {
@@ -349,6 +363,47 @@ describe('when the database cannot count', () => {
       );
     }
   });
+});
+
+it('recomputes author citations when omitting years or publication and drops them with authors', async () => {
+  const seen: { readonly authors: boolean; readonly citations: number; readonly years: boolean }[] =
+    [];
+  const unused = () => Promise.reject(new Error('Only counts are needed here.'));
+  const source: DatabaseSource = {
+    id: 'petdb',
+    methodNotes: unused,
+    page: unused,
+    publications: unused,
+    requireTermField() {},
+    resolve: unused,
+    sample: unused,
+    samples: unused,
+    scan: unused,
+    status: unused,
+    async terms(_field, scope) {
+      if (!scope) return [];
+      seen.push({
+        authors: scope.terms.authors !== undefined,
+        citations: scope.authorCitations?.length ?? 0,
+        years: scope.years !== undefined,
+      });
+      return scope.years === undefined && (scope.authorCitations?.length ?? 0) > 0 ? MAJOR : [];
+    },
+    unsupportedFilters: [],
+  };
+  const scope = query({
+    authorCitations: [{ citationNumber: 54, year: 1977 }],
+    material: { kind: 'any', given: [], nodes: [] },
+    publications: [{ citationNumber: 5072, input: '5072' }],
+    terms: { authors: [term('White, W. M.', ['White, W. M.'])] },
+    years: { from: 2020, to: 2025 },
+  });
+  await expect(explainEmpty(source, scope, NOTHING_READ, makeCall())).resolves.toBe(
+    blaming('The publication year'),
+  );
+  // Omitting years keeps authorCitations; omitting authors drops authorCitations; omitting publication keeps authorCitations.
+  expect(seen).toContainEqual({ authors: true, citations: 1, years: false });
+  expect(seen).toContainEqual({ authors: false, citations: 0, years: true });
 });
 
 it('ends with the call when the caller goes away', async () => {

@@ -5,7 +5,10 @@
  */
 
 import { unsupportedFilter } from '../errors.js';
-import { createPublicationService } from '../publications/publication-index.js';
+import {
+  citationsForAuthors,
+  createPublicationService,
+} from '../publications/publication-index.js';
 import { materialFilter } from '../resolved-query.js';
 import { createListingCache, createSampleService } from '../samples/sample-service.js';
 import {
@@ -16,15 +19,23 @@ import {
   MATERIALS,
   type MaterialSelection,
   type ResolvedMaterial,
+  type ResolvedTerm,
   type SimilarTerm,
   TERM_FILTERS,
   type Term,
   type TermField,
+  type TermFilter,
   type VocabularyNode,
 } from '../types.js';
-import { createVocabularyService, toTerms } from '../vocabulary/vocabulary-service.js';
+import {
+  createVocabularyService,
+  hasWholeMethodName,
+  methodNodesFromCatalog,
+  resolveMethods,
+  toTerms,
+} from '../vocabulary/vocabulary-service.js';
 import type { EarthchemClient, VocabularyField } from './earthchem-client.js';
-import { checkArea, materialNodes, planCounts } from './query-planner.js';
+import { checkArea, materialNodes, needsAuthorCitations, planCounts } from './query-planner.js';
 import { createScanCache, createScanService } from './scan-service.js';
 
 /** Filters each database has no data for, and the sentence that refuses them. */
@@ -54,6 +65,7 @@ const VOCABULARIES: Readonly<Record<TermField, VocabularyField>> = {
   features: 'geoFeatures',
   laboratories: 'laboratories',
   materials: 'analysisTypes',
+  methods: 'methods',
   minerals: 'analysisTypes',
   publication_titles: 'citationTitles',
   publication_years: 'publicationYears',
@@ -102,6 +114,19 @@ export function createEarthchemSource(
     }
   }
 
+  /** @throws `unsupported_filter` when this database has no vocabulary to list for `field`. */
+  function requireTermField(field: TermField): void {
+    requireSupported([field]);
+    if (field === 'methods' && database === 'astromat') {
+      throw unsupportedFilter({
+        database,
+        field: 'methods',
+        hint: 'Filter astromat searches by method code or name (such as "EMP" or "TIMS") beside another narrowing filter, or list method names on database petdb.',
+        why: 'astromat has no methods vocabulary to list.',
+      });
+    }
+  }
+
   async function resolveMaterial(
     selection: MaterialSelection,
     call: Call,
@@ -114,7 +139,7 @@ export function createEarthchemSource(
       const nodes = resolved.flatMap((term) => term.nodes);
       return { material: { kind, given: resolved, nodes }, similar };
     }
-    const nodes = await vocabulary.nodes('analysisTypes', [], call);
+    const nodes = await vocabulary.nodes('analysisTypes', {}, call);
     return {
       material: { kind, given: [], nodes: materialNodes(kind, database, nodes) },
       similar: [],
@@ -136,6 +161,7 @@ export function createEarthchemSource(
     methodNotes: (citationId, call) => publications.methodNotes(citationId, call),
     page: (query, request, call) => scans.page(query, request, call),
     publications: (call) => publications.index(call),
+    requireTermField,
     sample: (idOrName, call) => samples.find(idOrName, call),
     samples: (query, call) => samples.list(query, call),
     scan: (query, options, call) => scans.scan(query, options, call),
@@ -153,34 +179,71 @@ export function createEarthchemSource(
       ]);
       if (area) checkArea(area);
 
+      const methodInputs = filters.terms.methods;
+      const vocabGiven = given.filter(({ filter }) => filter !== 'methods');
+
       // A name that isn't in a cached vocabulary fails here, before the sample lookups and the
       // publication index, which takes far longer to load, are asked for.
-      const [ofMaterial, ofVariables, ofTerms] = await settle([
+      const [ofMaterial, ofVariables, ofTerms, petdbMethodNodes] = await settle([
         resolveMaterial(material, call),
         filters.variables.length > 0
           ? vocabulary.resolveVariables(filters.variables, call)
           : { similar: [], variables: [] },
         settle(
-          given.map(async ({ filter, names }) => ({
+          vocabGiven.map(async ({ filter, names }) => ({
             filter,
             ...(await vocabulary.resolveTerms(filter, names, call)),
           })),
         ),
+        database === 'petdb' && methodInputs ? vocabulary.nodes('methods', {}, call) : undefined,
       ]);
-      const [foundSamples, papers] = await settle([
+
+      let ofMethods: ReturnType<typeof resolveMethods> | undefined;
+      if (methodInputs) {
+        if (database === 'petdb') {
+          const nodes = petdbMethodNodes ?? [];
+          const allWholeNames = methodInputs.every((input) => hasWholeMethodName(input, nodes));
+          const catalog = allWholeNames ? undefined : (await publications.index(call)).methods;
+          ofMethods = resolveMethods(methodInputs, { database, nodes }, catalog);
+        } else {
+          const catalog = (await publications.index(call)).methods;
+          ofMethods = resolveMethods(
+            methodInputs,
+            { database, nodes: methodNodesFromCatalog(catalog) },
+            catalog,
+          );
+        }
+      }
+
+      const terms: Partial<Record<TermFilter, readonly ResolvedTerm[]>> = Object.fromEntries([
+        ...ofTerms.map(({ filter, resolved }) => [filter, resolved] as const),
+        ...(ofMethods ? ([['methods', ofMethods.resolved]] as const) : []),
+      ]);
+      const routeAuthors =
+        terms.authors !== undefined && needsAuthorCitations(database, terms.authors);
+      const [foundSamples, papers, authorIndex] = await settle([
         filters.samples.length > 0 ? samples.resolve(filters.samples, call) : [],
         publication === undefined ? [] : publications.resolve(publication, call),
+        routeAuthors ? publications.index(call) : undefined,
       ]);
+      const authorCitations =
+        routeAuthors && authorIndex && terms.authors
+          ? citationsForAuthors(terms.authors, authorIndex)
+          : undefined;
 
       return {
         database,
         material: ofMaterial.material,
         publications: papers,
         samples: foundSamples,
-        similar: [...ofTerms, ofMaterial, ofVariables].flatMap(({ similar }) => similar),
-        terms: Object.fromEntries(ofTerms.map(({ filter, resolved }) => [filter, resolved])),
+        similar: [...ofTerms, ...(ofMethods ? [ofMethods] : []), ofMaterial, ofVariables].flatMap(
+          ({ similar }) => similar,
+        ),
+        terms,
         variables: ofVariables.variables,
         ...(area && { area }),
+        ...(authorCitations !== undefined && { authorCitations }),
+        ...(ofMethods?.methodCodes !== undefined && { methodCodes: ofMethods.methodCodes }),
         ...(sampleName !== undefined && { sampleName }),
         ...(years && { years }),
       };
@@ -198,9 +261,10 @@ export function createEarthchemSource(
     },
 
     async terms(field, scope, call) {
-      requireSupported([field]);
-      const scopes = scope ? planCounts(scope) : [];
-      const nodes = await vocabulary.nodes(VOCABULARIES[field], scopes, call);
+      requireTermField(field);
+      const filters = scope ? planCounts(scope) : {};
+      if (filters === undefined) return [];
+      const nodes = await vocabulary.nodes(VOCABULARIES[field], filters, call);
       return field === 'materials' ? toMaterialTerms(nodes) : toTerms(field, nodes);
     },
   };

@@ -17,17 +17,16 @@ const QUERY = query({
 });
 /** A recorded PetDB analysis ID. */
 const AFTER = '5219aa613925e25af6dae482d1e79a36';
-const POSITION: PagePosition = { query: 0, after: AFTER };
+const POSITION: PagePosition = { after: AFTER };
 const CURSOR = encodeCursor(POSITION, QUERY);
 
 describe('a cursor under its own filters', () => {
   it.each<[string, PagePosition]>([
-    ['the start of the first query', { query: 0 }],
-    ['the start of a later query', { query: 3 }],
+    ['the start', {}],
     ['after a PetDB analysis', POSITION],
-    ['after an Astromat analysis', { query: 1, after: '52931-1-R-13' }],
+    ['after an Astromat analysis', { after: '52931-1-R-13' }],
     // Made up: no recorded ID holds a dot.
-    ['after an ID with dots', { query: 12, after: '1.2.a.' }],
+    ['after an ID with dots', { after: '1.2.a.' }],
   ])('leads back to %s', (_where, position) => {
     expect(decodeCursor(encodeCursor(position, QUERY), QUERY)).toEqual(position);
   });
@@ -76,6 +75,54 @@ describe('a cursor under other filters', () => {
     expect(decodeCursor(cursor, near(100))).toEqual(POSITION);
     expect(decodeCursor(cursor, near(100.1))).toBeUndefined();
   });
+
+  it('matches author-cited and comma-lab queries in another spelling, and refuses different ones', () => {
+    const authorA = query({
+      authorCitations: [
+        { citationNumber: 164, year: 1979 },
+        { citationNumber: 218, year: 1980 },
+      ],
+      terms: { authors: [term('Zindler, A.', ['Zindler, A.'])] },
+    });
+    const authorSame = query({
+      authorCitations: [
+        { citationNumber: 218, year: 1980 },
+        { citationNumber: 164, year: 1979 },
+      ],
+      terms: { authors: [term('A. Zindler', ['Zindler, A.'])] },
+    });
+    const authorOther = query({
+      authorCitations: [{ citationNumber: 999, year: 1990 }],
+      terms: { authors: [term('Woerner, G.', ['Woerner, G.'])] },
+    });
+    const authorCursor = encodeCursor(POSITION, authorA);
+    expect(decodeCursor(authorCursor, authorSame)).toEqual(POSITION);
+    expect(decodeCursor(authorCursor, authorOther)).toBeUndefined();
+
+    const labA = query({
+      terms: {
+        features: [RIDGE],
+        laboratories: [term('CEREGE', ['CEREGE, Université Aix-Marseille III'])],
+      },
+    });
+    const labSame = query({
+      terms: {
+        features: [term('East Pacific Rise', ['SPREADING_CENTER', 'EAST PACIFIC RISE'])],
+        laboratories: [
+          term('cerege, universite aix-marseille iii', ['CEREGE, Université Aix-Marseille III']),
+        ],
+      },
+    });
+    const labOther = query({
+      terms: {
+        features: [RIDGE],
+        laboratories: [term('NERC', ['NERC SCIENTIFIC SERVICES, ISOTOPE GEOLOGY CENTRE'])],
+      },
+    });
+    const labCursor = encodeCursor(POSITION, labA);
+    expect(decodeCursor(labCursor, labSame)).toEqual(POSITION);
+    expect(decodeCursor(labCursor, labOther)).toBeUndefined();
+  });
 });
 
 describe('a damaged cursor is refused', () => {
@@ -107,14 +154,14 @@ describe('a damaged cursor is refused', () => {
     ['text around it', ` ${CURSOR}\n`],
     ['a leading zero', `0${CURSOR}`],
     ['a sign', `-${CURSOR}`],
-    [
-      'the digest of another position',
-      encodeCursor({ query: 0 }, QUERY).replaceAll('..', `.${AFTER}.`),
-    ],
+    ['the digest of another position', `${AFTER}${encodeCursor({}, QUERY)}`],
     ['only an ID', AFTER],
     ['a number', '2'],
     ['a prototype key', '__proto__'],
-    ['three made-up parts', `0.${AFTER}.AAAAAAAAAAAAAAAA`],
+    ['two made-up parts', `${AFTER}.AAAAAAAAAAAAAAAA`],
+    // What 0.1.1 wrote for the same position and filters, and for the start of a second request.
+    ['the form that begins with an index', `0.${AFTER}.r_7YfgzQWT-ifFXV`],
+    ['the same form without an ID', '1..X4GY85S5qiXW5SVR'],
   ])('%s', (_what, damaged) => {
     expect(decodeCursor(damaged, QUERY)).toBeUndefined();
   });

@@ -69,6 +69,44 @@ describe('step 1, a group and a code', () => {
   });
 });
 
+describe('a quantity made from others', () => {
+  it.each([
+    ['La/Sm', 'La and Sm'],
+    ['Sr/Y', 'Sr and Y'],
+    ['Al2O3 / TiO2', 'Al2O3 and TiO2'],
+    ['Mg#', 'MgO and FeOT'],
+    ['Mg number', 'MgO and FeOT'],
+    ['Mg-number', 'MgO and FeOT'],
+  ])('is refused with the two that give it: %s', (input, needed) => {
+    const { data } = refusal([input]);
+    expect(data).toMatchObject({ reason: 'unknown_term', input, candidates: [] });
+    expect(data?.recovery).toEqual({
+      hint: `Set variables to ${needed} in rockchem_build_sample_table, and work it out for each sample from the two.`,
+    });
+  });
+
+  it.each(['a/b', 'La/zz', 'La/Sm/Yb', 'REE/Y', '/', 'Mg'.repeat(50)])(
+    'has the nearest names where it is no ratio of two variables: %s',
+    (input) => {
+      const { data } = refusal([input]);
+      expect(data).toMatchObject({ reason: 'unknown_term' });
+      expect(data?.recovery).toBeUndefined();
+    },
+  );
+
+  it('is itself where it is on record', () => {
+    expect(codes('87Sr/86Sr')).toEqual(['Sr87_Sr86']);
+  });
+
+  it('reads total iron as each way to report it', () => {
+    expect(codes('total iron')).toEqual(['FeOT', 'Fe2O3T']);
+    expect(codes('Total iron', ASTROMAT)).toEqual(['FeOT', 'Fe2O3T', 'FeTOT']);
+    const { variables } = resolveVariables(['total iron'], PETDB);
+    // Each is wanted, so a table that requires all of them requires both.
+    expect(variables.every(({ alternatives }) => alternatives === undefined)).toBe(true);
+  });
+});
+
 describe('step 2, the code as written', () => {
   it.each([
     ['MgO', 'MgO'],
@@ -315,6 +353,11 @@ describe('step 4, the code in any case', () => {
     ['olivine', 'OLIVINE'],
   ])('reads %j as %s', (input, code) => {
     expect(codes(input)).toEqual([code]);
+  });
+
+  it('is used where the element with that symbol is not on record', () => {
+    // Total carbon, and no technetium.
+    expect(codes('tc', ASTROMAT)).toEqual(['TC']);
   });
 
   it('is ambiguous where two spellings are left', () => {

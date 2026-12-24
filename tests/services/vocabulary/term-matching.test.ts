@@ -199,7 +199,17 @@ describe('stage 4, a loose name', () => {
     ['features', PLACES, 'Mid Atlantic Ridge', ['SPREADING_CENTER > MID-ATLANTIC RIDGE']],
     ['features', PLACES, 'R\u00e9union', ['OCEAN_ISLAND > REUNION']],
     ['features', PLACES, 'Re\u0301union', ['OCEAN_ISLAND > REUNION']],
-    ['features', PLACES, 'Hawaiʻi', ['ISLAND_GROUP > HAWAII', 'OCEAN_ISLAND > HAWAII']],
+    [
+      'features',
+      PLACES,
+      'Hawaiʻi',
+      [
+        'COUNTRY > HAWAIIAN',
+        'ISLAND_GROUP > HAWAII',
+        'ISLAND_GROUP > HAWAIIAN',
+        'OCEAN_ISLAND > HAWAII',
+      ],
+    ],
     ['features', PLACES, 'K\u012blauea', ['VOLCANO > KILAUEA']],
     ['features', PLACES, 'Camaguey', ['OPHIOLITE > CAMAG\u00dcEY']],
     ['features', PLACES, "L\u2019vinaya Past'", ["VOLCANO > L'VINAYA PAST"]],
@@ -218,7 +228,9 @@ describe('stage 4, a loose name', () => {
     expect(lookUp('features', 'Gal\u00e1pagos', PLACES).paths).toEqual([
       'FRACTURE_ZONE > GALAPAGOS',
       'ISLAND_GROUP > GALAPAGOS',
+      'ISLAND_GROUP > GALAPAGOS ARCHIPELAGO',
       'SPREADING_CENTER > GALAPAGOS',
+      'SPREADING_CENTER > GALAPAGOS SPREADING CENTER',
     ]);
   });
 
@@ -561,6 +573,38 @@ describe('a name that matches nothing', () => {
     for (const { term } of candidates) expect(error.message).toContain(String(term));
   });
 
+  it.each([
+    ['tectonic_settings', 'hotspot', SETTINGS, 28],
+    ['tectonic_settings', 'subduction zone', SETTINGS, 28],
+    ['expeditions', 'Artemis 3', MISSIONS, 12],
+    ['components', 'whole rock', COMPONENTS, 14],
+  ] as const)(
+    'gives every name of a short list: %s "%s"',
+    (filter, input, vocabulary, distinctNames) => {
+      const error = refusal(filter, [input], vocabulary);
+      const terms = candidatesOf(error).map(({ term }) => String(term));
+      const onRecord = new Set(vocabulary.nodes.map(({ path }) => path.at(-1)));
+      expect(terms).toHaveLength(distinctNames);
+      expect(new Set(terms)).toEqual(onRecord);
+      expect(error.message).toContain(`All the names for ${filter}: `);
+      for (const term of terms) expect(error.message).toContain(term);
+    },
+  );
+
+  it('gives the closest name of a short list first', () => {
+    const [closest] = candidatesOf(refusal('tectonic_settings', ['trensh'], SETTINGS));
+    expect(closest).toEqual({ term: 'TRENCH', approx_values: 5_456 });
+  });
+
+  it('gives five of a list with more than 40 names, and all of 40', () => {
+    const listed = (count: number) => {
+      const names = Array.from({ length: count }, (_, index) => `HAUL ${index}`);
+      return candidatesOf(refusal('expeditions', ['zz'], flatVocabulary(names)));
+    };
+    expect(listed(40)).toHaveLength(40);
+    expect(listed(41)).toHaveLength(5);
+  });
+
   it('gives no path for a nearest name that several nodes share', () => {
     // `BASALT` is a rock and a xenolith, and the name selects both.
     const [nearest] = candidatesOf(refusal('sample_types', ['bassalt'], ROCKS));
@@ -608,16 +652,30 @@ describe('similar names that were not used', () => {
 
   it('are those that contain the selected name', () => {
     expect(lookUp('features', 'Juan de Fuca', PLACES).similar).toEqual([
-      { filter: 'features', term: 'SPREADING_CENTER > JUAN DE FUCA RIDGE', approxValues: 165_129 },
       { filter: 'features', term: 'BACK-ARC_BASIN > JUAN DE FUCA RIDGE', approxValues: 189 },
     ]);
   });
 
   it('are those whose words are all in the selected name', () => {
-    expect(terms('features', 'Juan de Fuca Ridge', PLACES)).toContain(
-      'SPREADING_CENTER > JUAN DE FUCA',
-    );
-    expect(terms('features', 'Kaapvaal craton', PLACES)).toEqual(['CRATON > KAAPVAAL']);
+    // Made up counts: a trough of another feature type is another place.
+    const vocabulary: Vocabulary = {
+      database: 'petdb',
+      nodes: [node(['BACK-ARC_BASIN', 'MARIANA TROUGH']), node(['VOLCANIC_ARC', 'MARIANA'])],
+    };
+    expect(terms('features', 'Mariana Trough', vocabulary)).toEqual(['VOLCANIC_ARC > MARIANA']);
+  });
+
+  it('of a place hold no name with it inside a word', () => {
+    const vocabulary: Vocabulary = {
+      database: 'petdb',
+      nodes: [
+        node(['BACK-ARC_BASIN', 'LAU']),
+        node(['SPREADING_CENTER', 'CENTRAL LAU']),
+        node(['VOLCANO', 'KOOLAU']),
+        node(['VOLCANO', 'KILAUEA']),
+      ],
+    };
+    expect(terms('features', 'Lau', vocabulary)).toEqual(['SPREADING_CENTER > CENTRAL LAU']);
   });
 
   it('are at most five, most values first', () => {
@@ -644,7 +702,6 @@ describe('similar names that were not used', () => {
     expect(term.isNarrower).toBe(true);
     expect(similar).toEqual([]);
     expect(terms('tectonic_settings', 'spreading center', SETTINGS)).toEqual([
-      'Oceanic spreading center',
       'OFF-AXIS SPREADING CENTER',
     ]);
   });
@@ -760,6 +817,79 @@ describe('flat vocabularies', () => {
     expect(lookUp('laboratories', 'brgm', LABORATORIES).paths).toEqual(['BRGM']);
     expect(lookUp('laboratories', 'b.r.g.m.', LABORATORIES).paths).toEqual(['B.R.G.M.']);
   });
+
+  it('keeps broad German words ambiguous and guards short and partial laboratory prefixes', () => {
+    expect(refusal('laboratories', ['Universitaet'], ASTROMAT_LABORATORIES).data?.reason).toBe(
+      'ambiguous_term',
+    );
+    expect(refusal('laboratories', ['fuer'], ASTROMAT_LABORATORIES).data?.reason).toBe(
+      'ambiguous_term',
+    );
+    const withSue = flatVocabulary([
+      'LABORATOIRE PIERRE S\u00dcE',
+      'U.S. GEOLOGICAL SURVEY',
+      'SURFACE GEOCHEMISTRY LAB',
+      'UNIVERSITAET MUENSTER',
+      'UNIVERSITAET MUNCHEN',
+    ]);
+    expect(lookUp('laboratories', 'sue', withSue).paths).toEqual(['LABORATOIRE PIERRE S\u00dcE']);
+    expect(lookUp('laboratories', 'muen', withSue).paths).toEqual(['UNIVERSITAET MUENSTER']);
+  });
+
+  it('folds German umlauts, digraphs, and plain vowels in both directions for laboratories', () => {
+    for (const input of ['ETH Z\u00fcrich', 'ETH Zurich', 'ETH Zuerich']) {
+      const { paths, term } = lookUp('laboratories', input, LABORATORIES);
+      expect(paths).toEqual(['ETH ZUERICH']);
+      expect(term.isNarrower).toBe(false);
+    }
+    expect(lookUp('laboratories', 'KFA Juelich', ASTROMAT_LABORATORIES).paths).toEqual([
+      'KFA J\u00dcLICH',
+    ]);
+    for (const input of ['M\u00fcnster', 'Muenster', 'Munster']) {
+      const { paths, term } = lookUp('laboratories', input, ASTROMAT_LABORATORIES);
+      expect(paths).toEqual(['UNIVERSITAET MUENSTER', 'UNIVERSITY OF M\u00dcNSTER']);
+      expect(term.isNarrower).toBe(true);
+    }
+    const petdbGerman = flatVocabulary([
+      'GEORG\u2010AUGUST\u2010UNIVERSIT\u00c4T G\u00d6TTINGEN',
+      'UNIVERSITAET GOETTINGEN',
+      'INSTITUT FUER MINERALOGIE',
+      'INSTITUT FUR MINERALOGIE',
+      'JOHANNES GUTENBERG UNIVERSITAET',
+      'JOHANNES GUTENBERG-UNIVERSITAT',
+      'ETH ZUERICH',
+      'UNIVERSITAET MUENSTER',
+      'UNIVERSITAET MUNCHEN',
+    ]);
+    for (const input of ['G\u00f6ttingen', 'Goettingen', 'Gottingen']) {
+      const { paths, term } = lookUp('laboratories', input, petdbGerman);
+      expect(paths).toEqual([
+        'GEORG\u2010AUGUST\u2010UNIVERSIT\u00c4T G\u00d6TTINGEN',
+        'UNIVERSITAET GOETTINGEN',
+      ]);
+      expect(term.isNarrower).toBe(true);
+    }
+    expect(lookUp('laboratories', 'Institut f\u00fcr Mineralogie', petdbGerman).paths).toEqual([
+      'INSTITUT FUER MINERALOGIE',
+      'INSTITUT FUR MINERALOGIE',
+    ]);
+    expect(
+      lookUp('laboratories', 'Johannes Gutenberg Universit\u00e4t', petdbGerman).paths,
+    ).toEqual(['JOHANNES GUTENBERG UNIVERSITAET', 'JOHANNES GUTENBERG-UNIVERSITAT']);
+    expect(lookUp('laboratories', 'gott', petdbGerman).paths).toEqual([
+      'GEORG\u2010AUGUST\u2010UNIVERSIT\u00c4T G\u00d6TTINGEN',
+      'UNIVERSITAET GOETTINGEN',
+    ]);
+    expect(lookUp('laboratories', 'zuri', petdbGerman).paths).toEqual(['ETH ZUERICH']);
+    expect(lookUp('laboratories', 'juel', ASTROMAT_LABORATORIES).paths).toEqual([
+      'KFA J\u00dcLICH',
+    ]);
+    expect(lookUp('laboratories', 'muen', ASTROMAT_LABORATORIES).paths).toEqual([
+      'UNIVERSITAET MUENSTER',
+      'UNIVERSITY OF M\u00dcNSTER',
+    ]);
+    expect(lookUp('laboratories', 'muen', petdbGerman).paths).toEqual(['UNIVERSITAET MUENSTER']);
+  });
 });
 
 describe('comparing two names', () => {
@@ -825,6 +955,58 @@ describe('a basalt named for where it erupts', () => {
 
   it('gets no such hint on Astromat, which has no tectonic settings', () => {
     expect(refusal('sample_types', ['MORB'], METEORITES).data).not.toHaveProperty('recovery');
+    for (const subtype of ['N-MORB', 'E-MORB', 'normal MORB']) {
+      expect(refusal('sample_types', [subtype], METEORITES).data).not.toHaveProperty('recovery');
+    }
+  });
+
+  it.each([
+    'N-MORB',
+    'n-morb',
+    'NMORB',
+    'N-MORBs',
+    'N\u2013MORB',
+    'normal MORB',
+    'normal-MORB',
+    'N-type MORB',
+    'E-MORB',
+    'EMORB',
+    'e-morb',
+    'E-MORBs',
+    'enriched MORB',
+    'E-type MORB',
+    'T-MORB',
+    'TMORB',
+    't-morb',
+    'T-MORBs',
+    'transitional MORB',
+    'T-type MORB',
+    'D-MORB',
+    'DMORB',
+    'd-morb',
+    'D-MORBs',
+    'depleted MORB',
+    'D-type MORB',
+    'P-MORB',
+    'PMORB',
+    'p-morb',
+    'P-MORBs',
+    'plume MORB',
+    'P-type MORB',
+  ])('points %s to MORB filters plus La/Sm separation in rockchem_build_sample_table', (input) => {
+    const error = refusal('sample_types', [input], ROCKS);
+    expect(error.data).toMatchObject({
+      reason: 'unknown_term',
+      candidates: [],
+      recovery: {
+        hint: 'Set sample_types to basalt and tectonic_settings to mid-ocean ridge, then call this tool again. PetDB does not record MORB subtypes; separate them by La/Sm with variables La and Sm in rockchem_build_sample_table.',
+      },
+    });
+    expect(error.message).not.toContain('Nearest');
+  });
+
+  it('refuses mare basalt on PetDB just like lunar basalt', () => {
+    expect(refusal('sample_types', ['mare basalt'], ROCKS).data?.reason).toBe('unknown_term');
   });
 });
 
@@ -887,8 +1069,6 @@ describe('a place that a mission went to', () => {
     ['Descartes Highlands', 'APOLLO 16'],
     ['Mare Tranquillitatis', 'APOLLO 11'],
     ['Chang\u2019e-5', "CHANG'E 5"],
-    ['Ryugu', 'HAYABUSA2'],
-    ['Bennu', 'OSIRIS-REX'],
     ['Mare Crisium', 'LUNA 24'],
   ])('%s is no feature, and the error names its expedition', (input, expedition) => {
     expect(refusal('features', [input], FEATURES).data).toMatchObject({
@@ -898,9 +1078,68 @@ describe('a place that a mission went to', () => {
     expect(lookUp('expeditions', expedition, MISSIONS).paths).toEqual([expedition]);
   });
 
+  // Most analyses of an asteroid's samples name no expedition.
+  it.each([
+    ['features', 'Ryugu', 'RYUGU'],
+    ['features', 'Bennu', 'BENNU'],
+    ['expeditions', 'Bennu', 'BENNU'],
+    ['expeditions', 'Hayabusa', 'ITOKAWA'],
+  ] as const)('as one of the %s, %s leads to a sample type', (filter, input, sampleType) => {
+    const vocabulary = filter === 'features' ? FEATURES : MISSIONS;
+    expect(refusal(filter, [input], vocabulary).data).toMatchObject({
+      reason: 'unknown_term',
+      recovery: { hint: `Set sample_types to ${sampleType}, then call this tool again.` },
+    });
+    expect(lookUp('sample_types', sampleType, METEORITES).paths).toEqual([
+      `ASTEROID > ${sampleType}`,
+    ]);
+  });
+
   it('is found itself where it is on record', () => {
     expect(lookUp('features', 'Shorty Crater', FEATURES).paths).toEqual(['CRATER > SHORTY CRATER']);
   });
+});
+
+describe('a place on record under two names of one feature type', () => {
+  it.each([
+    ['Kaapvaal', ['CRATON > KAAPVAAL', 'CRATON > KAAPVAAL CRATON']],
+    ['Kaapvaal craton', ['CRATON > KAAPVAAL', 'CRATON > KAAPVAAL CRATON']],
+    [
+      'Juan de Fuca Ridge',
+      [
+        'BACK-ARC_BASIN > JUAN DE FUCA RIDGE',
+        'SPREADING_CENTER > JUAN DE FUCA',
+        'SPREADING_CENTER > JUAN DE FUCA RIDGE',
+      ],
+    ],
+    ['Galapagos Islands', ['ISLAND_GROUP > GALAPAGOS', 'ISLAND_GROUP > GALAPAGOS ARCHIPELAGO']],
+  ])('%s selects both', (input, paths) => {
+    expect(lookUp('features', input, PLACES).paths).toEqual(paths);
+  });
+
+  it('is one answer where only its words match', () => {
+    const vocabulary: Vocabulary = {
+      database: 'petdb',
+      nodes: [node(['CRATON', 'EAST EUROPEAN']), node(['CRATON', 'EAST EUROPEAN CRATON'])],
+    };
+    expect(lookUp('features', 'European', vocabulary).paths).toEqual([
+      'CRATON > EAST EUROPEAN',
+      'CRATON > EAST EUROPEAN CRATON',
+    ]);
+  });
+
+  it('is not joined by an ending that is no word for its type', () => {
+    const vocabulary: Vocabulary = {
+      database: 'petdb',
+      nodes: [node(['SEAMOUNT', 'BROTHERS']), node(['SEAMOUNT', 'BROTHERS RIDGE'])],
+    };
+    expect(lookUp('features', 'Brothers', vocabulary).paths).toEqual(['SEAMOUNT > BROTHERS']);
+  });
+});
+
+it('offers an area for a place that PetDB has no name for', () => {
+  const { data } = refusal('features', ['Mount Rainier'], PLACES);
+  expect(data?.recovery).toEqual({ hint: expect.stringContaining('set near or bbox') });
 });
 
 it('SNC is the three kinds of Martian meteorite that its letters stand for', () => {

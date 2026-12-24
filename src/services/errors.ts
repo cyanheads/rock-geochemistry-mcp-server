@@ -13,6 +13,7 @@ import {
   McpError,
   notFound,
   rateLimited,
+  timeout,
   validationError,
 } from '@cyanheads/mcp-ts-core/errors';
 import type { Call, DatabaseId, FilterName } from './types.js';
@@ -80,21 +81,31 @@ export function noFilter(): McpError {
 
 /**
  * `unknown_term`: an input matches no name in the database. `samples` and `publication` have no
- * vocabulary to list, so they carry a recovery of their own.
+ * vocabulary to list, so they carry a recovery of their own, and so does a vocabulary listed in full,
+ * where searching for part of a name can't find another.
  *
+ * @param areAllListed - True when `nearest` holds every name the filter accepts.
  * @param hint - What to do instead, where the input itself says it.
- * @param nearest - Up to five names by edit distance. Empty for `samples` and `publication`.
+ * @param nearest - Names by edit distance, closest first. Empty for `samples` and `publication`.
  */
 export function unknownTerm(details: {
+  readonly areAllListed?: boolean;
   readonly database: DatabaseId;
   readonly field: FilterName;
   readonly hint?: string;
   readonly input: string;
   readonly nearest?: readonly TermCandidate[];
 }): McpError {
-  const { database, field, hint = RECOVERY_FOR_UNLISTED[field], input, nearest = [] } = details;
+  const { database, field, input, nearest = [] } = details;
+  const isWholeList = nearest.length > 0 && details.areAllListed === true;
+  const hint =
+    details.hint ??
+    (isWholeList
+      ? `Use the names this error lists that cover what you mean, or leave ${field} out.`
+      : RECOVERY_FOR_UNLISTED[field]);
+  const heading = isWholeList ? `All the names for ${field}` : 'Nearest names';
   const suggestion =
-    nearest.length > 0 ? ` Nearest names: ${nearest.map(describeCandidate).join('; ')}.` : '';
+    nearest.length > 0 ? ` ${heading}: ${nearest.map(describeCandidate).join('; ')}.` : '';
   return notFound(
     `Nothing in ${database} matches "${input}" for ${field}.${suggestion}`,
     {
@@ -111,18 +122,21 @@ export function unknownTerm(details: {
 /**
  * `ambiguous_term`: an input matches several names, or more than a filter may hold.
  *
+ * @param elsewhere - Where else the input may be, as one sentence. It ends the recovery for samples.
  * @param total - How many matched, when `candidates` lists only some of them.
  */
 export function ambiguousTerm(details: {
   readonly candidates: readonly TermCandidate[];
   readonly database: DatabaseId;
+  readonly elsewhere?: string;
   readonly field: FilterName;
   readonly input: string;
   readonly total?: number;
 }): McpError {
-  const { candidates, database, field, input, total = candidates.length } = details;
+  const { candidates, database, elsewhere, field, input, total = candidates.length } = details;
   const listed = total > candidates.length ? ', among them' : '';
-  const hint = RECOVERY_FOR_SEVERAL_SAMPLES[field];
+  const recovery = RECOVERY_FOR_SEVERAL_SAMPLES[field];
+  const hint = recovery && [recovery, elsewhere].filter(Boolean).join(' ');
   const what = hint ? 'samples' : `names for ${field}`;
   return validationError(
     `"${input}" matches ${total} ${what} in ${database}${listed}: ${candidates.map(describeCandidate).join('; ')}.`,
@@ -142,7 +156,7 @@ export function ambiguousTerm(details: {
  * counts asked for.
  *
  * @param why - One sentence that names the filter.
- * @param hint - Replaces the contract's recovery. See {@link SCOPED_COUNT_HINTS}.
+ * @param hint - Replaces the contract's recovery.
  */
 export function unsupportedFilter(details: {
   readonly database: DatabaseId;
@@ -158,13 +172,6 @@ export function unsupportedFilter(details: {
     ...(hint && { recovery: { hint } }),
   });
 }
-
-/** Recoveries for filters that can't scope a vocabulary's counts. */
-export const SCOPED_COUNT_HINTS = {
-  years: 'Set year_from and year_to to the same year, or leave them out.',
-  variable: (variable: string) =>
-    `Leave out ${variable}, or read it with rockchem_search_analyses.`,
-} as const;
 
 /**
  * `conflicting_filters`: two inputs contradict each other.
@@ -208,6 +215,36 @@ export function tooManyVariables(count: number): McpError {
 export const MAX_SCAN_ANALYSES = 20_000;
 
 /**
+ * Most author-derived citation numbers sent in one `citation=` parameter. PetDB accepts 400
+ * (12,762 B URL) and rejects 600 with HTTP 414.
+ */
+export const MAX_AUTHOR_CITATIONS = 400;
+
+/**
+ * `too_broad`: an author filter routed through `citation=` matches more papers than one request URL
+ * can carry.
+ */
+export function tooManyAuthorCitations(details: {
+  readonly count: number;
+  readonly database: DatabaseId;
+}): McpError {
+  const { count, database } = details;
+  return validationError(
+    `These authors match ${count} papers in ${database}, above the ${MAX_AUTHOR_CITATIONS}-paper limit for one request.`,
+    {
+      reason: 'too_broad',
+      field: 'authors',
+      database,
+      count,
+      limit: MAX_AUTHOR_CITATIONS,
+      recovery: {
+        hint: `Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to ${MAX_AUTHOR_CITATIONS} or fewer.`,
+      },
+    },
+  );
+}
+
+/**
  * `too_broad`: more analyses match than the call reads, and a partial read would be biased.
  *
  * @param callerSetsMax - From `ScanOptions`. The message suggests raising `max_analyses` only when
@@ -241,6 +278,50 @@ export function tooBroad(details: {
   );
 }
 
+/** One sample input that finished resolving before the call's time ran out. */
+export interface ResolvedSampleRef {
+  readonly id: string;
+  readonly input: string;
+}
+
+/**
+ * `Timeout` when resolving the `samples` filter runs out of time mid-list. Carries the resolved
+ * IDs and remaining inputs in both `data` and `message` (`literals`) so the caller can resume with
+ * IDs instead of running on a subset.
+ */
+export function sampleResolutionTimeout(details: {
+  readonly cause?: unknown;
+  readonly database: DatabaseId;
+  readonly remaining: readonly string[];
+  readonly resolved: readonly ResolvedSampleRef[];
+}): McpError {
+  const { cause, database, remaining, resolved } = details;
+  const resolvedText = resolved.map(({ id, input }) => `${input} (id ${id})`).join('; ');
+  const remainingText = remaining.join('; ');
+  const progress =
+    resolved.length > 0
+      ? ` Resolved (${resolved.length}): ${resolvedText}. Remaining (${remaining.length}): ${remainingText}.`
+      : ` Remaining (${remaining.length}): ${remainingText}.`;
+  const hint =
+    resolved.length > 0
+      ? 'Retry with the resolved IDs in place of those names, or split the samples list across smaller calls.'
+      : 'Retry with fewer sample names per call, or pass sample IDs from rockchem_search_samples.';
+  const literals = [
+    ...new Set([...resolved.flatMap(({ id, input }) => [input, id]), ...remaining].filter(Boolean)),
+  ];
+  return timeout(
+    `Resolving samples in ${database} ran out of time before all inputs finished.${progress}`,
+    {
+      database,
+      field: 'samples',
+      resolved: resolved.map(({ id, input }) => ({ input, id })),
+      remaining: [...remaining],
+      recovery: { hint },
+    },
+    { ...(cause !== undefined && { cause }), literals },
+  );
+}
+
 /**
  * `upstream_busy`: the request queue is full or slow, or the database asked for fewer requests.
  *
@@ -255,6 +336,38 @@ export function upstreamBusy(details: {
   return rateLimited(
     `${database} can't take another request right now. Try again in ${retryAfterSeconds} seconds.`,
     { reason: 'upstream_busy', database, retryAfter: retryAfterSeconds },
+    { cause },
+  );
+}
+
+/**
+ * `upstream_unavailable`: the database is down, unreachable, or returned a 5xx or unreadable reply.
+ * Preserves the underlying error's code (`ServiceUnavailable`, or `Timeout` on HTTP 504) and numeric
+ * HTTP `status` when present, without echoing raw upstream error text.
+ */
+export function upstreamUnavailable(details: {
+  readonly cause: unknown;
+  readonly code?: JsonRpcErrorCode;
+  readonly database: DatabaseId;
+  readonly status?: number;
+}): McpError {
+  const {
+    cause,
+    code = cause instanceof McpError ? cause.code : JsonRpcErrorCode.ServiceUnavailable,
+    database,
+    status = cause instanceof McpError && typeof cause.data?.status === 'number'
+      ? cause.data.status
+      : undefined,
+  } = details;
+  return new McpError(
+    code,
+    `${database} is unavailable right now.`,
+    {
+      reason: 'upstream_unavailable',
+      database,
+      retryable: true,
+      ...(status !== undefined && { status }),
+    },
     { cause },
   );
 }

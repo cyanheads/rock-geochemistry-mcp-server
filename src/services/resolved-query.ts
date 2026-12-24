@@ -51,12 +51,20 @@ function selectedPaths(terms: readonly ResolvedTerm[] = []): string[] {
   return sortedPaths(terms.flatMap((term) => term.nodes));
 }
 
+function sortedAuthorCitations(query: ResolvedQuery): number[] | null {
+  if (query.authorCitations === undefined) return null;
+  return [...new Set(query.authorCitations.map(({ citationNumber }) => citationNumber))].sort(
+    (a, b) => a - b,
+  );
+}
+
 /**
  * The query's canonical form: two queries that select the same analyses and read the same variables
  * share it, however the caller spelled or ordered the names. Use it in cache keys, and hashed in a
  * cursor. Add whatever else a cached value depends on, such as scan options.
  */
 export function queryKey(query: ResolvedQuery): string {
+  const authorCitations = sortedAuthorCitations(query);
   return JSON.stringify([
     query.database,
     query.material.kind === 'any' ? [] : sortedPaths(query.material.nodes),
@@ -67,6 +75,7 @@ export function queryKey(query: ResolvedQuery): string {
     [query.years?.from ?? null, query.years?.to ?? null],
     query.variables.map(({ code, groups }) => JSON.stringify([code, ...[...groups].sort()])).sort(),
     query.sampleName?.toLowerCase() ?? null,
+    ...(authorCitations === null ? [] : [authorCitations]),
   ]);
 }
 
@@ -99,19 +108,59 @@ const BROAD_FILTERS: ReadonlySet<FilterName> = new Set([
   'year_to',
 ]);
 
+/** Whether PetDB's `laboratories` filter holds a comma name and therefore can't narrow upstream. */
+function isLocalOnlyLaboratory({
+  database,
+  terms,
+}: Pick<ResolvedQuery, 'database' | 'terms'>): boolean {
+  return (
+    database === 'petdb' &&
+    (terms.laboratories ?? []).some(({ nodes }) =>
+      nodes.some(({ spellings }) => spellings.some(([name]) => name?.includes(',') === true)),
+    )
+  );
+}
+
+/** Whether Astromat's `methods` filter is set (applied locally only, never narrows upstream). */
+function isLocalOnlyMethod({
+  database,
+  terms,
+}: Pick<ResolvedQuery, 'database' | 'terms'>): boolean {
+  return database === 'astromat' && (terms.methods?.length ?? 0) > 0;
+}
+
 /** Whether the filters select part of the database rather than most of it. */
 export function isNarrowed(query: ResolvedQuery): boolean {
-  return activeFilters(query).some((filter) => !BROAD_FILTERS.has(filter));
+  const localLab = isLocalOnlyLaboratory(query);
+  const localMethod = isLocalOnlyMethod(query);
+  return activeFilters(query).some(
+    (filter) =>
+      !BROAD_FILTERS.has(filter) &&
+      !(localLab && filter === 'laboratories') &&
+      !(localMethod && filter === 'methods'),
+  );
 }
 
 /**
  * The query without some of its filters, for counts such as "what would match without this one".
  * Leaving out `material`, `minerals`, or `components` selects every material. The two year bounds
- * go together.
+ * go together. Leaving out `authors` drops any derived `authorCitations`; leaving out `publication`
+ * or years keeps them so plan-time narrowing recomputes the citation set.
  */
 export function omitFilters(query: ResolvedQuery, omitted: readonly FilterName[]): ResolvedQuery {
   const drop = new Set(omitted);
-  const { area, publications, sampleName, samples, terms, variables, years, ...rest } = query;
+  const {
+    area,
+    authorCitations,
+    methodCodes,
+    publications,
+    sampleName,
+    samples,
+    terms,
+    variables,
+    years,
+    ...rest
+  } = query;
   const anyMaterial = drop.has('material') || drop.has('minerals') || drop.has('components');
   return {
     ...rest,
@@ -123,6 +172,8 @@ export function omitFilters(query: ResolvedQuery, omitted: readonly FilterName[]
     ),
     variables: drop.has('variables') ? [] : variables,
     ...(area && !drop.has(area.kind) && { area }),
+    ...(authorCitations !== undefined && !drop.has('authors') && { authorCitations }),
+    ...(methodCodes !== undefined && !drop.has('methods') && { methodCodes }),
     ...(sampleName !== undefined && !drop.has('name') && { sampleName }),
     ...(years && !drop.has('year_from') && !drop.has('year_to') && { years }),
   };

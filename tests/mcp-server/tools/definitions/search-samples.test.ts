@@ -17,6 +17,7 @@ import {
   installFakeDatabase,
   type RawRecord,
   rawRecords,
+  rawValue,
 } from '../../../helpers/fake-database.js';
 import {
   type FakeNetwork,
@@ -379,55 +380,72 @@ describe('coordinates that no place has', () => {
 });
 
 describe('filters that a listing cannot check', () => {
-  const YEARS = { year_from: 1_970, year_to: 1_985 };
+  /** Made up: an analysis with forsterite, or without. */
+  const withForsterite = (name: string, isIn: boolean, more: RawRecord = {}) =>
+    namedAnalysis(name, name, 1, {
+      variables: [{ variableGroup: 'EM', variable: isIn ? 'FO[EM]' : 'EN[EM]', value: '90' }],
+      ...more,
+    });
 
-  const analysisIn = (year: number, name: string, values: number, more: RawRecord = {}) =>
-    namedAnalysis(name, hexId(values), values, { citationPublicationYear: year, ...more });
-
-  it('read analyses instead: a year range', async () => {
+  it('read analyses instead, which have the samples without coordinates too', async () => {
+    const sampleGeometry = { coordinates: [-20, 64], type: 'point' };
     useSamples({
       analyses: [
-        analysisIn(1_975, 'IN-1', 4, { sampleGeometry: { coordinates: [-20, 64], type: 'point' } }),
-        analysisIn(1_985, 'IN-2', 9),
-        analysisIn(1_990, 'LATER', 30),
+        withForsterite('IN-1', true, { sampleGeometry }),
+        withForsterite('IN-2', true),
+        withForsterite('OTHER', false),
       ],
     });
-    const { data, notices } = await search({ features: ['Iceland'], ...YEARS });
+    const { data, notices } = await search({ features: ['Iceland'], variables: ['FO[EM]'] });
     expect(data.samples).toEqual([
-      expect.objectContaining({ names: ['IN-2'], n_values: 9 }),
-      expect.objectContaining({ names: ['IN-1'], n_values: 4, latitude: 64, longitude: -20 }),
+      expect.objectContaining({ names: ['IN-1'], n_values: 1, latitude: 64, longitude: -20 }),
+      expect.objectContaining({ names: ['IN-2'], n_values: 1 }),
     ]);
     expect(data.total_is_exact).toBe(true);
-    // A scan has the samples without coordinates too, and their papers.
     expect(notices).not.toContain(NO_COORDINATES);
     expect(data.citation[0]?.publication_count).toBe(1);
     expect(sent().map(([route]) => route)).toEqual(['/search/results']);
+  });
+
+  it('do not include a range of years', async () => {
+    useSamples(AXIAL);
+    const { notices } = await search({ features: ['Iceland'], year_from: 1_970, year_to: 1_985 });
+    expect(notices).toContain(NO_COORDINATES);
+    expect(sent()).toEqual([
+      [
+        '/locations/samples',
+        {
+          geoFeatures: 'COUNTRY::[ICELAND]||OCEAN_ISLAND::[ICELAND]',
+          publicationYears: '1970||1985',
+        },
+      ],
+    ]);
   });
 
   it('read analyses instead: a variable in square brackets', async () => {
     useSamples({ analyses: entriesOf('petdb-search-mineral-olivine') });
     await search({ features: ['Iceland'], variables: ['FO[EM]'] });
     expect(sent()).toEqual([
-      ['/search/results', { geoFeatures: 'COUNTRY::[ICELAND]||OCEAN_ISLAND::[ICELAND]' }],
+      [
+        '/search/results',
+        { geoFeatures: 'COUNTRY::[ICELAND]||OCEAN_ISLAND::[ICELAND]', variables: 'EM' },
+      ],
     ]);
   });
 
-  it('read analyses instead: a DOI of several papers', async () => {
+  it('do not include a DOI of several papers', async () => {
     // Both papers on Leg 37 are on record with the DOI of the first.
     ({ network } = installFakeDatabase({
-      analyses: ({ citation }) => [
-        namedAnalysis(`of ${citation}`, hexId(citation === 'citationNum::362' ? 1 : 2), 5),
-      ],
-      other: ({ parameters, url }) =>
-        url.pathname.endsWith('/citations')
-          ? json(recordedText(`petdb-citations-papers-${parameters.analysisTypes}`))
-          : undefined,
+      other: ({ parameters, url }) => {
+        if (url.pathname.endsWith('/citations')) {
+          return json(recordedText(`petdb-citations-papers-${parameters.analysisTypes}`));
+        }
+        return url.pathname.endsWith('/locations/samples')
+          ? json({ status: 'success', data: AXIAL.locations })
+          : undefined;
+      },
     }));
     const { data } = await search({ publication: 'https://doi.org/10.2973/DSDP.proc.37.140.1977' });
-    expect(data.samples.map(({ names }) => names[0]).toSorted()).toEqual([
-      'of citationNum::362',
-      'of citationNum::501',
-    ]);
     expect(data.resolved.filters).toEqual([
       {
         filter: 'publication',
@@ -436,24 +454,17 @@ describe('filters that a listing cannot check', () => {
       },
     ]);
     expect(sent().filter(([route]) => route !== '/citations')).toEqual([
-      ['/search/results', { citation: 'citationNum::362' }],
-      ['/search/results', { citation: 'citationNum::501' }],
+      ['/locations/samples', { citation: 'citationNum::[362]||citationNum::[501]' }],
     ]);
-  });
-
-  it('a single citation number is no reason to', async () => {
-    useSamples(AXIAL);
-    await search({ publication: '5072' });
-    expect(sent()).toEqual([['/locations/samples', { citation: 'citationNum::5072' }]]);
   });
 
   it('fail as too_broad where more match than a scan reads', async () => {
     // Made up: a full first page, and a count of one more than a scan reads.
     useSamples({
-      analyses: rawRecords(2_001, () => ({ citationPublicationYear: 1_975 })),
+      analyses: rawRecords(2_001),
       count: () => 20_001,
     });
-    const failure = await fail({ features: ['Iceland'], ...YEARS });
+    const failure = await fail({ features: ['Iceland'], variables: ['FO[EM]'] });
     expectFailure(failure, {
       code: ValidationError,
       hint: 'Narrow with name, a more specific sample_types, or material. rockchem_list_terms with field sample_types lists narrower types: pass your other filters, and the type you gave as query.',
@@ -586,28 +597,38 @@ describe('a name beside filters', () => {
     ]);
   });
 
-  const dated = (name: string, id: string, year: number) =>
-    namedAnalysis(name, id, 2, { citationPublicationYear: year });
-  const RANGE = { year_from: 1_975, year_to: 1_980 };
+  /** Made up: an analysis with forsterite, or without. */
+  const grain = (name: string, id: string, isIn = true) =>
+    namedAnalysis(name, id, 1, {
+      variables: [{ variableGroup: 'EM', variable: isIn ? 'FO[EM]' : 'EN[EM]', value: '90' }],
+    });
+  const FORSTERITE = { variables: ['FO[EM]'] };
 
   it('of few samples, with filters only a scan can check, scans those samples', async () => {
     const ids = ALV_5.lookup.map(({ sampleId }) => String(sampleId));
     useSamples({
       ...ALV_5,
-      analyses: ids.map((id, index) => dated(`ALV-5 no. ${index}`, id, 1_978 + index)),
+      analyses: ids.map((id, index) => grain(`ALV-5 no. ${index}`, id, index < 3)),
     });
-    const { data } = await search({ name: 'ALV-5', ...RANGE });
-    // 1978, 1979, and 1980 are in the range, 1981 is not.
+    const { data } = await search({ name: 'ALV-5', ...FORSTERITE });
     expect(data.total).toBe(3);
-    const scans = sent().filter(([route]) => route === '/search/results');
-    expect(scans.map(([, { sample }]) => sample).toSorted()).toEqual(
-      ids.map((id) => `id::${id}`).toSorted(),
-    );
+    expect(sent().filter(([route]) => route === '/search/results')).toEqual([
+      [
+        '/search/results',
+        {
+          sample: ids
+            .map((id) => `id::[${id}]`)
+            .toSorted()
+            .join('||'),
+          variables: 'EM',
+        },
+      ],
+    ]);
   });
 
   it('of many samples, with nothing that narrows, is ambiguous_term', async () => {
     useSamples(THIRTEEN);
-    const failure = await fail({ name: '13-2', ...RANGE });
+    const failure = await fail({ name: '13-2', ...FORSTERITE });
     expectFailure(failure, {
       code: ValidationError,
       hint: 'Use a longer part of the name, or add a filter that narrows the search, such as features, sample_types, or an area.',
@@ -630,13 +651,13 @@ describe('a name beside filters', () => {
   it('of many samples, with a filter that narrows, reads what the filter selects', async () => {
     useSamples({
       ...THIRTEEN,
-      analyses: [dated('13-2', hexId(1), 1_976), dated('OTHER', hexId(2), 1_976)],
+      analyses: [grain('13-2', hexId(1)), grain('OTHER', hexId(2))],
     });
-    const { data } = await search({ name: '13-2', features: ['Loihi'], ...RANGE });
+    const { data } = await search({ name: '13-2', features: ['Loihi'], ...FORSTERITE });
     expect(data.samples.map(({ names }) => names)).toEqual([['13-2']]);
     expect(sent().at(-1)).toEqual([
       '/search/results',
-      { geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]' },
+      { geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]', variables: 'EM' },
     ]);
   });
 
@@ -839,7 +860,7 @@ describe('failures', () => {
     const failure = await fail(input);
     expectFailure(failure, {
       code: ValidationError,
-      hint: 'Add name, or at least one of sample_types, features, tectonic_settings, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each filter accepts.',
+      hint: 'Add name, or at least one of sample_types, features, tectonic_settings, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each filter accepts.',
       reason: 'no_filter',
     });
     expect(sentTo(network)).toEqual([]);
@@ -972,6 +993,69 @@ it('writes names that are Markdown so that they read back', async () => {
   expect(table[0]?.parent).toBe('P | *Q*\n# R');
 });
 
+describe('methods filter (#9)', () => {
+  it('sends PetDB methods on /locations/samples when variables is unset, and scans when variables is set', async () => {
+    useSamples({
+      locations: [locationEntry('HEKLA', [{ id: hexId(1), name: 'H-1970-L', values: 2 }])],
+    });
+    const listed = await search({
+      features: ['Iceland'],
+      methods: ['THERMAL IONIZATION MASS SPECTROMETRY'],
+    });
+    expect(listed.data.total).toBe(1);
+    expect(sent().at(-1)).toEqual([
+      '/locations/samples',
+      {
+        geoFeatures: 'COUNTRY::[ICELAND]||OCEAN_ISLAND::[ICELAND]',
+        methods: 'THERMAL IONIZATION MASS SPECTROMETRY',
+      },
+    ]);
+
+    // With variables set, PetDB must scan so Hekla's ICP-OES SiO2 is excluded under TIMS.
+    useSamples({ analyses: recorded('petdb-search-iceland-tims').data });
+    const scanned = await search({
+      features: ['Iceland'],
+      methods: ['THERMAL IONIZATION MASS SPECTROMETRY'],
+      variables: ['SiO2'],
+    });
+    expect(scanned.data.total).toBe(0);
+    expect(sent().at(-1)?.[0]).toBe('/search/results');
+  });
+
+  it('scans Astromat analyses with methods omitted upstream and counts only matching values', async () => {
+    const mixed = {
+      ...recorded('astromat-search-australia-methods').data[0],
+      batchId: 'mixed-1',
+      sampleId: 'sample-mixed-1',
+      sampleName: 'MIXED-AU',
+      variables: [
+        {
+          ...rawValue('MgO', 7.5),
+          methodCode: 'EMP',
+          methodName: 'ELECTRON MICROPROBE',
+        },
+        {
+          ...rawValue('SiO2', 50.0),
+          methodCode: 'XRF',
+          methodName: 'X-RAY FLUORESCENCE',
+        },
+      ],
+    };
+    useSamples({ analyses: [mixed] });
+    const result = await search({
+      database: 'astromat',
+      features: ['Australia'],
+      methods: ['EMP'],
+    });
+    expect(result.data.samples).toMatchObject([
+      { id: 'sample-mixed-1', names: ['MIXED-AU'], n_values: 1 },
+    ]);
+    expect(sent().find(([route]) => route === '/search/results')?.[1]).not.toHaveProperty(
+      'methods',
+    );
+  });
+});
+
 it('is declared as the design says', () => {
   expect(searchSamples.annotations).toEqual({
     readOnlyHint: true,
@@ -988,5 +1072,6 @@ it('is declared as the design says', () => {
     ['too_many_variables', ValidationError],
     ['too_broad', ValidationError],
     ['upstream_busy', RateLimited],
+    ['upstream_unavailable', ServiceUnavailable],
   ]);
 });

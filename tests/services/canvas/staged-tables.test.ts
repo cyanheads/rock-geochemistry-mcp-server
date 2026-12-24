@@ -4,7 +4,9 @@
  * @module tests/services/canvas/staged-tables
  */
 
-import { describe, expect, it } from 'vitest';
+import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createCanvasBridge } from '@/services/canvas/canvas-bridge.js';
 import {
   measurementsContents,
   rowsContents,
@@ -15,10 +17,12 @@ import {
   analysisRow,
   measurement,
   PORTNER,
+  provenance,
   rowValue,
   sampleRow,
   variable,
 } from '../../helpers/builders.js';
+import { ABSOLUTE_CAP_MS, openCanvas, type TestCanvas } from '../../helpers/canvas.js';
 
 function columnNames<T>({ columns }: TableContents<T>): string[] {
   return columns.map(({ name }) => name);
@@ -161,6 +165,30 @@ describe('the table of samples', () => {
       ]),
     );
   });
+
+  it('omits analysis-only columns from per-sample tables', () => {
+    const names = new Set(columnNames(contents));
+    for (const analysisOnly of [
+      'analysis_id',
+      'material',
+      'laboratory',
+      'is_average',
+      'comment',
+      'citation_number',
+      'publication',
+      'year',
+      'doi',
+      'spot',
+      'heated',
+      'temperature',
+      'grain',
+      'rim_core',
+      'inclusion_size',
+      'mineral_size',
+    ]) {
+      expect(names.has(analysisOnly)).toBe(false);
+    }
+  });
 });
 
 describe('the table of analyses', () => {
@@ -170,14 +198,22 @@ describe('the table of analyses', () => {
       analysisRow('a', {
         ...FULL_ROW,
         comment: 'bomb digestion',
+        grain: 'PC',
+        heated: false,
+        inclusionSize: '21 diameter(µm)',
         isAverage: false,
         laboratory: 'LDEO | WHOI',
         material: 'GLASS',
+        mineralSize: '0.4-2.0 mm',
         nAnalyses: 1,
         publication: PORTNER,
+        rimCore: 'Rim',
+        spot: 'NMI1a',
+        temperature: '1285',
         values: [rowValue('MgO', 7.4)],
       }),
-      analysisRow('b'),
+      analysisRow('b', { heated: true, spot: 'OL4', values: [rowValue('MgO', 8.1)] }),
+      analysisRow('c'),
     ],
     variables: [MGO],
   });
@@ -190,6 +226,13 @@ describe('the table of analyses', () => {
         ...ROW_FIELDS,
         'analysis_id',
         'material',
+        'spot',
+        'heated',
+        'temperature',
+        'grain',
+        'rim_core',
+        'inclusion_size',
+        'mineral_size',
         'laboratory',
         'is_average',
         'comment',
@@ -207,29 +250,44 @@ describe('the table of analyses', () => {
       citation_number: 'INTEGER',
       comment: 'VARCHAR',
       doi: 'VARCHAR',
+      grain: 'VARCHAR',
+      heated: 'BOOLEAN',
+      inclusion_size: 'VARCHAR',
       is_average: 'BOOLEAN',
       laboratory: 'VARCHAR',
       material: 'VARCHAR',
+      mineral_size: 'VARCHAR',
       publication: 'VARCHAR',
+      rim_core: 'VARCHAR',
+      spot: 'VARCHAR',
+      temperature: 'VARCHAR',
       year: 'INTEGER',
     });
   });
 
   it('reads the analysis and its paper, and false as false', () => {
-    const [full, bare] = rowsOf(contents);
+    const [full, heatedTrue, bare] = rowsOf(contents);
     expect(full).toMatchObject({
       ...FULL_ROW_COLUMNS,
       analysis_id: 'a',
       citation_number: 5072,
       comment: 'bomb digestion',
       doi: '10.1029/2025gc012229',
+      grain: 'PC',
+      heated: false,
+      inclusion_size: '21 diameter(µm)',
       is_average: false,
       laboratory: 'LDEO | WHOI',
       material: 'GLASS',
+      mineral_size: '0.4-2.0 mm',
       n_analyses: 1,
       publication: 'Portner, 2025',
+      rim_core: 'Rim',
+      spot: 'NMI1a',
+      temperature: '1285',
       year: 2025,
     });
+    expect(heatedTrue).toMatchObject({ analysis_id: 'b', heated: true, spot: 'OL4' });
     for (const absent of [
       'is_average',
       'comment',
@@ -237,6 +295,13 @@ describe('the table of analyses', () => {
       'year',
       'doi',
       'material',
+      'spot',
+      'heated',
+      'temperature',
+      'grain',
+      'rim_core',
+      'inclusion_size',
+      'mineral_size',
       'MgO',
     ]) {
       expect(bare).not.toHaveProperty(absent);
@@ -321,6 +386,9 @@ describe('the table of measurements', () => {
   const full = analysis('an-1', {
     comment: 'PILLOW LAVA',
     dataSource: 'PetDB',
+    grain: 'PC',
+    heated: false,
+    inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
     isAverage: true,
     material: { kind: 'inclusion', hostMineral: 'OLIVINE', type: 'GLASS' },
     measurements: [
@@ -347,8 +415,10 @@ describe('the table of measurements', () => {
         variable: 'Ni',
       },
     ],
+    mineralSize: '0.4-2.0 mm',
     publication: PORTNER,
     recordedMaterial: 'INCLUSION',
+    rimCore: 'Rim',
     sample: {
       expedition: 'KN207',
       features: [{ name: 'AXIAL', type: 'SEAMOUNT' }, { name: 'JUAN DE FUCA RIDGE' }],
@@ -363,7 +433,9 @@ describe('the table of measurements', () => {
       tectonicSettings: ['SPREADING_CENTER', 'SEAMOUNT'],
       typePath: ['igneous', 'volcanic', 'mafic', 'BASALT'],
     },
+    spot: 'XL 16 MI 1',
     substance: 'GLASS inclusion in OLIVINE',
+    temperature: '1250',
   });
   const contents = measurementsContents([
     full,
@@ -390,6 +462,13 @@ describe('the table of measurements', () => {
       'substance',
       'mineral',
       'host_mineral',
+      'spot',
+      'heated',
+      'temperature',
+      'grain',
+      'rim_core',
+      'inclusion_size',
+      'mineral_size',
       'variable',
       'variable_group',
       'value',
@@ -420,16 +499,23 @@ describe('the table of measurements', () => {
     const types = typesOf(contents);
     expect(types).toMatchObject({
       citation_number: 'INTEGER',
+      grain: 'VARCHAR',
+      heated: 'BOOLEAN',
+      inclusion_size: 'VARCHAR',
       is_average: 'BOOLEAN',
       latitude: 'DOUBLE',
       longitude: 'DOUBLE',
+      mineral_size: 'VARCHAR',
+      rim_core: 'VARCHAR',
+      spot: 'VARCHAR',
+      temperature: 'VARCHAR',
       // As recorded, so text.
       deviation: 'VARCHAR',
       reported_value: 'VARCHAR',
       value: 'DOUBLE',
       year: 'INTEGER',
     });
-    expect(Object.values(types).filter((type) => type !== 'VARCHAR')).toHaveLength(6);
+    expect(Object.values(types).filter((type) => type !== 'VARCHAR')).toHaveLength(7);
   });
 
   it('has one row a value, and none for an analysis without values', () => {
@@ -454,24 +540,31 @@ describe('the table of measurements', () => {
       expedition: 'KN207',
       features: 'AXIAL | JUAN DE FUCA RIDGE',
       geologic_age: 'HOLOCENE',
+      grain: 'PC',
+      heated: false,
       host_mineral: 'OLIVINE',
+      inclusion_size: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
       is_average: true,
       laboratory: 'LDEO',
       latitude: 0,
       longitude: -130.02,
       material: 'INCLUSION',
       method: 'EMP',
+      mineral_size: '0.4-2.0 mm',
       parent: 'D516-PC75L',
       publication: 'Portner, 2025',
       repeats_analysis: 'an-0',
       reported_unit: 'wt%',
       reported_value: '7.4',
+      rim_core: 'Rim',
       sample_id: 's-1',
       sample_key: 'petdb:s-1',
       sample_name: 'D516',
       sample_type: 'igneous > volcanic > mafic > BASALT',
+      spot: 'XL 16 MI 1',
       substance: 'GLASS inclusion in OLIVINE',
       tectonic_settings: 'SPREADING_CENTER | SEAMOUNT',
+      temperature: '1250',
       unit: 'wt%',
       value: 7.4,
       variable: 'MgO',
@@ -507,5 +600,136 @@ describe('the table of measurements', () => {
       ]),
     );
     expect(garnet).toMatchObject({ host_mineral: 'DIA', mineral: 'GARNET' });
+  });
+});
+
+describe('DuckDB staging of spot, heating, crystal type, rim/core, and size', () => {
+  let engine: TestCanvas;
+
+  beforeAll(() => {
+    engine = openCanvas();
+  });
+
+  afterAll(() => engine.close());
+
+  it('stores true, false, and NULL for heated alongside spot, temperature, grain, rim_core, and sizes', async () => {
+    const bridge = createCanvasBridge(engine.canvas, ABSOLUTE_CAP_MS);
+    const call = { ctx: createMockContext(), recoveries: {} };
+    const rows = [
+      analysisRow('heated-yes', {
+        spot: 'XL 16 MI 1',
+        heated: true,
+        temperature: '35 DEGREES CELSIUS',
+        inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+        values: [rowValue('MgO', 9.2)],
+      }),
+      analysisRow('heated-no', {
+        spot: 'NMI1a',
+        heated: false,
+        rimCore: 'Rim',
+        inclusionSize: '21 diameter(µm)',
+        values: [rowValue('MgO', 8.4)],
+      }),
+      analysisRow('heated-null', {
+        grain: 'PC',
+        rimCore: 'Core',
+        mineralSize: '0.4-2.0 mm',
+        values: [rowValue('MgO', 48.1)],
+      }),
+    ];
+    const analyses = [
+      analysis('heated-yes', {
+        spot: 'XL 16 MI 1',
+        heated: true,
+        temperature: '35 DEGREES CELSIUS',
+        inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+        measurements: [measurement('MgO', 9.2)],
+      }),
+      analysis('heated-no', {
+        spot: 'NMI1a',
+        heated: false,
+        rimCore: 'Rim',
+        inclusionSize: '21 diameter(µm)',
+        measurements: [measurement('MgO', 8.4)],
+      }),
+      analysis('heated-null', {
+        grain: 'PC',
+        rimCore: 'Core',
+        mineralSize: '0.4-2.0 mm',
+        measurements: [measurement('MgO', 48.1)],
+      }),
+    ];
+    const staged = await bridge.stage(
+      { analyses, per: 'analysis', provenance: provenance(), rows, variables: [MGO] },
+      call,
+    );
+    if (!staged) throw new Error('Expected staged tables.');
+
+    const expected = [
+      {
+        analysis_id: 'heated-no',
+        spot: 'NMI1a',
+        heated: false,
+        temperature: null,
+        grain: null,
+        rim_core: 'Rim',
+        inclusion_size: '21 diameter(µm)',
+        mineral_size: null,
+      },
+      {
+        analysis_id: 'heated-null',
+        spot: null,
+        heated: null,
+        temperature: null,
+        grain: 'PC',
+        rim_core: 'Core',
+        inclusion_size: null,
+        mineral_size: '0.4-2.0 mm',
+      },
+      {
+        analysis_id: 'heated-yes',
+        spot: 'XL 16 MI 1',
+        heated: true,
+        temperature: '35 DEGREES CELSIUS',
+        grain: null,
+        rim_core: null,
+        inclusion_size: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+        mineral_size: null,
+      },
+    ];
+
+    for (const table of [staged.rowsTable, staged.measurementsTable]) {
+      const all = await bridge.query(
+        staged.canvasId,
+        `SELECT analysis_id, spot, heated, temperature, grain, rim_core, inclusion_size, mineral_size FROM ${table} ORDER BY analysis_id`,
+        10,
+        call,
+      );
+      expect(all.rows).toEqual(expected);
+
+      const onlyTrue = await bridge.query(
+        staged.canvasId,
+        `SELECT analysis_id FROM ${table} WHERE heated = true`,
+        10,
+        call,
+      );
+      expect(onlyTrue.rows).toEqual([{ analysis_id: 'heated-yes' }]);
+
+      const onlyFalse = await bridge.query(
+        staged.canvasId,
+        `SELECT analysis_id FROM ${table} WHERE heated = false`,
+        10,
+        call,
+      );
+      expect(onlyFalse.rows).toEqual([{ analysis_id: 'heated-no' }]);
+
+      const onlyNull = await bridge.query(
+        staged.canvasId,
+        `SELECT analysis_id FROM ${table} WHERE heated IS NULL`,
+        10,
+        call,
+      );
+      expect(onlyNull.rows).toEqual([{ analysis_id: 'heated-null' }]);
+    }
   });
 });

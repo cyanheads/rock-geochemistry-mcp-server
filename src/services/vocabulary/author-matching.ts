@@ -4,7 +4,7 @@
  * @module services/vocabulary/author-matching
  */
 
-import { bareForm, plainText, plainWords } from './name-folding.js';
+import { bareForm, plainText, plainWords, umlautBareForms } from './name-folding.js';
 import { type IndexedNode, matched, type TermMatch } from './term-matching.js';
 
 /** Most authors one input may stand for. */
@@ -16,8 +16,11 @@ interface AuthorName {
   readonly given: readonly string[];
 }
 
-/** An author on record, whose family name is in the form that spellings of it share. */
-interface RecordedAuthor extends AuthorName {
+/** An author on record, with every bare spelling of their family name across real umlauts. */
+interface RecordedAuthor {
+  readonly families: readonly string[];
+  /** Given names or initials in order, lowercase. */
+  readonly given: readonly string[];
   /** Whether the family name is recorded as several words, as in `Fruh-Green`. */
   readonly isCompound: boolean;
 }
@@ -39,7 +42,7 @@ function parseAuthor(name: string): AuthorName {
 
 function readRecorded(name: string): RecordedAuthor {
   const { family, given } = parseAuthor(name);
-  return { family: bareForm(family), given, isCompound: plainWords(family).length > 1 };
+  return { families: umlautBareForms(family), given, isCompound: plainWords(family).length > 1 };
 }
 
 const recordedAuthors = new WeakMap<IndexedNode, RecordedAuthor>();
@@ -130,10 +133,12 @@ function findAuthors<Key>(
   let joined: readonly Candidate<Key>[] = [];
   for (const { family, given } of readings(input)) {
     // One author is on record with and without the accent, and as `Oneill` for "O'Neill".
-    const wanted = bareForm(family);
-    // A few records have an initial for a family name.
-    if (wanted.length < 2) continue;
-    const relatives = authors.filter(({ author }) => author.family === wanted);
+    const wanted = umlautBareForms(family);
+    // A few records have an initial for a family name; check the plain bare length so `Ö` stays 1.
+    if ((wanted[0]?.length ?? 0) < 2) continue;
+    const relatives = authors.filter(({ author }) =>
+      author.families.some((recorded) => wanted.includes(recorded)),
+    );
     if (relatives.length === 0) continue;
     const found = withGivenNames(given, relatives);
     const [first = '', ...others] = family.split(' ');
@@ -172,7 +177,25 @@ export function authorsNamed(input: string, names: readonly string[]): ReadonlyS
   return new Set(findAuthors(input, authors).found.map(({ key }) => key));
 }
 
-/** The family name of an author on record, in the form that spellings of it share. */
-export function familyForm(node: IndexedNode): string {
-  return authorOf(node).family;
+/** Every bare spelling of an author's family name across real umlauts. */
+export function familyForms(node: IndexedNode): readonly string[] {
+  return authorOf(node).families;
+}
+
+/**
+ * Family forms covered by an author input and its selected nodes, so `similar_not_included` groups
+ * umlaut and digraph variants without conflating plain vowels with digraphs.
+ */
+export function matchedAuthorFamilies(
+  input: string,
+  selected: readonly IndexedNode[],
+): ReadonlySet<string> {
+  const families = new Set(selected.flatMap(familyForms));
+  for (const { family } of readings(input)) {
+    const forms = umlautBareForms(family);
+    if (forms.some((form) => families.has(form))) {
+      for (const form of forms) families.add(form);
+    }
+  }
+  return families;
 }

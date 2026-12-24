@@ -13,13 +13,16 @@ import {
   type EarthchemClient,
 } from '@/services/earthchem/earthchem-client.js';
 import {
+  citationsForAuthors,
   countPublications,
   createPublicationService,
+  decodeRecordText,
   normalizeDoi,
   readCitationNumber,
+  toPublicationRef,
 } from '@/services/publications/publication-index.js';
 import type { DatabaseId, Publication, PublicationIndex } from '@/services/types.js';
-import { analysis } from '../../helpers/builders.js';
+import { analysis, term } from '../../helpers/builders.js';
 import {
   type Answer,
   finish,
@@ -778,5 +781,502 @@ describe('the papers behind a set of analyses', () => {
 
   it('are none where no analysis names a paper', () => {
     expect(countPublications([analysis('a')])).toEqual([]);
+  });
+});
+
+describe('markup in recorded publication text', () => {
+  async function markupIndexOf(database: DatabaseId): Promise<PublicationIndex> {
+    const network = installFakeNetwork(json(recordedText(`${database}-citations-issue7-markup`)));
+    network.otherwise(() => json({ status: 'success', data: [] }));
+    const service = serviceFor(database);
+    const { error, value } = await finish(() => service.index(makeCall()));
+    if (!value) throw error;
+    return value;
+  }
+
+  it('characterizes toPublicationRef without a citation number and with DOI angle brackets', () => {
+    expect(
+      toPublicationRef({
+        citationCode: undefined,
+        citationId: undefined,
+        citationIdentifiers: [],
+        citationNum: undefined,
+        citationPublicationYear: undefined,
+        citationTitle: undefined,
+      }),
+    ).toBeUndefined();
+
+    const ref = toPublicationRef({
+      citationCode: 'PRINZ, 1976',
+      citationId: 'id-408',
+      citationIdentifiers: [
+        { type: 'DOI', value: '10.1130/0091-7613(1997)025<0411:TRICOT>2.3.CO;2', link: undefined },
+        { type: 'BIBCODE', value: '1997Geo....25..411X', link: undefined },
+      ],
+      citationNum: 408,
+      citationPublicationYear: 1997,
+      citationTitle: 'PLAIN TITLE',
+    });
+    expect(ref).toEqual({
+      bibcode: '1997Geo....25..411X',
+      citationId: 'id-408',
+      citationNumber: 408,
+      code: 'PRINZ, 1976',
+      doi: '10.1130/0091-7613(1997)025<0411:tricot>2.3.co;2',
+      title: 'PLAIN TITLE',
+      year: 1997,
+    });
+  });
+
+  it('keeps raw citationTitle keys in byTitle so citationTitles counts still join', async () => {
+    const petdb = await markupIndexOf('petdb');
+    const raw4487 = recorded('petdb-citations-issue7-markup').data.find(
+      ({ citationNum }) => citationNum === 4487,
+    )?.citationTitle as string;
+    expect(petdb.byTitle.get(raw4487)).toEqual([4487]);
+
+    const astromat = await markupIndexOf('astromat');
+    const raw7123 = recorded('astromat-citations-issue7-markup').data.find(
+      ({ citationNum }) => citationNum === 7123,
+    )?.citationTitle as string;
+    expect(astromat.byTitle.get(raw7123)).toEqual([7123]);
+  });
+
+  it('leaves protected angle brackets, bare ampersands, plain tildes, and sample types intact', async () => {
+    const petdb = await markupIndexOf('petdb');
+    expect(petdb.byCitationNumber.get(436)?.datasets[0]?.title).toBe(
+      'ELECTRON MICROPROBE DATA OF <SERPENTINES> FROM OCEANIC ULTRAMAFIC ROCKS IN WEIGHT PERCENT',
+    );
+    expect(petdb.byCitationNumber.get(1834)?.datasets[0]?.title).toContain('(CPX P&V)');
+    expect(petdb.byCitationNumber.get(3121)?.datasets[0]?.title).toContain('(BREY&KOHLER, 1990)');
+
+    const astromat = await markupIndexOf('astromat');
+    expect(astromat.byCitationNumber.get(299)?.datasets[0]?.title).toBe(
+      'Results of INAA of ~50-mg samples of Apollo 17 <17mm fines',
+    );
+    expect(astromat.byCitationNumber.get(7878)?.datasets[0]?.title).toBe(
+      'The trace element abundance of CE-5 glass beads (with diameters < 100 μm and KLD values > 0.1)',
+    );
+
+    const sampleTypes = await indexOfRow({
+      analysisType: '<1 MM',
+      citationTitle: 'GRAINS <1 MM AND >10 MM',
+      datasetTitle: 'SIZE FRACTION >10 MM',
+    });
+    expect(sampleTypes.title).toBe('GRAINS <1 MM AND >10 MM');
+    expect(sampleTypes.datasets[0]).toMatchObject({
+      material: '<1 MM',
+      title: 'SIZE FRACTION >10 MM',
+    });
+  });
+
+  it('decodes PetDB HTML entities, formatting tags, and backslash escapes', async () => {
+    const { byCitationNumber } = await markupIndexOf('petdb');
+    expect(byCitationNumber.get(4487)?.title).toBe(
+      'THE ORIGIN OF KENYA RIFT PLATEAU-TYPE FLOOD PHONOLITES: RESULTS OF HIGH-PRESSURE/HIGH-TEMPERATURE EXPERIMENTS IN THE SYSTEMS PHONOLITE-H2O AND PHONOLITE-H2O-CO2',
+    );
+    expect(byCitationNumber.get(4396)?.title).toBe(
+      'PALAEOMAGNETISM AND K-AR AND40AR/39AR AGES IN THE ALI SABIEH AREA (REPUBLIC OF DJIBOUTI AND ETHIOPIA): CONSTRAINTS ON THE MECHANISM OF ADEN RIDGE PROPAGATION INTO SOUTHEASTERN AFAR DURING THE LAST 10 MYR',
+    );
+    expect(byCitationNumber.get(4548)?.title).toBe(
+      'ALUMOÅKERMANITE, (CA,NA)2(AL,MG,FE2+)(SI2O7), A NEW MINERAL FROM THE ACTIVE CARBONATITE-NEPHELINITE-PHONOLITE VOLCANO OLDOINYO LENGAI, NORTHERN TANZANIA',
+    );
+    expect(byCitationNumber.get(3767)?.title).toBe(
+      '40AR/39AR DATING, PALEOMAGNETISM, AND TEPHROCHEMISTRY OF PLIOCENE STRATA OF THE HOMINID-BEARING WORANSO-MILLE AREA, WEST-CENTRAL AFAR RIFT, ETHIOPIA',
+    );
+    expect(byCitationNumber.get(4813)?.title).toBe(
+      'MN- AND F-BEARING RASVUMITE IN NATROCARBONATITE AT OLDOINYO LENGAI VOLCANO, TANZANIA',
+    );
+    expect(byCitationNumber.get(4900)?.journal).toBe('COMMUNICATIONS EARTH & ENVIRONMENT');
+    expect(byCitationNumber.get(4455)?.title).toBe(
+      'EARLIEST KNOWN OLDOWAN ARTIFACTS AT >2.58 MA FROM LEDI-GERARU, ETHIOPIA, HIGHLIGHT EARLY TECHNOLOGICAL DIVERSITY',
+    );
+    expect(byCitationNumber.get(1436)?.title).toBe(
+      'DEEP POOLING OF LOW DEGREE MELTS AND VOLATILE FLUXES AT THE 85˚E SEGMENT OF THE GAKKEL RIDGE: EVIDENCE FROM OLIVINE-HOSTED MELT INCLUSIONS AND GLASSES',
+    );
+    expect(byCitationNumber.get(2120)?.authors).toEqual([
+      'Fruh-Green, G. L.',
+      'Plas, A.',
+      'DelĽAngelo, L. N.',
+    ]);
+  });
+
+  it('decodes Astromat HTML and LaTeX accents, math, ties, and brace wrappers', async () => {
+    const { byCitationNumber } = await markupIndexOf('astromat');
+    expect(byCitationNumber.get(4231)?.title).toBe(
+      'Further 40Ar/39Ar evidence for the multi-collisional heating of the Kirin chondrite',
+    );
+    expect(byCitationNumber.get(4281)?.title).toBe(
+      'Die relativen Produktionsquerschnitte für 3He und 21Ne aus Mg, Si, S und Fe in Steinmeteorite',
+    );
+    expect(byCitationNumber.get(5580)).toMatchObject({
+      authors: ['Borgstrom, L. H.'],
+      code: 'BORGSTROM,1912',
+    });
+    expect(byCitationNumber.get(5584)?.journal).toBe(
+      'Meddelanden från Lunds universitets geologisk-mineralogiska institution. N:r 82 P.A. Norstedt & soner',
+    );
+    expect(byCitationNumber.get(5597)?.title).toBe(
+      'NEUTRON ACTIVATION ANALYSIS OF TIN IN GEOCHEMICAL AND COSMOCHEMICAL MATERIAL USING 40 MINUTE 123 Sn.',
+    );
+    expect(byCitationNumber.get(5638)).toMatchObject({
+      code: 'DYBCZYŃSKI,2001',
+      title: 'A study on chemical composition of Baszkówka and Mt. Tazerzait chondrites',
+    });
+    expect(byCitationNumber.get(5638)?.authors).toEqual([
+      'Dybczyński, R.',
+      'Chwastowska, J.',
+      'Danko, B. Z.',
+      'Kulisa, K.',
+      'Polkowska-motrenko, H.',
+      'Samczyński, Z.',
+      'Sterlińska, E. Z.',
+      'Szopa, Z.',
+    ]);
+    expect(byCitationNumber.get(5658)?.title).toBe(
+      'Studies of brazilian meteorites XV: mineralogy petrology and chemistry the São José do Rio Preto São Paulo Chondrite',
+    );
+    expect(byCitationNumber.get(5685)?.journal).toBe('Revista Brasileira de Geociências');
+    expect(byCitationNumber.get(5737)).toMatchObject({
+      authors: ['Fernández, N. L.'],
+      code: 'FERNÁNDEZ,1929',
+      journal: 'Memorias de la Real Sociedad Española de Historia Natural',
+      title: 'El meteorito de Olmedilla de Alarcón (Cuenca)',
+    });
+    expect(byCitationNumber.get(5789)?.title).toBe(
+      'On regular discontinuities in the composition of meteorites. Comm af',
+    );
+    expect(byCitationNumber.get(7123)).toMatchObject({
+      journal: "Comptes Rendus de l'Académie des Sciences, Paris-Série D",
+      title:
+        "Mesure par spectrométrie γ de la radioactivité d'une chondrite carbonée de chute récente: Allende",
+    });
+    expect(byCitationNumber.get(7128)?.journal).toBe(
+      'Annalen des Naturhistorischen Museums in Wien. Serie A für Mineralogie und Petrographie, Geologie und Paläontologie, Anthropologie und Prähistorie',
+    );
+    expect(byCitationNumber.get(7130)).toMatchObject({
+      journal: "Comptes Rendus à l'Académie des Sciences, Paris-Série B",
+      title:
+        'La radioactivité de la météorite Tillaberi (chute du 25 avril 1970) mesurée par spectrométrie γ',
+    });
+    expect(byCitationNumber.get(7165)).toMatchObject({
+      journal: 'Universität Köln, PhD thesis',
+      title: expect.stringContaining('tiefenabhängigen'),
+    });
+    expect(byCitationNumber.get(7165)?.title).toContain('ungeklärten');
+    expect(byCitationNumber.get(7974)?.journal).toBe('Communications Earth & Environment');
+  });
+
+  it('decodes analysis-record references in toPublicationRef and preserves identifiers', () => {
+    const petdb4487 = toPublicationRef({
+      citationCode: 'HAY, 1995',
+      citationId: '14da92f2bdaec7f2218042a5b6124570',
+      citationIdentifiers: [{ type: 'DOI', value: '10.1029/94JB02160', link: undefined }],
+      citationNum: 4487,
+      citationPublicationYear: 1995,
+      citationTitle:
+        'THE ORIGIN OF KENYA RIFT PLATEAU-TYPE FLOOD PHONOLITES: RESULTS OF HIGH-PRESSURE\\/HIGH-TEMPERATURE EXPERIMENTS IN THE SYSTEMS PHONOLITE-H<SUB>2<\\/SUB>O AND PHONOLITE-H<SUB>2<\\/SUB>O-CO<SUB>2<\\/SUB>',
+    });
+    expect(petdb4487?.title).toBe(
+      'THE ORIGIN OF KENYA RIFT PLATEAU-TYPE FLOOD PHONOLITES: RESULTS OF HIGH-PRESSURE/HIGH-TEMPERATURE EXPERIMENTS IN THE SYSTEMS PHONOLITE-H2O AND PHONOLITE-H2O-CO2',
+    );
+
+    const astromat5580 = toPublicationRef({
+      citationCode: 'BORGSTR{O}M,1912',
+      citationId: 'ce15dbe62c33aa2b43532f4dbf55ae54',
+      citationIdentifiers: [],
+      citationNum: 5580,
+      citationPublicationYear: 1912,
+      citationTitle: 'Der Meteorit von St. Michel',
+    });
+    expect(astromat5580?.code).toBe('BORGSTROM,1912');
+  });
+
+  it('decodes author givenName when familyName is absent and decodes method-note text', async () => {
+    const paper = await indexOfRow({
+      citationAuthors: [{ sequence: 1, givenName: 'Bo{.z}ena' }],
+    });
+    expect(paper.authors).toEqual(['Bożena']);
+
+    const network = installFakeNetwork(
+      json({
+        status: 'success',
+        data: [
+          {
+            analysisActionDescription: 'H<SUB>2<\\/SUB>O &amp; $\\gamma$\nline 2',
+            analysisComment: "Acad{\\'e}mie",
+            datasetTitle: 'DATA 40AR\\/39AR',
+            laboratory: 'LAB A &AMP; B',
+            methodCode: 'EMP',
+            methodName: 'MICROPROBE &GT;15KV',
+          },
+        ],
+      }),
+    );
+    const service = serviceFor('petdb');
+    const { value: notes } = await finish(() => service.methodNotes('made-up', makeCall()));
+    expect(network.requests).toHaveLength(1);
+    expect(notes).toEqual([
+      {
+        dataset: 'DATA 40AR/39AR',
+        description: 'H2O & γ\nline 2 Académie',
+        laboratory: 'LAB A & B',
+        method: 'MICROPROBE >15KV (EMP)',
+      },
+    ]);
+  });
+
+  it('decodes hex entities, formatting tags, and edge cases while preserving literal markup', async () => {
+    expect(decodeRecordText('85&#x2da;E Del&#x013D;Angelo A &#X26; B')).toBe(
+      '85˚E DelĽAngelo A & B',
+    );
+    expect(
+      decodeRecordText(
+        '&lt;sub&gt;2&lt;/sub&gt; &quot;a&quot; &apos;b&apos; c&nbsp;d <i>x</i><b>y</b>',
+      ),
+    ).toBe('<sub>2</sub> "a" \'b\' c d xy');
+    expect(decodeRecordText('{\\aa} {AA} {\\AA} $\\alpha$ $\\Delta$ \\New \\N')).toBe(
+      'å Å Å α Δ \\New',
+    );
+    // Out-of-range, surrogate, NUL, and unknown entities stay literal without throwing.
+    expect(decodeRecordText('&#0; &#xd800; &#x110000; &#9999999; &unknown;')).toBe(
+      '&#0; &#xd800; &#x110000; &#9999999; &unknown;',
+    );
+    expect(decodeRecordText('')).toBe('');
+    expect(decodeRecordText('   <sub></sub>   ')).toBe('');
+
+    const emptyJournal = await indexOfRow({ citationContainerTitle: '<sub></sub>' });
+    expect(emptyJournal).not.toHaveProperty('journal');
+  });
+
+  it('scales linearly across 64x span and doubling on worst-case markup shapes', {
+    timeout: 0,
+  }, () => {
+    const shapes: readonly (readonly [string, (n: number) => string])[] = [
+      ['open-brace', (n) => '{'.repeat(n)],
+      ['open-sub', (n) => '<sub'.repeat(n)],
+      ['open-amp', (n) => '&amp'.repeat(n)],
+      ['open-sup-math', (n) => '$ sup '.repeat(n)],
+      ['section-newline', (n) => `${'§1 x'.repeat(n)}\ny`],
+      ['crlf-spaces', (n) => '  \r\n'.repeat(n)],
+    ];
+
+    function measureUs(run: () => void): number {
+      const start = process.threadCpuUsage();
+      run();
+      const delta = process.threadCpuUsage(start);
+      return delta.user + delta.system;
+    }
+
+    function medianUs(run: () => void, samples = 5): number {
+      const results = Array.from({ length: samples }, () => measureUs(run)).toSorted(
+        (a, b) => a - b,
+      );
+      return results[Math.floor(results.length / 2)] ?? 0;
+    }
+
+    const BASE = 5_000;
+    const HALF = 160_000;
+    const FULL = 320_000;
+
+    for (const [name, make] of shapes) {
+      const small = make(BASE);
+      const half = make(HALF);
+      const full = make(FULL);
+      // Warm up JIT/regex compilation for this shape.
+      decodeRecordText(small);
+      decodeRecordText(full);
+
+      // Repeat very fast shapes so CPU time exceeds OS thread-clock quantization noise.
+      const probeUs = measureUs(() => decodeRecordText(full));
+      const reps = probeUs < 2_000 ? Math.min(20, Math.ceil(4_000 / Math.max(1, probeUs))) : 1;
+
+      // Re-time the 5k baseline right beside each larger size with equal total input bytes.
+      const baseForHalfUs = medianUs(() => {
+        for (let i = 0; i < 32 * reps; i++) decodeRecordText(small);
+      });
+      const halfUs = medianUs(() => {
+        for (let i = 0; i < reps; i++) decodeRecordText(half);
+      });
+      const baseForFullUs = medianUs(() => {
+        for (let i = 0; i < 64 * reps; i++) decodeRecordText(small);
+      });
+      const fullUs = medianUs(() => {
+        for (let i = 0; i < reps; i++) decodeRecordText(full);
+      });
+
+      // For O(n), equal-character ratio is ~1.0; for O(n^2), 64x span would be ~64.0.
+      const spanRatio = fullUs / Math.max(1, baseForFullUs);
+      const halfRatio = halfUs / Math.max(1, baseForHalfUs);
+      // For O(n), doubling 160k -> 320k is ~2.0; for O(n^2), it would be ~4.0.
+      const doublingRatio = fullUs / Math.max(1, halfUs);
+
+      expect(halfRatio, `${name} 32x ratio`).toBeLessThan(3);
+      expect(spanRatio, `${name} 64x ratio`).toBeLessThan(3);
+      expect(doublingRatio, `${name} doubling ratio`).toBeLessThan(2.9);
+    }
+  });
+});
+
+describe('method catalog derived from /citations (#9)', () => {
+  it('extracts code <-> name pairs per database and skips Unknown placeholders', async () => {
+    const astromat = await indexOf('astromat');
+    const names = astromat.methods.map(({ name }) => name);
+    expect(names).not.toContain('Unknown');
+    expect(names).not.toContain('UNKNOWN');
+    expect(astromat.methods).toContainEqual(
+      expect.objectContaining({
+        name: 'ELECTRON MICROPROBE',
+        codes: ['EMP'],
+      }),
+    );
+
+    const petdb = await indexOf('petdb');
+    expect(petdb.methods).toContainEqual(
+      expect.objectContaining({
+        name: 'X-RAY FLUORESCENCE',
+        codes: ['XRF'],
+      }),
+    );
+  });
+
+  it('preserves multi-name codes such as Astromat GRAV and MN-CR as separate entries', async () => {
+    const rows = [
+      {
+        citationId: 'c1',
+        citationNum: 1,
+        citationCode: 'A, 2020',
+        citationTitle: 'Paper 1',
+        citationIdentifiers: [],
+        citationAuthors: [],
+        methods: [
+          { methodCode: 'GRAV', methodName: 'GRAVIMETRY' },
+          { methodCode: 'GRAV', methodName: 'Gravity Core' },
+          { methodCode: 'MN-CR', methodName: 'MANGANESE-CHROMIUM AGE DETERMINATION' },
+          { methodCode: 'MN-CR', methodName: 'MANGANESE-CHROIMIUM AGE DETERMINATION' },
+          { methodCode: 'Unknown', methodName: 'Unknown' },
+          { methodCode: 'Unknown', methodName: 'UNKNOWN' },
+        ],
+      },
+    ];
+    const network = installFakeNetwork();
+    network.otherwise(({ parameters }) =>
+      json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] }),
+    );
+    const service = serviceFor('astromat');
+    const { value } = await finish(() => service.index(makeCall()));
+    const byName = new Map((value?.methods ?? []).map((entry) => [entry.name, entry.codes]));
+    expect(byName.get('GRAVIMETRY')).toEqual(['GRAV']);
+    expect(byName.get('Gravity Core')).toEqual(['GRAV']);
+    expect(byName.get('MANGANESE-CHROMIUM AGE DETERMINATION')).toEqual(['MN-CR']);
+    expect(byName.get('MANGANESE-CHROIMIUM AGE DETERMINATION')).toEqual(['MN-CR']);
+    expect(byName.size).toBe(4);
+  });
+});
+
+describe('umlaut-preserving author index keys', () => {
+  it('keeps plain-vowel papers separate from umlaut/digraph selections while matching NFD and decoded entities', async () => {
+    const rows = [
+      {
+        citationId: 'c1',
+        citationNum: 101,
+        citationCode: 'WAENKE, 1974',
+        citationTitle: 'Digraph paper',
+        citationPublicationYear: 1_974,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Waenke', fullName: 'waenke, h.', givenName: 'H' },
+        ],
+        methods: [],
+      },
+      {
+        citationId: 'c2',
+        citationNum: 102,
+        citationCode: 'WANKE-UMLAUT, 1975',
+        citationTitle: 'Umlaut paper',
+        citationPublicationYear: 1_975,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Wänke', fullName: 'wänke, h.', givenName: 'H' },
+        ],
+        methods: [],
+      },
+      {
+        citationId: 'c3',
+        citationNum: 103,
+        citationCode: 'WANKE-PLAIN, 1976',
+        citationTitle: 'Plain-vowel paper',
+        citationPublicationYear: 1_976,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Wanke', fullName: 'wanke, h.', givenName: 'H' },
+        ],
+        methods: [],
+      },
+      {
+        citationId: 'c4',
+        citationNum: 104,
+        citationCode: 'MUNKER, 2001',
+        citationTitle: 'NFC umlaut paper',
+        citationPublicationYear: 2_001,
+        citationIdentifiers: [],
+        citationAuthors: [
+          { sequence: 1, familyName: 'Münker', fullName: 'münker, c.', givenName: 'C' },
+        ],
+        methods: [],
+      },
+      {
+        citationId: 'c5',
+        citationNum: 105,
+        citationCode: 'DELLANGELO, 2003',
+        citationTitle: 'HTML entity author paper',
+        citationPublicationYear: 2_003,
+        citationIdentifiers: [],
+        citationAuthors: [
+          {
+            sequence: 1,
+            familyName: 'Del&#317;Angelo',
+            fullName: 'del&#317;angelo, l. n.',
+            givenName: 'L N',
+          },
+        ],
+        methods: [],
+      },
+    ];
+    const network = installFakeNetwork();
+    network.otherwise(({ parameters }) =>
+      json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] }),
+    );
+    const service = serviceFor('astromat');
+    const { value: index } = await finish(() => service.index(makeCall()));
+    if (!index) throw new Error('expected index');
+
+    // Digraph query resolves to Waenke + Wänke only, never pulling in plain-vowel Wanke.
+    const digraphResolved = [term('Waenke, H.', ['Waenke, H.']), term('Waenke, H.', ['Wänke, H.'])];
+    expect(
+      citationsForAuthors(digraphResolved, index).map(({ citationNumber }) => citationNumber),
+    ).toEqual([101, 102]);
+
+    // Umlaut query resolving all three returns all three.
+    const umlautResolved = [
+      term('Wänke, H.', ['Waenke, H.']),
+      term('Wänke, H.', ['Wänke, H.']),
+      term('Wänke, H.', ['Wanke, H.']),
+    ];
+    expect(
+      citationsForAuthors(umlautResolved, index).map(({ citationNumber }) => citationNumber),
+    ).toEqual([101, 102, 103]);
+
+    // NFD-decomposed umlaut matches NFC paper, and decoded non-umlaut entity still matches.
+    expect(
+      citationsForAuthors([term('mu\u0308nker, C.', ['mu\u0308nker, C.'])], index).map(
+        ({ citationNumber }) => citationNumber,
+      ),
+    ).toEqual([104]);
+    expect(
+      citationsForAuthors([term('del&#317;angelo, L. N.', ['del&#317;angelo, L. N.'])], index).map(
+        ({ citationNumber }) => citationNumber,
+      ),
+    ).toEqual([105]);
   });
 });

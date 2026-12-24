@@ -13,6 +13,8 @@ import { recordedVocabulary } from '../../helpers/vocabularies.js';
 describe('the meaning of a code', () => {
   it.each([
     ['TE', 'Ni', 'nickel'],
+    ['TE', 'Tc', 'technetium'],
+    ['US', 'Ac227', 'actinium-227'],
     ['MAJ', 'FeOT', 'total iron as FeO'],
     ['MAJ', 'Fe2O3T', 'total iron as Fe2O3'],
     ['MAJ', 'LOI', 'loss on ignition'],

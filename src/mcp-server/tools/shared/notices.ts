@@ -46,13 +46,29 @@ export const notices = {
   partsAsMinerals:
     'astromat files some leachates, residues, separates, and matrix as minerals without a name. Set minerals to INDETERMINATE to read those.',
 
-  /** A name was matched by its words or a part, and the name on record says more. */
+  /** `sample_types` held the `mare basalt` alias on Astromat. */
+  mareBasaltIncludesKreep:
+    'sample_types "mare basalt" covers LUNAR > BASALT and Lunar (basalt), which includes KREEP BASALT (not a mare basalt).',
+
+  /**
+   * A name was matched by its words or a part, and what is on record says more: one name, two names of
+   * one place, or every place of one type.
+   */
   narrowerName: (match: {
     readonly filter: string;
     readonly input: string;
-    readonly term: string;
-  }) =>
-    `${match.filter} "${match.input}" was read as ${match.term}, the only name on record that fits. The result covers that name alone.`,
+    readonly terms: readonly string[];
+  }) => {
+    const { filter, input, terms } = match;
+    const covered = forCount(
+      terms.length,
+      'the only name on record that fits. The result covers that name alone.',
+      'the only names on record that fit. The result covers those names alone.',
+    );
+    const names =
+      terms.length > 3 ? `the ${terms.length} names listed in resolved` : terms.join(' and ');
+    return `${filter} "${input}" was read as ${names}, ${covered}`;
+  },
 
   /* What the values are */
 
@@ -99,6 +115,10 @@ export const notices = {
   /** Values equal to zero. */
   zeros: (values: readonly VariableCount[]) =>
     `Some values are zero, which may mean "not detected": ${tally(values)}.`,
+
+  /** `AGE` was read from Astromat, which files both kinds under that code. */
+  mixedAges:
+    "AGE holds crystallization ages and cosmic-ray exposure ages, and no field says which one a value is. rockchem_search_analyses shows each value's paper, method, and comment.",
 
   /** Variables with rows in units that can't be converted to each other. */
   severalUnits: (variables: readonly string[]) =>
@@ -299,7 +319,7 @@ export const emptyTexts = {
    * No analysis matched.
    *
    * @param cause - `mostRestrictive` is the filter whose removal leaves the most values. Leave the
-   * cause out when the filters can't be counted, as with a year range or a variable that can't be sent.
+   * cause out when the filters can't be counted, as when the database is busy.
    */
   noAnalyses: (cause?: { readonly material: Material; readonly mostRestrictive: string }) => {
     if (cause === undefined) {
@@ -337,9 +357,19 @@ export const emptyTexts = {
   noTermsForQuery: (search: { readonly field: string; readonly query: string }) =>
     `No ${search.field} name contains ${search.query}. Try one word or a broader term.`,
 
+  /** `rockchem_list_terms` found no place for a query in PetDB, which has coordinates. */
+  placeByArea:
+    'A place without a name here can still be searched: set near or bbox to its coordinates in place of features.',
+
   /** The query is a name in common use for what other names on record cover. */
-  otherFilters: (search: { readonly query: string; readonly settings: string }) =>
-    `For ${search.query}, set ${search.settings}.`,
+  otherFilters: (search: {
+    readonly note?: string;
+    readonly query: string;
+    readonly settings: string;
+  }) =>
+    search.note === undefined
+      ? `For ${search.query}, set ${search.settings}.`
+      : `For ${search.query}, set ${search.settings}. ${search.note}`,
 
   /** The same, under filters: a name without data there wasn't searched. */
   searchedUnderFilters:

@@ -5,7 +5,7 @@
  * the rules for reading records still hold. Neither API is documented in the version used here, and
  * both answer a form they don't know with a success, so a change shows only in the numbers.
  *
- * Run it by hand, before a release or when results look wrong. It sends about 110 requests, one at a
+ * Run it by hand, before a release or when results look wrong. It sends about 130 requests, one at a
  * time, and takes about five minutes. Lines marked `look` report something for a person to read. It
  * exits 1 when a check fails.
  *
@@ -35,21 +35,24 @@ import {
 } from '../src/services/earthchem/earthchem-parameters.js';
 import { distanceKm, planSearch } from '../src/services/earthchem/query-planner.js';
 import { attributeValues } from '../src/services/measurements/counted-values.js';
-import { countEach } from '../src/services/measurements/order.js';
+import { countEach, rankByCount } from '../src/services/measurements/order.js';
 import { summarize } from '../src/services/measurements/statistics.js';
+import { withoutPlaceholder } from '../src/services/measurements/values.js';
 import { nodeName, nodePath } from '../src/services/resolved-query.js';
-import type {
-  Call,
-  DatabaseId,
-  FilterInput,
-  Measurement,
-  ReducedAnalysis,
-  ResolvedQuery,
-  ScanOptions,
-  ScanResult,
-  TermFilter,
-  VocabularyNode,
+import {
+  type Call,
+  type DatabaseId,
+  type FilterInput,
+  type Measurement,
+  type ReducedAnalysis,
+  type ResolvedQuery,
+  type ScanOptions,
+  type ScanResult,
+  type TermFilter,
+  type VocabularyNode,
+  YEAR_LIMITS,
 } from '../src/services/types.js';
+import { exactForm } from '../src/services/vocabulary/name-folding.js';
 import { toNodes } from '../src/services/vocabulary/vocabulary-service.js';
 
 /** Between two requests, on top of the client's own spacing. */
@@ -94,6 +97,7 @@ const VOCABULARIES: Readonly<Record<NamedFilter, VocabularyField>> = {
   expeditions: 'expeditions',
   features: 'geoFeatures',
   laboratories: 'laboratories',
+  methods: 'methods',
   sample_types: 'taxons',
   tectonic_settings: 'tectonicSettings',
   variables: 'variables',
@@ -153,7 +157,16 @@ function filtersFor(
           }))
         : [],
   };
-  return planSearch(query).requests[0];
+  const plan = planSearch(query);
+  if (plan.isEmpty) throw new Error(`unexpected empty plan for ${database} ${filter}`);
+  return plan.filters;
+}
+
+/** The three values that occur most in a list, most first. */
+function threeMost(list: Iterable<string | undefined>): string[] {
+  return rankByCount(countEach(list))
+    .slice(0, 3)
+    .map(([value]) => value);
 }
 
 async function checkForms(client: EarthchemClient): Promise<void> {
@@ -164,9 +177,11 @@ async function checkForms(client: EarthchemClient): Promise<void> {
     return matchingApprox;
   };
 
-  const filters = (Object.keys(VOCABULARIES) as NamedFilter[]).filter(
-    (filter) => database === 'petdb' || filter !== 'tectonic_settings',
-  );
+  const filters = (Object.keys(VOCABULARIES) as NamedFilter[]).filter((filter) => {
+    if (database === 'astromat') return filter !== 'tectonic_settings' && filter !== 'methods';
+    // PetDB authors hold commas and route via citation=; checked in checkPetdbCommas.
+    return filter !== 'authors';
+  });
   for (const filter of filters) {
     await group(`${database} ${filter}`, async () => {
       const base = baseFor(database, filter);
@@ -174,7 +189,16 @@ async function checkForms(client: EarthchemClient): Promise<void> {
       const nodes = toNodes(await client.vocabulary(VOCABULARIES[filter], base, newCall()));
       const [a, b] = nodes
         .filter(({ isBranch, path }) => !isBranch && path.every(isSendableName))
-        .filter(({ path }) => !path.includes('UNKNOWN'))
+        .filter(({ path }) => path.every((segment) => withoutPlaceholder(segment) !== undefined))
+        .filter(({ path }) => {
+          if (database === 'petdb' && filter === 'laboratories') {
+            return path.every((segment) => !segment.includes(','));
+          }
+          if (database === 'astromat' && filter === 'authors') {
+            return path.every((segment) => !/[{}()]/.test(segment));
+          }
+          return true;
+        })
         .sort((x, y) => y.approxValues - x.approxValues);
       if (!a || !b) throw new Error('fewer than two names to try');
       const within = (chosen: readonly VocabularyNode[]) =>
@@ -200,24 +224,50 @@ async function checkForms(client: EarthchemClient): Promise<void> {
     });
   }
 
-  await group(`${database} single values`, async () => {
-    const base = BASES[database].others;
+  await group(`${database} lists, ranges, and pages`, async () => {
+    // Nearly all of the analyses from the Juan de Fuca Ridge are of one paper.
+    const base = database === 'petdb' ? BASES.petdb.features : BASES.astromat.others;
     const all = await count(base);
-    const page = await client.searchResults(base, { size: 5 }, newCall());
-    const [record] = page.records;
-    const { citationNum, citationPublicationYear, sampleId } = record ?? {};
-    if (!citationNum || !citationPublicationYear || !sampleId) {
-      throw new Error('the first analysis has no paper, year, or sample ID to try');
-    }
-    const narrower: readonly (readonly [string, SearchFilters])[] = [
-      ['citation', { ...base, citation: citationNum }],
-      ['publicationYears', { ...base, publicationYear: citationPublicationYear }],
-      ['sample', { ...base, sample: sampleId }],
+    const { records } = await client.searchResults(base, { size: 200 }, newCall());
+
+    // An analysis has one paper and one sample, so the counts of a list add up. Three of each, because
+    // the hosts ignore a third year.
+    const papers = threeMost(records.map(({ citationNum }) => citationNum?.toString())).map(Number);
+    const samples = threeMost(records.map(({ sampleId }) => sampleId));
+    const lists: readonly (readonly [string, readonly SearchFilters[], SearchFilters])[] = [
+      ['papers', papers.map((citation) => ({ citations: [citation] })), { citations: papers }],
+      ['samples', samples.map((id) => ({ sampleIds: [id] })), { sampleIds: samples }],
     ];
-    for (const [name, narrowed] of narrower) {
-      const matching = await count(narrowed);
-      report(matching > 0 && matching < all, name, `${matching} of ${all}`);
+    for (const [name, each, together] of lists) {
+      const counts: number[] = [];
+      for (const one of each) counts.push(await count({ ...base, ...one }));
+      const sum = counts.reduce((total, matching) => total + matching, 0);
+      const matching = await count({ ...base, ...together });
+      report(
+        counts.length === 3 &&
+          Math.min(...counts) > 0 &&
+          Math.abs(matching - sum) <= sum * COUNT_TOLERANCE,
+        `three ${name} at once`,
+        `${counts.join(', ')}, together ${matching}`,
+      );
     }
+
+    const years = records.flatMap(({ citationPublicationYear: year }) => year ?? []);
+    const last = years.toSorted((a, b) => a - b)[Math.floor(years.length / 2)] ?? 0;
+    const { from, to } = YEAR_LIMITS;
+    const early = await count({ ...base, publicationYears: { from, to: last } });
+    const late = await count({ ...base, publicationYears: { from: last + 1, to } });
+    report(
+      Math.min(early, late) > 0 && Math.abs(early + late - all) <= all * COUNT_TOLERANCE,
+      `years up to ${last} and after it`,
+      `${early} and ${late} of ${all}`,
+    );
+
+    const whole = await count({ ...base, variables: [{ group: 'TE' }] });
+    const one = await count({ ...base, variables: [{ code: 'Sr', group: 'TE' }] });
+    report(one > 0 && one <= whole && whole < all, 'a whole variable group', `${one}, ${whole}`);
+
+    const page = await client.searchResults(base, { size: 5 }, newCall());
     const next = await client.searchResults(base, { after: page.next ?? '', size: 5 }, newCall());
     const ids = [...page.records, ...next.records].map(({ batchId }) => batchId);
     report(
@@ -234,7 +284,7 @@ async function checkForms(client: EarthchemClient): Promise<void> {
 /* Lists read whole                                                    */
 /* ------------------------------------------------------------------ */
 
-/** Papers on 2026-12-23. The databases only grow. */
+/** The fewest papers each can have. The databases only grow. */
 const PAPERS = { petdb: 3_835, astromat: 5_370 } as const satisfies Record<DatabaseId, number>;
 
 /** From this share of the most entries one request returns, a list needs another way to be read. */
@@ -256,6 +306,207 @@ async function checkLists(client: EarthchemClient): Promise<void> {
     await pause(PAUSE_MS);
     const { length } = await client.vocabulary('authors', {}, newCall());
     report(length < MAX_REQUEST_SIZE * NEARLY_FULL, 'authors', `${length} names`);
+  });
+  if (database === 'astromat') {
+    await group('astromat sample catalog', async () => {
+      await pause(PAUSE_MS);
+      const { complete, entries } = await client.lookupSamples('', MAX_REQUEST_SIZE, newCall());
+      const headroom = MAX_REQUEST_SIZE - entries.length;
+      report(
+        complete && entries.length < MAX_REQUEST_SIZE,
+        'full sample lookup fits in one request',
+        `${entries.length} of ${MAX_REQUEST_SIZE} samples (${headroom} headroom)`,
+      );
+      if (entries.length >= MAX_REQUEST_SIZE * NEARLY_FULL) {
+        look(
+          'astromat sample catalog near cap',
+          `${entries.length} of ${MAX_REQUEST_SIZE} (${headroom} left before cap)`,
+        );
+      }
+    });
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* PetDB commas and methods                                            */
+/* ------------------------------------------------------------------ */
+
+/** PetDB splits unbracketed commas as OR on `authors` and `laboratories`; verify routing & upstream quirk. */
+async function checkPetdbCommas(client: EarthchemClient): Promise<void> {
+  await group('petdb commas on authors and laboratories', async () => {
+    // Unscoped `Zindler, A.` has 9 papers (~661 analyses routed via citation=), whereas raw
+    // `authors=Zindler, A.` splits on the comma into `Zindler` OR `A.` (~694,854 analyses).
+    const authorInput = 'Zindler, A.';
+    const query = await getDatabaseSource('petdb').resolve(
+      { ...NO_FILTERS, terms: { authors: [authorInput] } },
+      newCall(),
+    );
+    const plan = planSearch(query);
+    if (plan.isEmpty) throw new Error(`empty plan for ${authorInput}`);
+    const citations = plan.filters.citations ?? [];
+    report(
+      citations.length > 1 && plan.filters.authors === undefined,
+      'comma author routes through multi-citation citation=',
+      `${citations.length} papers`,
+    );
+
+    await pause(PAUSE_MS);
+    const routed = await client.searchResults(plan.filters, { size: 5 }, newCall());
+    const allowedCitations = new Set(citations);
+    report(
+      routed.matchingApprox > 0 &&
+        routed.records.length > 0 &&
+        routed.records.every(
+          ({ citationNum }) => citationNum !== undefined && allowedCitations.has(citationNum),
+        ),
+      'multi-citation citation= returns only those papers',
+      `${routed.matchingApprox} approx, ${routed.records.length} checked`,
+    );
+
+    await pause(PAUSE_MS);
+    const rawAuthor = await client.searchResults(
+      { authors: [authorInput] },
+      { size: 1 },
+      newCall(),
+    );
+    report(
+      rawAuthor.matchingApprox > routed.matchingApprox * 2,
+      'raw PetDB authors= still splits unbracketed commas as OR',
+      `raw ${rawAuthor.matchingApprox} vs routed ${routed.matchingApprox}`,
+    );
+
+    await pause(PAUSE_MS);
+    const labs = toNodes(await client.vocabulary('laboratories', {}, newCall()));
+    const commaLab = labs
+      .filter(({ isBranch, path }) => !isBranch && path[0].includes(','))
+      .sort((a, b) => b.approxValues - a.approxValues)[0];
+    if (!commaLab) throw new Error('no PetDB laboratory with a comma');
+    const labName = commaLab.spellings[0]?.[0] ?? nodeName(commaLab);
+    await pause(PAUSE_MS);
+    const rawLab = await client.searchResults({ laboratories: [labName] }, { size: 5 }, newCall());
+    const expectedLab = exactForm(labName);
+    const labBroken =
+      rawLab.matchingApprox === 0 ||
+      rawLab.records.some(
+        ({ variables }) =>
+          !variables.some(
+            ({ laboratory }) => laboratory !== undefined && exactForm(laboratory) === expectedLab,
+          ),
+      );
+    report(
+      labBroken,
+      `raw PetDB laboratories= still breaks on comma name (${labName})`,
+      `${rawLab.matchingApprox} approx`,
+    );
+  });
+}
+
+/** PetDB `/vocabularies/methods` + `methods=` vs Astromat 404 + ignored `methods=`. */
+async function checkMethods(client: EarthchemClient): Promise<void> {
+  const { database } = client;
+  if (database === 'petdb') {
+    await group('petdb methods', async () => {
+      await pause(PAUSE_MS);
+      const nodes = toNodes(await client.vocabulary('methods', {}, newCall()));
+      report(
+        nodes.length > 50 && nodes.length < MAX_REQUEST_SIZE * NEARLY_FULL,
+        '/vocabularies/methods',
+        `${nodes.length} names`,
+      );
+
+      const named = nodes
+        .filter(({ isBranch, path }) => !isBranch && withoutPlaceholder(path[0]) !== undefined)
+        .sort((a, b) => b.approxValues - a.approxValues);
+      const paren = named.find(({ path }) => /\(.+\)/.test(path[0]));
+      if (!paren) throw new Error('missing parenthesized method name');
+
+      const parenName = paren.spellings[0]?.[0] ?? nodeName(paren);
+      await pause(PAUSE_MS);
+      const parenPage = await client.searchResults(
+        { methods: [parenName] },
+        { size: 5 },
+        newCall(),
+      );
+      const expectedParen = exactForm(parenName);
+      report(
+        parenPage.matchingApprox > 0 &&
+          parenPage.records.length > 0 &&
+          parenPage.records.every(({ variables }) =>
+            variables.some(
+              ({ methodName }) =>
+                methodName !== undefined && exactForm(methodName) === expectedParen,
+            ),
+          ),
+        `parenthesized method (${parenName})`,
+        `${parenPage.matchingApprox} approx`,
+      );
+
+      // Pair two methods that both have data on Iceland (EMP ~10,335 and TIMS ~39, together ~10,369).
+      const iceland: SearchFilters = {
+        geoFeatures: [
+          { name: 'ICELAND', type: 'COUNTRY' },
+          { name: 'ICELAND', type: 'OCEAN_ISLAND' },
+        ],
+      };
+      const [empName, timsName] = [
+        'ELECTRON MICROPROBE',
+        'THERMAL IONIZATION MASS SPECTROMETRY',
+      ] as const;
+      const countOf = async (methods: readonly string[]) => {
+        await pause(PAUSE_MS);
+        const { matchingApprox } = await client.searchResults(
+          { ...iceland, methods },
+          { size: 1 },
+          newCall(),
+        );
+        return matchingApprox;
+      };
+      const [first, second, both] = [
+        await countOf([empName]),
+        await countOf([timsName]),
+        await countOf([empName, timsName]),
+      ];
+      const most = Math.max(first, second);
+      const sum = first + second;
+      report(
+        Math.min(first, second) > 0 && both >= most && both <= sum * (1 + COUNT_TOLERANCE),
+        `multi-method OR (${empName} || ${timsName})`,
+        `${first} and ${second}, together ${both}`,
+      );
+    });
+    return;
+  }
+
+  await group('astromat methods', async () => {
+    await pause(PAUSE_MS);
+    const response = await fetch('https://api.astromat.org/v5/vocabularies/methods?size=9999', {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(30_000),
+    });
+    report(
+      response.status === 404,
+      '/vocabularies/methods still returns 404',
+      `HTTP ${response.status}`,
+    );
+
+    const base = BASES.astromat.others;
+    await pause(PAUSE_MS);
+    const { matchingApprox: withoutMethod } = await client.searchResults(
+      base,
+      { size: 1 },
+      newCall(),
+    );
+    await pause(PAUSE_MS);
+    const { matchingApprox: withMethod } = await client.searchResults(
+      { ...base, methods: ['THERMAL IONIZATION MASS SPECTROMETRY'] },
+      { size: 1 },
+      newCall(),
+    );
+    report(
+      withoutMethod > 0 && Math.abs(withMethod - withoutMethod) <= withoutMethod * COUNT_TOLERANCE,
+      'astromat still ignores methods= parameter (filtered locally)',
+      `${withMethod} with methods vs ${withoutMethod} without`,
+    );
   });
 }
 
@@ -426,7 +677,7 @@ async function checkScans(): Promise<void> {
             distanceKm(axial, { latitude, longitude }) <= axial.radiusKm
           );
         }),
-      'a circle and a range of years, checked after reading',
+      'a circle, checked after reading, within a range of years',
       `${status.analysesUsed} of ${status.analysesRead}`,
     );
   });
@@ -451,7 +702,7 @@ async function checkScans(): Promise<void> {
     const [row] = await summarize(values, { per: 'analysis', sampled: false, variables });
     report(
       row !== undefined && row.median > 11 && row.median < 11.6,
-      'median, 11.3 wt% on 2026-12-23',
+      'median near 11.3 wt%',
       `${row?.median} ${row?.unit} over ${row?.n}`,
     );
   });
@@ -614,7 +865,9 @@ for (const database of ['petdb', 'astromat'] as const) {
   const client = createEarthchemClient(database);
   await checkForms(client);
   await checkLists(client);
+  await checkMethods(client);
   if (database === 'petdb') {
+    await checkPetdbCommas(client);
     await checkSharedNames(client);
     await checkBoxes(client);
   }

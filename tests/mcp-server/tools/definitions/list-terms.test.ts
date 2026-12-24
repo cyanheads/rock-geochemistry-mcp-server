@@ -62,6 +62,8 @@ const RECOVERY = {
     'Send west, south, east, and north in decimal degrees, or a polygon of at least three [longitude, latitude] points, then call this tool again. Use bbox or near for an area around a pole.',
   too_many_variables: 'Request fewer variables, or split them across several calls to this tool.',
   upstream_busy: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+  upstream_unavailable:
+    'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
 } as const;
 
 /** What a scoped vocabulary answers, from its field and its filters as sent. */
@@ -501,6 +503,7 @@ describe('a query', () => {
     expect(data).toMatchObject({ terms: [], total: 0 });
     expect(notices).toEqual([
       'No features name contains Atlantis Zzz. Try one word or a broader term.',
+      'A place without a name here can still be searched: set near or bbox to its coordinates in place of features.',
     ]);
   });
 
@@ -582,9 +585,32 @@ describe('counts under filters', () => {
   });
 
   it('send every filter given and no other', async () => {
-    useDatabase((field, { boundingBox }) =>
-      field === 'taxons' && boundingBox ? vocabulary(['igneous', 12]) : undefined,
-    );
+    const niuPaper = {
+      citationId: 'cit-5072',
+      citationNum: 5_072,
+      citationCode: 'NIU, 2000',
+      citationTitle: 'Test Paper',
+      citationPublicationYear: 2_000,
+      citationIdentifiers: [],
+      citationAuthors: [{ sequence: 1, familyName: 'Niu', fullName: 'niu, y.', givenName: 'Y' }],
+      methods: [],
+    };
+    disposeDatabaseSources();
+    initDatabaseSources();
+    network = installFakeDatabase({
+      other: ({ parameters, url }) => {
+        if (url.pathname.endsWith('/citations')) {
+          return json({
+            status: 'success',
+            data: parameters.analysisTypes === 'rock' ? [niuPaper] : [],
+          });
+        }
+        if (url.pathname.endsWith('/vocabularies/taxons') && parameters.boundingBox) {
+          return vocabulary(['igneous', 12]);
+        }
+        return;
+      },
+    }).network;
     const { data } = await list({
       field: 'sample_types',
       features: ['Loihi'],
@@ -602,13 +628,12 @@ describe('counts under filters', () => {
     const [, scoped = {}] = sentTo(network).at(-1) ?? [];
     expect(scoped).toEqual({
       analysisTypes: 'mineral::[OLIVINE]',
-      authors: 'Niu, Y.',
       boundingBox: expect.stringMatching(/^topLeft::\[-156\.\d+,19\.\d+\]\|\|bottomRight::/),
-      citation: 'citationNum::5072',
+      citation: 'citationNum::[5072]',
       expeditions: 'WFL2011',
       geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]',
       laboratories: 'ETH ZUERICH',
-      publicationYears: '2000',
+      publicationYears: '2000||2000',
       tectonicSettings: expect.stringContaining('SEAMOUNT'),
       variables: 'MAJ::[MgO]',
     });
@@ -633,12 +658,12 @@ describe('counts under filters', () => {
     useDatabase((field, { geoFeatures }) =>
       field === 'taxons' && geoFeatures ? vocabulary(['igneous', 12]) : undefined,
     );
-    const { data, seen } = await list({ field: 'sample_types', features: ['Juan de Fuca Ridge'] });
-    // The recording has `JUAN DE FUCA RIDGE` twice, and `JUAN DE FUCA` with 50,960 values beside it.
+    const { data, seen } = await list({ field: 'sample_types', features: ['Juan de Fuca'] });
+    // The ridge is also on record as a back-arc basin, which the name alone doesn't select.
     expect(data.similar_not_included).toContainEqual({
       filter: 'features',
-      term: 'SPREADING_CENTER > JUAN DE FUCA',
-      approx_values: 50_960,
+      term: 'BACK-ARC_BASIN > JUAN DE FUCA RIDGE',
+      approx_values: 189,
     });
     expect(seen).toContain('Similar names not included');
   });
@@ -799,6 +824,117 @@ describe('a common name that other names on record cover', () => {
     });
     expect(data.terms.map(({ term }) => term)).toContain('FORSTERITE');
     expect(notices).toEqual([APPROXIMATE]);
+  });
+
+  it('keeps distinct author families apart in list_terms queries', async () => {
+    useDatabase((field) =>
+      field === 'authors'
+        ? vocabulary(
+            ['Bauer, A.', 10],
+            ['Baur, H.', 9],
+            ['Xu, Y.', 8],
+            ['Xue, Z.', 7],
+            ['Yu, H.', 6],
+            ['Yue, L.', 5],
+            ['Cho, M.', 4],
+            ['Choe, W.', 3],
+            ['Suen, C.', 2],
+            ['Sun, S.', 1],
+            ['Guest, J.', 11],
+            ['Gust, D.', 12],
+          )
+        : undefined,
+    );
+    for (const [queryText, expected] of [
+      ['Bauer', ['Bauer, A.']],
+      ['Baur', ['Baur, H.']],
+      ['Xu', ['Xu, Y.']],
+      ['Xue', ['Xue, Z.']],
+      ['Yu', ['Yu, H.']],
+      ['Yue', ['Yue, L.']],
+      ['Cho', ['Cho, M.']],
+      ['Choe', ['Choe, W.']],
+      ['Suen', ['Suen, C.']],
+      ['Sun', ['Sun, S.']],
+      ['Guest', ['Guest, J.']],
+      ['Gust', ['Gust, D.']],
+    ] as const) {
+      const { data } = await list({ field: 'authors', query: queryText });
+      expect(data.terms.map(({ term }) => term)).toEqual(expected);
+    }
+  });
+
+  it('finds umlaut laboratory and author spellings through query on both surfaces', async () => {
+    const zurich = await list({ field: 'laboratories', query: 'ETH Z\u00fcrich' });
+    expect(zurich.data.terms.map(({ term }) => term)).toEqual(['ETH ZUERICH']);
+    expect(tablesOf(zurich.text)[0]?.map(({ term }) => term)).toEqual(['ETH ZUERICH']);
+
+    const muenster = await list({
+      database: 'astromat',
+      field: 'laboratories',
+      query: 'M\u00fcnster',
+    });
+    expect(muenster.data.terms.map(({ term }) => term).toSorted()).toEqual([
+      'UNIVERSITAET MUENSTER',
+      'UNIVERSITY OF M\u00dcNSTER',
+    ]);
+
+    useDatabase((field) =>
+      field === 'authors' ? vocabulary(['Woerner, G.', 23_019], ['Werner, R.', 54_760]) : undefined,
+    );
+    const woerner = await list({ field: 'authors', query: 'W\u00f6rner' });
+    expect(woerner.data.terms.map(({ term }) => term)).toEqual(['Woerner, G.']);
+    expect(tablesOf(woerner.text)[0]?.map(({ term }) => term)).toEqual(['Woerner, G.']);
+  });
+
+  it('adds the MORB subtype note grammatically in otherFilters on both surfaces', async () => {
+    const { data, notices, text } = await list({
+      database: 'petdb',
+      field: 'sample_types',
+      query: 'N-MORB',
+    });
+    expect(data.terms).toEqual([]);
+    const expected =
+      'For N-MORB, set sample_types to basalt and tectonic_settings to mid-ocean ridge. PetDB does not record MORB subtypes; separate them by La/Sm with variables La and Sm in rockchem_build_sample_table.';
+    expect(notices).toEqual([
+      'No sample_types name contains N-MORB. Try one word or a broader term.',
+      expected,
+    ]);
+    expect(text).toContain(expected);
+  });
+
+  it('lists Astromat mare basalt targets and emits the KREEP notice when used as a filter', async () => {
+    const listed = await list({
+      database: 'astromat',
+      field: 'sample_types',
+      query: 'mare basalt',
+    });
+    expect(named(listed.data)).toEqual([
+      ['LUNAR > BASALT', 138_825],
+      ['METEORITE > Achondrite (Differentiated) > Lunar > Lunar (basalt)', 34_611],
+    ]);
+    expect(tablesOf(listed.text)[0]?.map(({ path }) => path)).toEqual([
+      'LUNAR > BASALT',
+      'METEORITE > Achondrite (Differentiated) > Lunar > Lunar (basalt)',
+    ]);
+
+    useDatabase((field, { taxons }) =>
+      field === 'variables' && taxons ? vocabulary(['SiO2', 500]) : undefined,
+    );
+    const filtered = await list({
+      database: 'astromat',
+      field: 'variables',
+      sample_types: ['mare basalt'],
+    });
+    expect(filtered.notices.some((note) => note.includes('KREEP BASALT'))).toBe(true);
+    expect(filtered.text).toContain('KREEP BASALT');
+
+    const lunar = await list({
+      database: 'astromat',
+      field: 'variables',
+      sample_types: ['lunar basalt'],
+    });
+    expect(lunar.notices.some((note) => note.includes('KREEP BASALT'))).toBe(false);
   });
 });
 
@@ -1079,7 +1215,7 @@ describe('inputs as clients send them', () => {
     expect(data.next_offset).toBe(4);
     expect(data.resolved?.variables.map(({ code }) => code)).toEqual(['MgO', 'TiO2']);
     expect(sentTo(network).at(-1)?.[1]).toEqual({
-      publicationYears: '2000',
+      publicationYears: '2000||2000',
       variables: 'MAJ::[MgO]||MAJ::[TiO2]',
     });
   });
@@ -1171,18 +1307,6 @@ describe('failures', () => {
     expect(failure.data).toMatchObject({ field: filter });
     expect(sentTo(network)).toEqual([]);
   });
-
-  it.each([[{ year_from: 2_000, year_to: 2_010 }], [{ year_from: 2_000 }], [{ year_to: 2_010 }]])(
-    'unsupported_filter for years that are more than one, %j',
-    async (years) => {
-      const failure = await fail({ field: 'variables', features: ['Loihi'], ...years });
-      expectFailure(failure, {
-        code: ValidationError,
-        hint: 'Set year_from and year_to to the same year, or leave them out.',
-        reason: 'unsupported_filter',
-      });
-    },
-  );
 
   it('unsupported_filter for a variable that cannot be sent', async () => {
     const failure = await fail({ field: 'sample_types', variables: ['FO[EM]'] });
@@ -1350,6 +1474,234 @@ it('writes names that are Markdown so that they read back', async () => {
   expect(tablesOf(text)[0]?.map(({ term }) => term)).toEqual(names);
 });
 
+describe('unsafe authors and PetDB comma laboratories (#2 and #3)', () => {
+  it('routes Astromat brace author through citation= instead of sending authors=', async () => {
+    const wankeRow = {
+      citationId: 'cit-5663',
+      citationNum: 5_663,
+      citationCode: 'WANKE, 1975',
+      citationTitle: 'Lunar paper',
+      citationPublicationYear: 1_975,
+      citationIdentifiers: [],
+      citationAuthors: [
+        { sequence: 1, familyName: 'w{a}nke', fullName: 'w{a}nke, h.', givenName: 'H' },
+      ],
+      methods: [],
+    };
+    disposeDatabaseSources();
+    initDatabaseSources();
+    network = installFakeDatabase({
+      other: ({ parameters, url }) => {
+        if (url.pathname.endsWith('/citations')) {
+          return json({
+            status: 'success',
+            data: parameters.analysisTypes === 'rock' ? [wankeRow] : [],
+          });
+        }
+        if (url.pathname.endsWith('/vocabularies/variables') && parameters.citation) {
+          return json({
+            status: 'success',
+            data: [{ name: 'MAJ', docCount: 9, subValues: [{ name: 'MgO', docCount: 9 }] }],
+          });
+        }
+        return;
+      },
+    }).network;
+
+    const { data, text } = await list({
+      database: 'astromat',
+      field: 'variables',
+      authors: ['Wänke, H.'],
+    });
+    expect(data.terms).toEqual([
+      { term: 'MgO', label: 'magnesium oxide', approx_values: 9, groups: ['MAJ'] },
+    ]);
+    expect(text).toContain('MgO');
+    const [, scoped = {}] = sentTo(network).at(-1) ?? [];
+    expect(scoped).toEqual({ citation: 'citationNum::[5663]' });
+  });
+
+  it('drops derived authorCitations when listing field authors on PetDB', async () => {
+    const { data } = await list({
+      field: 'authors',
+      authors: ['White, W. M.'],
+      features: ['Loihi'],
+    });
+    expect(data.total).toBeGreaterThan(0);
+    const authorRequests = sentTo(network).filter(([route]) => route === '/vocabularies/authors');
+    expect(authorRequests.at(-1)?.[1]).toEqual({
+      geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]',
+    });
+  });
+
+  it('fails as unsupported_filter for PetDB comma laboratories and too_broad over 400 author citations', async () => {
+    const labErr = await refuse(listTerms, {
+      field: 'variables',
+      laboratories: ['CEREGE, Université Aix-Marseille III'],
+    });
+    expectFailure(labErr, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Leave out this laboratory when counting terms, or read its analyses with rockchem_search_analyses or rockchem_summarize_values beside another narrowing filter.',
+    });
+
+    const rows = Array.from({ length: 401 }, (_, i) => ({
+      citationId: `cit-${i + 1}`,
+      citationNum: i + 1,
+      citationCode: `WHITE, ${1970 + (i % 40)}`,
+      citationTitle: `Paper ${i + 1}`,
+      citationPublicationYear: 1_970 + (i % 40),
+      citationIdentifiers: [],
+      citationAuthors: [
+        { sequence: 1, familyName: 'White', fullName: 'white, w. m.', givenName: 'W M' },
+      ],
+      methods: [],
+    }));
+    disposeDatabaseSources();
+    initDatabaseSources();
+    network = installFakeDatabase({
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] })
+          : undefined,
+    }).network;
+
+    const broadErr = await refuse(listTerms, { field: 'variables', authors: ['White, W. M.'] });
+    expectFailure(broadErr, {
+      code: ValidationError,
+      reason: 'too_broad',
+      hint: 'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+    });
+  });
+});
+
+describe('methods field and filter (#9)', () => {
+  it('lists PetDB methods without UNKNOWN/Unknown, emits unnamedValues notice, and skips /citations when query is unset', async () => {
+    const answer = await list({ field: 'methods', limit: 5 });
+    expect(answer.data.total).toBe(101);
+    expect(answer.data.terms.map(({ term }) => term)).not.toContain('UNKNOWN');
+    expect(answer.data.terms.map(({ term }) => term)).not.toContain('Unknown');
+    expect(answer.data.terms[0]?.term).toBe('ELECTRON MICROPROBE');
+    expect(answer.notices).toContain(
+      'About 193002 values have no method on record, so no name listed here covers them.',
+    );
+    expect(sentTo(network).map(([route]) => route)).toEqual(['/vocabularies/methods']);
+    expect(answer.text).toContain('ELECTRON MICROPROBE');
+    expect(answer.text).not.toContain('UNKNOWN');
+  });
+
+  it('matches PetDB method codes such as query "TIMS" while keeping UNKNOWN hidden', async () => {
+    const methodRows = [
+      {
+        citationId: 'cit-tims',
+        citationNum: 1,
+        citationCode: 'PETERS, 2025',
+        citationTitle: 'TIMS Paper',
+        citationPublicationYear: 2_025,
+        citationIdentifiers: [],
+        citationAuthors: [],
+        methods: [
+          { methodCode: 'TIMS', methodName: 'THERMAL IONIZATION MASS SPECTROMETRY' },
+          {
+            methodCode: 'TIMS-ID',
+            methodName: 'THERMAL IONIZATION MASS SPECTROMETRY ISOTOPE DILUTION',
+          },
+          { methodCode: 'NTIMS', methodName: 'NEGATIVE THERMAL IONIZATION MASS SPECTROMETRY' },
+          {
+            methodCode: 'NTIMS-ID',
+            methodName: 'NEGATIVE THERMAL IONIZATION MASS SPECTROMETRY ISOTOPE DILUTION',
+          },
+          { methodCode: 'Unknown', methodName: 'UNKNOWN' },
+        ],
+      },
+    ];
+    disposeDatabaseSources();
+    initDatabaseSources();
+    network = installFakeDatabase({
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({
+              status: 'success',
+              data: parameters.analysisTypes === 'rock' ? methodRows : [],
+            })
+          : undefined,
+    }).network;
+
+    const answer = await list({ field: 'methods', query: 'TIMS' });
+    expect(answer.data.terms.map(({ term }) => term)).toEqual([
+      'THERMAL IONIZATION MASS SPECTROMETRY',
+      'THERMAL IONIZATION MASS SPECTROMETRY ISOTOPE DILUTION',
+      'NEGATIVE THERMAL IONIZATION MASS SPECTROMETRY',
+      'NEGATIVE THERMAL IONIZATION MASS SPECTROMETRY ISOTOPE DILUTION',
+    ]);
+    expect(answer.notices).toContain(
+      'About 193002 values have no method on record, so no name listed here covers them.',
+    );
+    expect(answer.text).toContain('THERMAL IONIZATION MASS SPECTROMETRY');
+    expect(answer.text).not.toContain('UNKNOWN');
+  });
+
+  it('scopes PetDB variable counts by methods and refuses Astromat field methods or Astromat methods scope', async () => {
+    useDatabase((field, { methods }) =>
+      field === 'variables' && methods
+        ? json({
+            status: 'success',
+            data: [{ name: 'IR', docCount: 12, subValues: [{ name: 'Sr87_Sr86', docCount: 12 }] }],
+          })
+        : undefined,
+    );
+    const scoped = await list({
+      field: 'variables',
+      methods: ['ELECTRON MICROPROBE'],
+    });
+    expect(scoped.data.terms).toEqual([
+      expect.objectContaining({ term: 'Sr87_Sr86', approx_values: 12 }),
+    ]);
+    expect(sentTo(network).at(-1)).toEqual([
+      '/vocabularies/variables',
+      { methods: 'ELECTRON MICROPROBE' },
+    ]);
+
+    const astroListErr = await refuse(listTerms, { database: 'astromat', field: 'methods' });
+    expectFailure(astroListErr, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Filter astromat searches by method code or name (such as "EMP" or "TIMS") beside another narrowing filter, or list method names on database petdb.',
+    });
+
+    const astroScopeErr = await refuse(listTerms, {
+      database: 'astromat',
+      field: 'variables',
+      methods: ['EMP'],
+    });
+    expectFailure(astroScopeErr, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Leave out methods when counting terms on astromat, or filter analyses with rockchem_search_analyses or rockchem_summarize_values beside another narrowing filter.',
+    });
+  });
+
+  it('rejects unsupported fields before resolving filters with zero upstream requests', async () => {
+    const cases: readonly (readonly [Arguments, string])[] = [
+      [{ database: 'astromat', field: 'methods', methods: ['EMP'] }, 'methods'],
+      [{ database: 'petdb', field: 'components', features: ['Iceland'] }, 'components'],
+      [
+        { database: 'astromat', field: 'tectonic_settings', features: ['Australia'] },
+        'tectonic_settings',
+      ],
+    ];
+    for (const [input, field] of cases) {
+      disposeDatabaseSources();
+      initDatabaseSources();
+      useDatabase();
+      const failure = await fail(input);
+      expect(failure.code).toBe(ValidationError);
+      expect(failure.data).toMatchObject({ reason: 'unsupported_filter', field });
+      expect(sentTo(network)).toEqual([]);
+    }
+  });
+});
+
 it('is declared as the design says', () => {
   expect(listTerms.annotations).toEqual({
     readOnlyHint: true,
@@ -1366,6 +1718,15 @@ it('is declared as the design says', () => {
     conflicting_filters: { code: ValidationError, recovery: RECOVERY.conflicting_filters },
     invalid_area: { code: ValidationError, recovery: RECOVERY.invalid_area },
     too_many_variables: { code: ValidationError, recovery: RECOVERY.too_many_variables },
+    too_broad: {
+      code: ValidationError,
+      recovery:
+        'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+    },
     upstream_busy: { code: RateLimited, recovery: RECOVERY.upstream_busy },
+    upstream_unavailable: {
+      code: ServiceUnavailable,
+      recovery: RECOVERY.upstream_unavailable,
+    },
   });
 });

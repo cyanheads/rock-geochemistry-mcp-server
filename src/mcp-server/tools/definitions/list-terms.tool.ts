@@ -21,7 +21,7 @@ import {
   type Term,
 } from '../../../services/types.js';
 import { authorsNamed } from '../../../services/vocabulary/author-matching.js';
-import { exactForm } from '../../../services/vocabulary/name-folding.js';
+import { bareForm, exactForm } from '../../../services/vocabulary/name-folding.js';
 import { namesMeant, otherSettings } from '../../../services/vocabulary/term-aliases.js';
 import { expandVariableAlias } from '../../../services/vocabulary/variable-aliases.js';
 import { wordTest } from '../../../services/vocabulary/word-test.js';
@@ -61,12 +61,19 @@ const termLimit = countLimit({ name: 'limit', counts: 'Names to return', default
 
 /**
  * Picks the listed names that answer a query: by its words, or because the filter reads the query as
- * that name, as it does "87Sr/86Sr", "cpx", and "Jane Doe" for `Doe, J.`.
+ * that name, as it does "87Sr/86Sr", "cpx", "TIMS", and "Jane Doe" for `Doe, J.`.
  */
-function answering(field: string, query: string, terms: readonly Term[]): Term[] {
-  const hasWords = wordTest(query);
+function answering(
+  field: string,
+  query: string,
+  terms: readonly Term[],
+  codesByMethod?: ReadonlyMap<string, readonly string[]>,
+): Term[] {
+  const hasWords = wordTest(query, { foldUmlauts: field === 'laboratories' });
   const codes = new Set(field === 'variables' ? expandVariableAlias(query) : []);
   const names = new Set(namesMeant(field, query).map(exactForm));
+  const queryExact = exactForm(query);
+  const queryBare = bareForm(query);
   const authors =
     field === 'authors'
       ? authorsNamed(
@@ -74,13 +81,22 @@ function answering(field: string, query: string, terms: readonly Term[]): Term[]
           terms.map(({ term }) => term),
         )
       : new Set<string>();
-  return terms.filter(
-    ({ groups = [], label = '', path, term }) =>
+  return terms.filter(({ groups = [], label = '', path, term }) => {
+    const methodCodes = codesByMethod?.get(exactForm(term)) ?? [];
+    const matchesMethodCode =
+      methodCodes.length > 0 &&
+      methodCodes.some(
+        (code) =>
+          exactForm(code) === queryExact || (queryBare !== '' && bareForm(code) === queryBare),
+      );
+    return (
       codes.has(term) ||
       authors.has(term) ||
+      matchesMethodCode ||
       [term, path ?? term].some((name) => names.has(exactForm(name))) ||
-      hasWords([path ?? term, label, ...groups].join(' | ')),
-  );
+      hasWords([path ?? term, label, ...groups, ...methodCodes].join(' | '))
+    );
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -205,6 +221,7 @@ function rankTerms(field: string, terms: readonly Term[]): Term[] {
 const UNNAMED: ReadonlyMap<string, string> = new Map([
   ['expeditions', 'expedition'],
   ['laboratories', 'laboratory'],
+  ['methods', 'method'],
 ]);
 
 const MATERIAL_FILTERS = ['material', 'minerals', 'components'] as const;
@@ -238,7 +255,7 @@ export const listTerms = tool('rockchem_list_terms', {
       'What to list. Most are the names a filter of the same name accepts, and that filter does not limit its own list. materials lists the values of material, and publication_years the years for year_from and year_to. databases describes every database, whatever database says, and uses no other input.',
     ),
     query: blankAsUnset(nameInput.optional()).describe(
-      'Words that must all appear in the name, path, or label, in any order. A word of four letters or more also matches inside a longer word. Other ways to write a name that its filter accepts work too: "87Sr/86Sr", "cpx", "Jane Doe".',
+      'Words that must all appear in the name, path, label, or variable group, in any order. A word of four letters or more also matches inside a longer word. Other ways to write a name that its filter accepts work too: "87Sr/86Sr", "cpx", "TIMS", "Jane Doe".',
     ),
     ...scopeFilterFields,
     variables: optionalVariables(
@@ -290,7 +307,7 @@ export const listTerms = tool('rockchem_list_terms', {
     {
       reason: 'unsupported_filter',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The database has no data for a filter: areas and tectonic settings on Astromat, components on PetDB',
+      when: 'The database has no data for a filter: areas and tectonic settings on Astromat, components on PetDB. Or variables holds a code with square brackets, which counts cannot be limited to',
       recovery:
         'Remove the filter this error names, or change database. rockchem_list_terms with field databases shows what each one covers.',
       thrownBy: 'service',
@@ -318,11 +335,28 @@ export const listTerms = tool('rockchem_list_terms', {
       thrownBy: 'service',
     },
     {
+      reason: 'too_broad',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The authors filter matches more papers than one request can carry',
+      recovery:
+        'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+      thrownBy: 'service',
+    },
+    {
       reason: 'upstream_busy',
       code: JsonRpcErrorCode.RateLimited,
       when: 'The shared request queue is full, its wait is too long, or the database asked for fewer requests',
       retryable: true,
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
   ],
@@ -343,6 +377,7 @@ export const listTerms = tool('rockchem_list_terms', {
 
     const { notice, value: limit } = termLimit.apply(input.limit);
     const source = getDatabaseSource(input.database);
+    source.requireTermField(field);
     const given = await source.resolve(filters, call);
     const own = ownFilters(field);
     const query = omitFilters(given, own);
@@ -356,8 +391,17 @@ export const listTerms = tool('rockchem_list_terms', {
     const withoutName = listed
       .filter((term) => !isNamed(term))
       .reduce((sum, { approxValues }) => sum + approxValues, 0);
-    const found = words === undefined ? named : answering(field, words, named);
-    const settings = words === undefined ? undefined : otherSettings(query.database, field, words);
+    let codesByMethod: ReadonlyMap<string, readonly string[]> | undefined;
+    if (field === 'methods' && words !== undefined) {
+      const pubIndex = await ifAvailable(source.publications(call), call);
+      if (pubIndex) {
+        codesByMethod = new Map(
+          pubIndex.methods.map(({ codes, name }) => [exactForm(name), codes] as const),
+        );
+      }
+    }
+    const found = words === undefined ? named : answering(field, words, named, codesByMethod);
+    const other = words === undefined ? undefined : otherSettings(query.database, field, words);
     const page = rankTerms(field, found).slice(offset, offset + limit);
     const nextOffset = offset + limit;
 
@@ -369,9 +413,10 @@ export const listTerms = tool('rockchem_list_terms', {
       ...(listed.length > 0 && found.length === 0 && words !== undefined
         ? [
             emptyTexts.noTermsForQuery({ field, query: words }),
-            ...(settings === undefined
-              ? []
-              : [emptyTexts.otherFilters({ query: words, settings })]),
+            ...(other === undefined ? [] : [emptyTexts.otherFilters({ query: words, ...other })]),
+            ...(field === 'features' && !source.unsupportedFilters.includes('near')
+              ? [emptyTexts.placeByArea]
+              : []),
             ...(isScoped ? [emptyTexts.searchedUnderFilters] : []),
           ]
         : []),

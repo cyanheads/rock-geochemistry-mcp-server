@@ -389,7 +389,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No narrowing filter is set',
       recovery:
-        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+        'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
       thrownBy: 'service',
     },
     {
@@ -452,6 +452,15 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       when: 'The shared request queue is full, its wait is too long, or the database asked for fewer requests',
       retryable: true,
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
     {

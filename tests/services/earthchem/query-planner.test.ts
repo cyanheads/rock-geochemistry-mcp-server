@@ -14,7 +14,9 @@ import { filterParameters } from '@/services/earthchem/earthchem-parameters.js';
 import { createEarthchemSource } from '@/services/earthchem/earthchem-source.js';
 import {
   checkedFilters,
+  matchesMethod,
   materialNodes,
+  methodFilterOf,
   passesChecks,
   planCounts,
   planSearch,
@@ -22,12 +24,13 @@ import {
 import type { Area, DatabaseId, FilterInput, Material, ResolvedQuery } from '@/services/types.js';
 import { analysis, measurement, node, query, term, variable } from '../../helpers/builders.js';
 import {
+  type FakeDatabaseOptions,
   filterInput,
   installFakeDatabase,
   resultOf,
   scanOptions,
 } from '../../helpers/fake-database.js';
-import { finish, makeCall } from '../../helpers/fake-network.js';
+import { finish, json, makeCall } from '../../helpers/fake-network.js';
 import { pathsOf, recordedVocabulary } from '../../helpers/vocabularies.js';
 
 const clients: EarthchemClient[] = [];
@@ -52,8 +55,12 @@ afterEach(() => {
  * Resolves the filters and scans a database where nothing matches, so that every request of the plan
  * is sent once.
  */
-async function sent(database: DatabaseId, input: Partial<FilterInput>) {
-  const fake = installFakeDatabase();
+async function sent(
+  database: DatabaseId,
+  input: Partial<FilterInput>,
+  options: FakeDatabaseOptions = {},
+) {
+  const fake = installFakeDatabase(options);
   const source = sourceFor(database);
   const resolved = resultOf(await finish(() => source.resolve(filterInput(input), makeCall())));
   const scanned = resultOf(await finish(() => source.scan(resolved, scanOptions(), makeCall())));
@@ -79,6 +86,7 @@ const NARROWING = [
   'expeditions',
   'geoFeatures',
   'laboratories',
+  'methods',
   'sample',
   'taxons',
   'tectonicSettings',
@@ -133,34 +141,28 @@ const PETDB_FILTERS: FilterCase[] = [
     { terms: { expeditions: ['AGAVE', 'WFL2011'] } },
     { expeditions: 'AGAVE||WFL2011' },
   ],
-  ['one author', { terms: { authors: ['De Min, A.'] } }, { authors: 'De Min, A.' }],
   [
-    'two authors',
-    { terms: { authors: ['De Min, A.', 'Albarede, F.'] } },
-    { authors: 'De Min, A.||Albarede, F.' },
+    'one laboratory without a comma',
+    { terms: { laboratories: ['University of California - Davis'] } },
+    { laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS' },
   ],
   [
-    'one laboratory, whose name holds a comma',
-    { terms: { laboratories: ['CEREGE, Université Aix-Marseille III'] } },
-    { laboratories: 'CEREGE, Université Aix-Marseille III' },
-  ],
-  [
-    'two laboratories',
+    'two laboratories without commas',
     {
       terms: {
-        laboratories: ['University of California - Davis', 'CEREGE, Université Aix-Marseille III'],
+        laboratories: ['University of California - Davis', 'Woods Hole'],
       },
     },
     {
-      laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS||CEREGE, Université Aix-Marseille III',
+      laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS||WOODS HOLE',
     },
   ],
   [
     'a sample by its ID',
     { samples: ['827e245c199e5ca0723cddf1c7ce9982'] },
-    { sample: 'id::827e245c199e5ca0723cddf1c7ce9982' },
+    { sample: 'id::[827e245c199e5ca0723cddf1c7ce9982]' },
   ],
-  ['a paper by its number', { publication: '5072' }, { citation: 'citationNum::5072' }],
+  ['a paper by its number', { publication: '5072' }, { citation: 'citationNum::[5072]' }],
   [
     'a box, 0.000001° wider on each side',
     area({ kind: 'bbox', west: -130.2, south: 45.8, east: -129.9, north: 46 }),
@@ -226,9 +228,9 @@ const ASTROMAT_FILTERS: FilterCase[] = [
     { authors: 'Albarede, F.||Albarède, F.' },
   ],
   [
-    'one author on record with an accent and with marks for one',
-    { terms: { authors: ['Wänke, H.'] } },
-    { authors: 'w{a}nke, H.||Wänke, H.' },
+    'one author with CJK letters and no parentheses',
+    { terms: { authors: ['Zhu 朱, K. 柯.'] } },
+    { authors: 'Zhu 朱, K. 柯.' },
   ],
   [
     'two laboratories, one with a comma in its name',
@@ -240,9 +242,15 @@ const ASTROMAT_FILTERS: FilterCase[] = [
   [
     'a sample by its ID, case and hyphen kept',
     { samples: ['QNKEkXQBpybrwNsBFdy-'] },
-    { sample: 'id::QNKEkXQBpybrwNsBFdy-' },
+    { sample: 'id::[QNKEkXQBpybrwNsBFdy-]' },
   ],
-  ['a paper by its number', { publication: '7510' }, { citation: 'citationNum::7510' }],
+  ['a paper by its number', { publication: '7510' }, { citation: 'citationNum::[7510]' }],
+  [
+    // Recorded: Borg 1999 is paper 54 and paper 7886, its DOI written in two cases.
+    'a DOI with two citation numbers',
+    { publication: 'https://doi.org/10.1016/S0016-7037(99)00130-1' },
+    { citation: 'citationNum::[54]||citationNum::[7886]' },
+  ],
 ];
 
 describe.each([
@@ -255,24 +263,18 @@ describe.each([
 });
 
 describe('years', () => {
-  it.each(['petdb', 'astromat'] as const)('that are one year go to %s', async (database) => {
-    const terms = database === 'petdb' ? ICELAND : APOLLO_15;
-    const { filteredHere, requests } = await sent(database, {
-      terms,
-      years: { from: 1999, to: 1999 },
-    });
-    expect(requests).toMatchObject([{ publicationYears: '1999' }]);
-    expect(filteredHere).toEqual([]);
-  });
-
   it.each([
-    [{ from: 1998, to: 1999 }, ['year_from', 'year_to']],
-    [{ from: 1998 }, ['year_from']],
-    [{ to: 1999 }, ['year_to']],
-  ] as const)('that are a range stay here: %o', async (years, expected) => {
-    const { filteredHere, requests } = await sent('petdb', { terms: ICELAND, years });
-    expect(requests).toEqual([iceland]);
-    expect(filteredHere).toEqual(expected);
+    ['petdb', { from: 1999, to: 1999 }, '1999||1999'],
+    ['petdb', { from: 1998, to: 2004 }, '1998||2004'],
+    // An open end is the last year the input takes.
+    ['petdb', { from: 1998 }, '1998||2100'],
+    ['petdb', { to: 1999 }, '1800||1999'],
+    ['astromat', { from: 1998, to: 2004 }, '1998||2004'],
+  ] as const)('go to %s: %o', async (database, years, expected) => {
+    const [terms, own] = database === 'petdb' ? [ICELAND, iceland] : [APOLLO_15, apollo15];
+    const { filteredHere, requests } = await sent(database, { terms, years });
+    expect(requests).toEqual([{ ...own, publicationYears: expected }]);
+    expect(filteredHere).toEqual([]);
   });
 });
 
@@ -292,18 +294,18 @@ describe('variables', () => {
     expect(filteredHere).toEqual([]);
   });
 
-  it('are all left out when one code holds a bracket, and picked here', async () => {
+  it('go as a whole group where a code holds a bracket, and are picked here', async () => {
     const { filteredHere, requests } = await sent('petdb', {
       terms: ICELAND,
       variables: ['MgO', 'FO[EM]'],
     });
-    expect(requests).toEqual([iceland]);
+    expect(requests).toEqual([{ ...iceland, variables: 'MAJ::[MgO]||EM' }]);
     expect(filteredHere).toEqual(['variables']);
   });
 
-  it('are left out for the forsterite content too, one of whose codes holds a bracket', async () => {
+  it('do so for the forsterite content too, one of whose codes holds a bracket', async () => {
     const { filteredHere, requests } = await sent('petdb', { terms: ICELAND, variables: ['Fo'] });
-    expect(requests).toEqual([iceland]);
+    expect(requests).toEqual([{ ...iceland, variables: 'EM||EM::[FORSTERITE]' }]);
     expect(filteredHere).toEqual(['variables']);
   });
 });
@@ -417,33 +419,56 @@ describe('a material', () => {
 
 describe('all filters together', () => {
   it('go in one request on PetDB', async () => {
-    const { filteredHere, requests } = await sent('petdb', {
-      area: { kind: 'near', longitude: -130, latitude: 46, radiusKm: 100 },
-      material: { kind: 'glass' },
-      publication: '5072',
-      samples: ['827e245c199e5ca0723cddf1c7ce9982'],
-      terms: {
-        sample_types: ['igneous > volcanic > mafic > BASALT'],
-        features: ['East Pacific Rise'],
-        tectonic_settings: ['trench'],
-        expeditions: ['WFL2011'],
-        authors: ['De Min, A.'],
-        laboratories: ['University of California - Davis'],
+    const deMinPaper = {
+      citationId: 'cit-5072',
+      citationNum: 5_072,
+      citationCode: 'DE MIN, 2025',
+      citationTitle: 'Test Paper',
+      citationPublicationYear: 2_025,
+      citationIdentifiers: [],
+      citationAuthors: [
+        { sequence: 1, familyName: 'De Min', fullName: 'de min, a.', givenName: 'A' },
+      ],
+      methods: [],
+    };
+    const { filteredHere, requests } = await sent(
+      'petdb',
+      {
+        area: { kind: 'near', longitude: -130, latitude: 46, radiusKm: 100 },
+        material: { kind: 'glass' },
+        publication: '5072',
+        samples: ['827e245c199e5ca0723cddf1c7ce9982'],
+        terms: {
+          sample_types: ['igneous > volcanic > mafic > BASALT'],
+          features: ['East Pacific Rise'],
+          tectonic_settings: ['trench'],
+          expeditions: ['WFL2011'],
+          authors: ['De Min, A.'],
+          laboratories: ['University of California - Davis'],
+        },
+        variables: ['MgO'],
+        years: { from: 2025, to: 2025 },
       },
-      variables: ['MgO'],
-      years: { from: 2025, to: 2025 },
-    });
+      {
+        other: ({ parameters, url }) =>
+          url.pathname.endsWith('/citations')
+            ? json({
+                status: 'success',
+                data: parameters.analysisTypes === 'rock' ? [deMinPaper] : [],
+              })
+            : undefined,
+      },
+    );
     expect(requests).toEqual([
       {
         analysisTypes: 'rock::[GLASS]',
-        authors: 'De Min, A.',
         boundingBox: 'topLeft::[-131.294681,46.899321]||bottomRight::[-128.705319,45.100679]',
-        citation: 'citationNum::5072',
+        citation: 'citationNum::[5072]',
         expeditions: 'WFL2011',
         geoFeatures: 'SPREADING_CENTER::[EAST PACIFIC RISE]',
         laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS',
-        publicationYears: '2025',
-        sample: 'id::827e245c199e5ca0723cddf1c7ce9982',
+        publicationYears: '2025||2025',
+        sample: 'id::[827e245c199e5ca0723cddf1c7ce9982]',
         taxons: 'igneous::[volcanic::[mafic::[BASALT]]]',
         tectonicSettings: 'TRENCH',
         variables: 'MAJ::[MgO]',
@@ -453,11 +478,11 @@ describe('all filters together', () => {
   });
 });
 
-/** What a plan's requests say, one text for each. */
+/** The parameters of the one request a query takes. */
 function planned(overrides: Partial<ResolvedQuery>) {
-  return planSearch(query({ material: { kind: 'any', given: [], nodes: [] }, ...overrides }))
-    .requests.map(filterParameters)
-    .map(({ citation, sample }) => [sample, citation].filter(Boolean).join(' '));
+  const plan = planSearch(query({ material: { kind: 'any', given: [], nodes: [] }, ...overrides }));
+  if (plan.isEmpty) throw new Error('Expected non-empty query plan.');
+  return filterParameters(plan.filters);
 }
 
 const samples = (...ids: string[]) => ids.map((id) => ({ id, input: id, names: [] }));
@@ -465,50 +490,33 @@ const samples = (...ids: string[]) => ids.map((id) => ({ id, input: id, names: [
 const papers = (...numbers: number[]) =>
   numbers.map((citationNumber) => ({ citationNumber, input: String(citationNumber) }));
 
-describe('a query that takes several requests', () => {
-  it('has one for each sample, in one order however they are given, without repeats', () => {
-    const expected = ['id::a', 'id::b', 'id::c'];
+describe('several samples or papers', () => {
+  it('are listed in one order however they are given, without repeats', () => {
+    const expected = { sample: 'id::[a]||id::[b]||id::[c]' };
     expect(planned({ samples: samples('c', 'a', 'b', 'a') })).toEqual(expected);
     expect(planned({ samples: samples('b', 'c', 'a') })).toEqual(expected);
   });
 
-  it('has one for each citation number of a paper, by number and not by text', () => {
-    expect(planned({ publications: papers(7_886, 54, 700, 54) })).toEqual([
-      'citationNum::54',
-      'citationNum::700',
-      'citationNum::7886',
-    ]);
-  });
-
-  it('has one for each pair of a sample and a citation number', () => {
-    expect(planned({ publications: papers(20, 3), samples: samples('b', 'a') })).toEqual([
-      'id::a citationNum::3',
-      'id::a citationNum::20',
-      'id::b citationNum::3',
-      'id::b citationNum::20',
-    ]);
-  });
-
-  it('repeats the other filters in each of them', () => {
-    const { requests } = planSearch(
-      query({
-        samples: samples('a', 'b'),
-        variables: [variable('MgO')],
-        years: { from: 1, to: 1 },
-      }),
-    );
-    expect(requests.map(filterParameters)).toEqual([
-      { analysisTypes: 'rock', publicationYears: '1', sample: 'id::a', variables: 'MAJ::[MgO]' },
-      { analysisTypes: 'rock', publicationYears: '1', sample: 'id::b', variables: 'MAJ::[MgO]' },
-    ]);
-  });
-
-  it('is what a DOI with two citation numbers becomes', async () => {
-    // Recorded: Borg 1999 is paper 54 and paper 7886, its DOI written in two cases.
-    const { requests } = await sent('astromat', {
-      publication: 'https://doi.org/10.1016/S0016-7037(99)00130-1',
+  it('are listed by citation number and not by its text', () => {
+    expect(planned({ publications: papers(7_886, 54, 700, 54) })).toEqual({
+      citation: 'citationNum::[54]||citationNum::[700]||citationNum::[7886]',
     });
-    expect(requests).toEqual([{ citation: 'citationNum::54' }, { citation: 'citationNum::7886' }]);
+  });
+
+  it('go beside each other and the other filters', () => {
+    expect(
+      planned({
+        publications: papers(20, 3),
+        samples: samples('b', 'a'),
+        variables: [variable('MgO')],
+        years: { from: 1_999, to: 2_001 },
+      }),
+    ).toEqual({
+      citation: 'citationNum::[3]||citationNum::[20]',
+      publicationYears: '1999||2001',
+      sample: 'id::[a]||id::[b]',
+      variables: 'MAJ::[MgO]',
+    });
   });
 });
 
@@ -557,7 +565,7 @@ describe('part of a sample name', () => {
 describe('the checks made here', () => {
   const checksOf = (overrides: Partial<ResolvedQuery>) => planSearch(query(overrides)).checks;
 
-  /** Whether an analysis of this place, year, or variable is kept. */
+  /** Whether an analysis of this place or variable is kept. */
   const keeps = (overrides: Partial<ResolvedQuery>, one: Parameters<typeof analysis>[1]) =>
     passesChecks(analysis('a', one), checksOf(overrides));
 
@@ -569,11 +577,11 @@ describe('the checks made here', () => {
     },
   });
 
-  it('are none for a box, a single year, and codes that can be sent', () => {
+  it('are none for a box, years, and codes that can be sent', () => {
     const checks = checksOf({
       area: { kind: 'bbox', west: 0, south: 0, east: 1, north: 1 },
       variables: [variable('MgO')],
-      years: { from: 2_000, to: 2_000 },
+      years: { from: 2_000, to: 2_010 },
     });
     expect(checks).toEqual([]);
     expect(checkedFilters(checks)).toEqual([]);
@@ -596,34 +604,8 @@ describe('the checks made here', () => {
           ],
         },
         variables: [variable('FO[EM]', 'EM')],
-        years: { from: 1_990 },
       }).toSorted(),
-    ).toEqual(['polygon', 'variables', 'year_from']);
-  });
-
-  it('keep the years of a range, both ends included, and no analysis without a year', () => {
-    const inRange = (year?: number) =>
-      keeps(
-        { years: { from: 1_990, to: 1_995 } },
-        { publication: { citationNumber: 1, code: 'X', ...(year !== undefined && { year }) } },
-      );
-    expect([1_989, 1_990, 1_993, 1_995, 1_996].map(inRange)).toEqual([
-      false,
-      true,
-      true,
-      true,
-      false,
-    ]);
-    expect(inRange()).toBe(false);
-    expect(keeps({ years: { from: 1_990 } }, {})).toBe(false);
-  });
-
-  it('keep years on one side of a single bound', () => {
-    const paper = (year: number) => ({ publication: { citationNumber: 1, code: 'X', year } });
-    expect(keeps({ years: { from: 1_990 } }, paper(2_025))).toBe(true);
-    expect(keeps({ years: { from: 1_990 } }, paper(1_989))).toBe(false);
-    expect(keeps({ years: { to: 1_990 } }, paper(1_965))).toBe(true);
-    expect(keeps({ years: { to: 1_990 } }, paper(1_991))).toBe(false);
+    ).toEqual(['polygon', 'variables']);
   });
 
   it('keep what lies in the circle and not in the rest of its box', () => {
@@ -707,30 +689,38 @@ describe('the checks made here', () => {
   it('all have to pass', () => {
     const filters = {
       area: { kind: 'near', longitude: 0, latitude: 0, radiusKm: 100 },
-      years: { from: 2_000 },
+      variables: [variable('FO[EM]', 'EM')],
     } satisfies Partial<ResolvedQuery>;
-    const publication = { citationNumber: 1, code: 'X', year: 2_001 };
-    expect(keeps(filters, { ...place(0, 0), publication })).toBe(true);
-    expect(keeps(filters, { ...place(5, 5), publication })).toBe(false);
+    const measurements = [measurement('FO[EM]', 90, { group: 'EM' })];
+    expect(keeps(filters, { ...place(0, 0), measurements })).toBe(true);
+    expect(keeps(filters, { ...place(5, 5), measurements })).toBe(false);
     expect(keeps(filters, place(0, 0))).toBe(false);
   });
 });
 
 describe('counts under filters', () => {
-  const counted = (overrides: Partial<ResolvedQuery>) =>
-    planCounts(query({ terms: { expeditions: [term('X', ['X'])] }, ...overrides })).map(
-      filterParameters,
-    );
+  const counted = (overrides: Partial<ResolvedQuery>) => {
+    const filters = planCounts(query({ terms: { expeditions: [term('X', ['X'])] }, ...overrides }));
+    if (filters === undefined) throw new Error('Expected non-empty count filters.');
+    return filterParameters(filters);
+  };
 
   it('carry the filters of the search', () => {
-    expect(counted({ variables: [variable('MgO')], years: { from: 1_999, to: 1_999 } })).toEqual([
-      {
-        analysisTypes: 'rock',
-        expeditions: 'X',
-        publicationYears: '1999',
-        variables: 'MAJ::[MgO]',
-      },
-    ]);
+    expect(
+      counted({
+        publications: papers(54, 7_886),
+        samples: samples('b', 'a'),
+        variables: [variable('MgO')],
+        years: { from: 1_999 },
+      }),
+    ).toEqual({
+      analysisTypes: 'rock',
+      citation: 'citationNum::[54]||citationNum::[7886]',
+      expeditions: 'X',
+      publicationYears: '1999||2100',
+      sample: 'id::[a]||id::[b]',
+      variables: 'MAJ::[MgO]',
+    });
   });
 
   it('take the box of a circle or a polygon', () => {
@@ -746,31 +736,7 @@ describe('counts under filters', () => {
           ],
         },
       }),
-    ).toMatchObject([{ boundingBox: expected }]);
-  });
-
-  it('are one request for each sample', () => {
-    expect(counted({ samples: samples('b', 'a') }).map(({ sample }) => sample)).toEqual([
-      'id::a',
-      'id::b',
-    ]);
-  });
-
-  it.each([
-    [{ from: 1_998, to: 1_999 }, 'year_from'],
-    [{ from: 1_998 }, 'year_from'],
-    [{ to: 1_999 }, 'year_to'],
-  ] as const)('refuse the years %o', (years, field) => {
-    expect(() => counted({ years })).toThrow(
-      expect.objectContaining({
-        data: {
-          reason: 'unsupported_filter',
-          field,
-          database: 'petdb',
-          recovery: { hint: 'Set year_from and year_to to the same year, or leave them out.' },
-        },
-      }),
-    );
+    ).toMatchObject({ boundingBox: expected });
   });
 
   it('refuse a variable whose code holds a bracket, by the name the caller gave it', () => {
@@ -794,5 +760,129 @@ describe('an area that cannot be searched', () => {
     const invalid = expect.objectContaining({ data: { reason: 'invalid_area', field: 'bbox' } });
     expect(() => planSearch(upsideDown)).toThrow(invalid);
     expect(() => planCounts(upsideDown)).toThrow(invalid);
+  });
+});
+
+describe('characterization: safe direct filters stay unchanged', () => {
+  it.each<[string, string[], string]>([
+    ['CJK without parentheses', ['Zhu 朱, K. 柯.'], 'Zhu 朱, K. 柯.'],
+    ['ASCII and curly apostrophes', ["O'Neill"], "o'neill, C.||o\u2019neill, H. S. C."],
+    ['double comma', ['Anders'], 'Anders, E.||Anders,, E.'],
+  ])('Astromat author %s stays on direct authors=', async (_what, authors, expected) => {
+    const { filteredHere, requests } = await sent('astromat', { terms: { authors } });
+    expect(requests).toEqual([{ authors: expected }]);
+    expect(filteredHere).toEqual([]);
+  });
+
+  it('Astromat comma laboratories stay direct in searches and counts', async () => {
+    const { filteredHere, requests } = await sent('astromat', {
+      terms: { laboratories: ['Natural History Museum, London'] },
+    });
+    expect(requests).toEqual([{ laboratories: 'NATURAL HISTORY MUSEUM, LONDON' }]);
+    expect(filteredHere).toEqual([]);
+    const scope = query({
+      database: 'astromat',
+      terms: { laboratories: [term('NHM', ['NATURAL HISTORY MUSEUM, LONDON'])] },
+    });
+    const filters = planCounts(scope);
+    expect(filters).toBeDefined();
+    expect(filterParameters(filters!)).toMatchObject({
+      laboratories: 'NATURAL HISTORY MUSEUM, LONDON',
+    });
+  });
+
+  it('PetDB comma-free laboratories stay direct in searches and counts', async () => {
+    const { filteredHere, requests } = await sent('petdb', {
+      terms: { laboratories: ['University of California - Davis'] },
+    });
+    expect(requests).toEqual([{ laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS' }]);
+    expect(filteredHere).toEqual([]);
+    const scope = query({
+      database: 'petdb',
+      terms: { laboratories: [term('UC Davis', ['UNIVERSITY OF CALIFORNIA - DAVIS'])] },
+    });
+    const filters = planCounts(scope);
+    expect(filters).toBeDefined();
+    expect(filterParameters(filters!)).toMatchObject({
+      laboratories: 'UNIVERSITY OF CALIFORNIA - DAVIS',
+    });
+  });
+});
+
+describe('methods planning (#9)', () => {
+  it('sends PetDB methods upstream (including parens and OR) and marks filtered_here', async () => {
+    const one = await sent('petdb', {
+      terms: { methods: ['DIRECT CURRENT PLASMA (FURTHER DETAIL NOT PROVIDED)'] },
+    });
+    expect(one.requests).toEqual([
+      { methods: 'DIRECT CURRENT PLASMA (FURTHER DETAIL NOT PROVIDED)' },
+    ]);
+    expect(one.filteredHere).toEqual(['methods']);
+
+    const multi = await sent('petdb', {
+      terms: { methods: ['ELECTRON MICROPROBE', 'X-RAY FLUORESCENCE'] },
+    });
+    expect(multi.requests).toEqual([{ methods: 'ELECTRON MICROPROBE||X-RAY FLUORESCENCE' }]);
+    expect(multi.filteredHere).toEqual(['methods']);
+
+    const scope = query({
+      database: 'petdb',
+      terms: { methods: [term('TIMS', ['THERMAL IONIZATION MASS SPECTROMETRY'])] },
+    });
+    const countFilters = planCounts(scope);
+    expect(countFilters && filterParameters(countFilters)).toMatchObject({
+      methods: 'THERMAL IONIZATION MASS SPECTROMETRY',
+    });
+  });
+
+  it('never sends Astromat methods upstream, marks filtered_here, and refuses planCounts', async () => {
+    const astro = await sent('astromat', {
+      terms: { expeditions: ['APOLLO 15'], methods: ['EMP'] },
+    });
+    expect(astro.requests).toEqual([{ expeditions: 'APOLLO 15' }]);
+    expect(astro.filteredHere).toEqual(['methods']);
+
+    const scope = query({
+      database: 'astromat',
+      terms: {
+        expeditions: [term('Apollo 15', ['APOLLO 15'])],
+        methods: [term('EMP', ['ELECTRON MICROPROBE'])],
+      },
+    });
+    expect(() => planCounts(scope)).toThrow(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          reason: 'unsupported_filter',
+          field: 'methods',
+          database: 'astromat',
+        }),
+      }),
+    );
+  });
+
+  it('matches methodName over methodCode so shared Astromat codes (GRAV) never cross-match', () => {
+    const gravimetryOnly = methodFilterOf(
+      query({
+        database: 'astromat',
+        terms: { methods: [term('GRAVIMETRY', ['GRAVIMETRY'])] },
+        methodCodes: [],
+      }),
+    );
+    expect(gravimetryOnly).toBeDefined();
+    expect(matchesMethod({ method: 'GRAV', methodName: 'GRAVIMETRY' }, gravimetryOnly!)).toBe(true);
+    expect(matchesMethod({ method: 'GRAV', methodName: 'Gravity Core' }, gravimetryOnly!)).toBe(
+      false,
+    );
+    expect(matchesMethod({ method: 'GRAV' }, gravimetryOnly!)).toBe(false);
+
+    const gravCode = methodFilterOf(
+      query({
+        database: 'astromat',
+        terms: { methods: [term('GRAV', ['GRAVIMETRY'], ['Gravity Core'])] },
+        methodCodes: ['GRAV'],
+      }),
+    );
+    expect(matchesMethod({ method: 'GRAV', methodName: 'Gravity Core' }, gravCode!)).toBe(true);
+    expect(matchesMethod({ method: 'GRAV' }, gravCode!)).toBe(true);
   });
 });

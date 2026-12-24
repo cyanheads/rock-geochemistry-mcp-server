@@ -5,7 +5,12 @@
  */
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import type { BoundedList, EarthchemClient } from '../earthchem/earthchem-client.js';
+import { remainingMs } from '../call.js';
+import {
+  type BoundedList,
+  type EarthchemClient,
+  MAX_REQUEST_SIZE,
+} from '../earthchem/earthchem-client.js';
 import { isSendableSampleName, type SearchFilters } from '../earthchem/earthchem-parameters.js';
 import type {
   AnalysisRecord,
@@ -15,7 +20,14 @@ import type {
 } from '../earthchem/earthchem-schemas.js';
 import { distanceKm, isInArea, planSearch, returnsMoreThan } from '../earthchem/query-planner.js';
 import type { ScanService } from '../earthchem/scan-service.js';
-import { ambiguousTerm, MAX_SCAN_ANALYSES, unknownTerm } from '../errors.js';
+import {
+  ambiguousTerm,
+  isTimeout,
+  MAX_SCAN_ANALYSES,
+  type ResolvedSampleRef,
+  sampleResolutionTimeout,
+  unknownTerm,
+} from '../errors.js';
 import { compareText, countEach, distinct, rankByCount } from '../measurements/order.js';
 import { countPublications } from '../publications/publication-index.js';
 import {
@@ -38,10 +50,17 @@ import type {
   SampleListing,
   SampleMatch,
 } from '../types.js';
-import { plainText, unaccented } from '../vocabulary/name-folding.js';
+import { exactForm, plainText, unaccented } from '../vocabulary/name-folding.js';
 import { MIN_PARTIAL_LENGTH } from '../vocabulary/term-matching.js';
 import { matchName } from '../vocabulary/vocabulary-service.js';
-import { joinedNumber, otherNameHint } from './name-parts.js';
+import {
+  type AstromatVariant,
+  astromatNormalizedForms,
+  astromatVariants,
+  foldAstromatPrefix,
+  isSeparatorSensitiveForm,
+} from './astromat-names.js';
+import { elsewhereHint, joinedNumber, otherNameHint } from './name-parts.js';
 import { toSampleProfile } from './sample-profile.js';
 
 /** Samples of one database. */
@@ -64,12 +83,12 @@ interface SampleService {
    *
    * A name beside filters is looked up too, and the names found go with the filters where the listing
    * takes them. Elsewhere, of the samples under the filters, those the lookup found are kept, and those
-   * with a name that contains the text. Where that takes a scan and the lookup found at most five
+   * with a name that contains the text. Where that takes a scan and the lookup found at most 100
    * samples, only these are scanned.
    *
    * @throws `too_broad` when a scan is needed and more analyses match; `ambiguous_term` for a name
-   * of more than five samples beside nothing but a material, variables, or years, which match too
-   * much to be listed on their own; and what `find` throws.
+   * of more than 100 samples beside nothing but a material, variables, or years, which match too
+   * much to be scanned on their own; and what `find` throws.
    */
   list(query: ResolvedQuery, call: Call): Promise<SampleListing>;
 
@@ -99,16 +118,37 @@ const MAX_LISTED_NAMES = 200;
  */
 const MAX_NAMED_ANALYSES = 2_000;
 
-/** Most samples of a name that are scanned by ID, one request each. */
-const MAX_SCANNED_SAMPLES = 5;
+/** Most samples of a name that are scanned by ID. The IDs take a third of the longest address. */
+const MAX_SCANNED_SAMPLES = 100;
 
 const LISTING_TTL_MS = 3_600_000;
+
+/** How long the full Astromat sample lookup list is kept (shared by name normalization and ID checks). */
+const ASTROMAT_CATALOG_TTL_MS = 24 * 3_600_000;
+
+const ASTROMAT_CATALOG_KEY = 'astromat-catalog';
 
 /** Rows kept over all cached listings, one for each sample and each paper. */
 const MAX_CACHED_ROWS = 200_000;
 
 /** Characters of a key that take about the space of one row. */
 const KEY_CHARACTERS_PER_ROW = 400;
+
+/** Pre-indexed Astromat lookup entry, keeping `entry.name` separate from `entry.sampleName`. */
+interface IndexedAstromatEntry {
+  readonly entry: LookupEntry;
+  readonly primaryExact: string;
+  readonly primaryName: string;
+  readonly primaryUnaccented: string;
+  readonly secondaryNames: readonly string[];
+  readonly secondaryUnaccented: readonly string[];
+}
+
+/** Cached full Astromat sample lookup catalog (~9,232 entries). */
+interface AstromatCatalog {
+  readonly byId: ReadonlyMap<string, LookupEntry>;
+  readonly entries: readonly IndexedAstromatEntry[];
+}
 
 /** The coverage of a source that returned as many entries as it was asked for. */
 function atLimit(limit: number): SampleListing['coverage'] {
@@ -165,6 +205,43 @@ export function createSampleService(
   listings = createListingCache(),
 ): SampleService {
   const { database } = client;
+  const astromatCatalogCache = createSharedCache<AstromatCatalog>({
+    maxWeight: 1,
+    ttlMs: ASTROMAT_CATALOG_TTL_MS,
+  });
+  let astromatCatalogWarmUntil = 0;
+
+  /**
+   * Loads and caches the full Astromat `/samples/lookup?q=&size=9999` list for 24 hours. Fails
+   * non-retryably without caching if the response reaches the 9,999 cap.
+   */
+  function getAstromatCatalog(call: Call): Promise<AstromatCatalog> {
+    return astromatCatalogCache.get(ASTROMAT_CATALOG_KEY, call, async (shared) => {
+      const { complete, entries } = await client.lookupSamples('', MAX_REQUEST_SIZE, shared);
+      if (!complete || entries.length >= MAX_REQUEST_SIZE) {
+        throw serviceUnavailable(
+          `astromat sample lookup reached ${MAX_REQUEST_SIZE} entries, so some samples are missing.`,
+          { retryable: false },
+        );
+      }
+      const byId = new Map<string, LookupEntry>();
+      const indexed: IndexedAstromatEntry[] = [];
+      for (const entry of entries) {
+        byId.set(entry.sampleId, entry);
+        const [primaryName = '', ...secondaryNames] = entry.names;
+        indexed.push({
+          entry,
+          primaryExact: exactForm(primaryName),
+          primaryName,
+          primaryUnaccented: unaccented(primaryName),
+          secondaryNames,
+          secondaryUnaccented: secondaryNames.map(unaccented),
+        });
+      }
+      astromatCatalogWarmUntil = Date.now() + ASTROMAT_CATALOG_TTL_MS;
+      return { byId, entries: indexed };
+    });
+  }
 
   /** The entries that hold any of the texts, each entry once. */
   async function lookUpAny(
@@ -184,17 +261,48 @@ export function createSampleService(
 
   /**
    * Looks up part of a name. The API compares it character by character, so the text goes out in each
-   * way it may be on record. When nothing holds any of them, the names that hold the surest part of the
-   * text are compared here.
+   * way it may be on record. On Astromat, Meteoritical Bulletin / noise-stripped / Apollo variants,
+   * lookup misses, and warm calls match against the 24 h cached catalog so cold and warm results stay
+   * identical while plain non-variant queries finish in one `/samples/lookup` request. On PetDB,
+   * misses fall back to `surestPart` filtered locally by `holds`.
    */
-  async function lookUp(name: string, call: Call): Promise<NameLookup> {
+  async function lookUp(name: string, call: Call, requireDirectMatch = false): Promise<NameLookup> {
     const text = name.trim();
-    let { complete, entries } = await lookUpAny(spellings(text, database), call);
-    const part = surestPart(text);
-    if (entries.length === 0 && part !== undefined && part !== text) {
-      const wider = await lookUpAny([part], call);
-      complete = wider.complete;
-      entries = wider.entries.filter(({ names }) => names.some((known) => holds(known, text)));
+    let complete = true;
+    let entries: readonly LookupEntry[];
+    if (database === 'astromat') {
+      const variants = astromatVariants(text);
+      if (Date.now() < astromatCatalogWarmUntil || variants.length > 0) {
+        entries = searchAstromatCatalog(
+          await getAstromatCatalog(call),
+          text,
+          variants,
+          requireDirectMatch,
+        );
+      } else {
+        ({ complete, entries } = await lookUpAny(spellings(text, database), call));
+        const rank = nameRanker(text, database);
+        const needsCatalog =
+          entries.length === 0 ||
+          (requireDirectMatch &&
+            !entries.some(({ names }) => names.some((known) => rank(known) >= 3)));
+        if (complete && needsCatalog) {
+          entries = searchAstromatCatalog(
+            await getAstromatCatalog(call),
+            text,
+            variants,
+            requireDirectMatch,
+          );
+        }
+      }
+    } else {
+      ({ complete, entries } = await lookUpAny(spellings(text, database), call));
+      const part = surestPart(text);
+      if (entries.length === 0 && part !== undefined && part !== text) {
+        const wider = await lookUpAny([part], call);
+        complete = wider.complete;
+        entries = wider.entries.filter(({ names }) => names.some((known) => holds(known, text)));
+      }
     }
     return {
       coverage: complete ? { exact: true } : atLimit(MAX_LOOKUP_NAMES),
@@ -204,7 +312,7 @@ export function createSampleService(
     };
   }
 
-  /** Analyses with one of the names. When they fill a request, each name gets one of its own. */
+  /** Analyses with one of the names. When they fill a request, each name gets one sequentially. */
   async function readAnalyses(
     sampleNames: readonly string[],
     call: Call,
@@ -215,8 +323,12 @@ export function createSampleService(
       call,
     );
     if (next === undefined || sampleNames.length === 1) return records;
-    const own = await Promise.all(sampleNames.map((name) => readAnalyses([name], call)));
-    return own.flat();
+    const own: AnalysisRecord[] = [];
+    for (const name of sampleNames) {
+      call.ctx.signal.throwIfAborted();
+      own.push(...(await readAnalyses([name], call)));
+    }
+    return own;
   }
 
   /** Every PetDB sample that has one of the names, as recorded, on an analysis. */
@@ -246,11 +358,11 @@ export function createSampleService(
 
   /** The samples a name on record leads to when it isn't written as it is there. */
   async function lookUpMeant(input: string, call: Call): Promise<readonly FoundSample[]> {
-    const named = await lookUp(input, call);
+    const named = await lookUp(input, call, true);
     const { recorded, samples } = named;
-    const equal = (['exact', 'loose'] as const)
-      .map((match) => recorded.filter((name) => matchName(input, name) === match))
-      .find((names) => names.length > 0);
+    const rank = nameRanker(input, database);
+    const bestRank = recorded.reduce((best, name) => Math.max(best, rank(name)), 0);
+    const equal = bestRank > 0 ? recorded.filter((name) => rank(name) === bestRank) : undefined;
     const meant = equal ?? recorded;
     const has = ({ names }: ListedSample) => meant.some((name) => names.includes(name.trim()));
     const found = equal ? samples.filter(has) : samples;
@@ -264,27 +376,138 @@ export function createSampleService(
     return [...own, ...found.filter(({ id }) => !known.has(id))].toSorted(byValues);
   }
 
-  /** Finds the samples that each input names, in the inputs' order. */
-  async function locate(inputs: readonly string[], call: Call): Promise<Located[]> {
+  /** Turns a list of candidate samples for one input into a {@link Located} outcome. */
+  function toLocated(samples: readonly FoundSample[], text: string): Located {
+    const [first, ...others] = samples;
+    if (!first) return { outcome: 'none' };
+    if (others.length > 0) return { outcome: 'several', samples: [first, ...others] };
+    return { outcome: 'found', id: first.id, names: bestFirst(first.names, text, database) };
+  }
+
+  /** Finds one sample for `find()`, reading `/samples/{id}` directly when ID-shaped. */
+  async function locateOne(idOrName: string, call: Call): Promise<Located> {
+    const text = idOrName.trim();
+    if (ID_FORM.test(text)) {
+      const record = await client.sample(text, call);
+      if (record) return { outcome: 'found', id: record.sampleId, names: [], record };
+    }
+    const named = await readNamed([text], call);
+    const own = named.filter(({ names }) => names.includes(text));
+    return toLocated(own.length > 0 ? own : await lookUpMeant(text, call), text);
+  }
+
+  /**
+   * Resolves a list of inputs for the `samples` filter: deduplicates while preserving order,
+   * batch-checks IDs (`/locations/samples` on PetDB, 24 h cached catalog on Astromat) with
+   * `/samples/{id}` fallback only for misses, falls back to name lookup for ID-shaped names, and
+   * resolves remaining names sequentially so 50 inputs never overflow `maxQueueDepth: 50`.
+   *
+   * On budget exhaustion, throws a structured `Timeout` carrying `resolved` and `remaining`.
+   */
+  async function locateBatch(inputs: readonly string[], call: Call): Promise<Located[]> {
+    if (inputs.length === 0) return [];
     const texts = inputs.map((input) => input.trim());
-    const records = await Promise.all(
-      texts.map((text) => (ID_FORM.test(text) ? client.sample(text, call) : undefined)),
-    );
-    const named = await readNamed(
-      distinct(texts.filter((_, position) => records[position] === undefined)),
-      call,
-    );
-    return Promise.all(
-      texts.map(async (text, position): Promise<Located> => {
-        const record = records[position];
-        if (record) return { outcome: 'found', id: record.sampleId, names: [], record };
-        const own = named.filter(({ names }) => names.includes(text));
-        const [first, ...others] = own.length > 0 ? own : await lookUpMeant(text, call);
-        if (!first) return { outcome: 'none' };
-        if (others.length > 0) return { outcome: 'several', samples: [first, ...others] };
-        return { outcome: 'found', id: first.id, names: bestFirst(first.names, text) };
-      }),
-    );
+    const uniqueTexts = distinct(texts);
+    const firstInput = new Map<string, string>();
+    for (const input of inputs) {
+      const text = input.trim();
+      if (!firstInput.has(text)) firstInput.set(text, input);
+    }
+
+    const outcomes = new Map<string, Located>();
+
+    const throwPartialTimeout = (cause?: unknown): never => {
+      call.ctx.signal.throwIfAborted();
+      const resolved: ResolvedSampleRef[] = [];
+      const remaining: string[] = [];
+      for (const text of uniqueTexts) {
+        const match = outcomes.get(text);
+        const input = firstInput.get(text) ?? text;
+        if (match?.outcome === 'found') {
+          resolved.push({ input, id: match.id });
+        } else {
+          remaining.push(input);
+        }
+      }
+      throw sampleResolutionTimeout({ cause, database, remaining, resolved });
+    };
+
+    const ensureTime = (): void => {
+      call.ctx.signal.throwIfAborted();
+      if (remainingMs(call) === 0) throwPartialTimeout();
+    };
+
+    try {
+      const idTexts = uniqueTexts.filter((text) => ID_FORM.test(text));
+
+      if (database === 'petdb') {
+        if (idTexts.length >= 2) {
+          ensureTime();
+          const { entries } = await client.locationSamples({ sampleIds: idTexts }, call);
+          const listedIds = new Set(
+            entries.flatMap(({ samples }) =>
+              samples.flatMap(({ sampleId }) => (sampleId === undefined ? [] : [sampleId])),
+            ),
+          );
+          for (const id of idTexts) {
+            if (listedIds.has(id)) outcomes.set(id, { outcome: 'found', id, names: [] });
+          }
+        }
+      } else {
+        const singleColdId =
+          uniqueTexts.length === 1 &&
+          idTexts.length === 1 &&
+          Date.now() >= astromatCatalogWarmUntil;
+        if (!singleColdId && (idTexts.length > 0 || uniqueTexts.length > 1)) {
+          // Astromat: check all IDs against the shared 24 h cached catalog, falling back to
+          // `/samples/{id}` only for misses (and warming the catalog for any multi-name batch).
+          ensureTime();
+          const catalog = await getAstromatCatalog(call);
+          for (const id of idTexts) {
+            if (catalog.byId.has(id)) outcomes.set(id, { outcome: 'found', id, names: [] });
+          }
+        }
+      }
+
+      for (const id of idTexts) {
+        if (outcomes.has(id)) continue;
+        ensureTime();
+        const record = await client.sample(id, call);
+        if (record) {
+          outcomes.set(id, { outcome: 'found', id: record.sampleId, names: [], record });
+        }
+      }
+
+      const unresolvedForNamed = uniqueTexts.filter((text) => !outcomes.has(text));
+      if (database === 'petdb' && unresolvedForNamed.length > 0) {
+        ensureTime();
+        const named = await readNamed(unresolvedForNamed, call);
+        for (const text of unresolvedForNamed) {
+          const own = named.filter(({ names }) => names.includes(text));
+          if (own.length > 0) outcomes.set(text, toLocated(own, text));
+        }
+      }
+
+      // Resolve remaining unique names sequentially so concurrency stays bounded well below
+      // `maxQueueDepth: 50`. Fail fast on the first unknown/ambiguous input in caller order.
+      for (const text of uniqueTexts) {
+        const existing = outcomes.get(text);
+        if (existing) {
+          if (existing.outcome !== 'found') break;
+          continue;
+        }
+        ensureTime();
+        const located = toLocated(await lookUpMeant(text, call), text);
+        outcomes.set(text, located);
+        if (located.outcome !== 'found') break;
+      }
+    } catch (error) {
+      call.ctx.signal.throwIfAborted();
+      if (isTimeout(error)) throwPartialTimeout(error);
+      throw error;
+    }
+
+    return texts.map((text) => outcomes.get(text) ?? { outcome: 'none' });
   }
 
   /**
@@ -348,7 +571,7 @@ export function createSampleService(
       readAt,
       publications: [],
       coverage: complete ? (named?.coverage ?? { exact: true }) : atLimit(limit),
-      samples: inOrder(samples.flatMap(namedOnly(named)), area, named?.text),
+      samples: inOrder(samples.flatMap(namedOnly(named, database)), area, named?.text, database),
     };
   }
 
@@ -358,22 +581,23 @@ export function createSampleService(
     named: NameLookup | undefined,
     call: Call,
   ): Promise<SampleListing> {
-    const hasVariables = query.variables.length > 0;
+    const countsFilteredValues =
+      query.variables.length > 0 || (query.terms.methods?.length ?? 0) > 0;
     const { analyses, readAt } = await scans.scan(
       query,
       {
         callerSetsMax: false,
         maxAnalyses: MAX_SCAN_ANALYSES,
-        // With variables, the values to count are theirs and not all that the analyses hold.
-        measurements: hasVariables ? 'requested' : 'none',
+        // With variables or methods, the values to count are those kept and not all that the analyses hold.
+        measurements: countsFilteredValues ? 'requested' : 'none',
         overflow: 'refuse',
       },
       call,
     );
-    const keep = namedOnly(named);
+    const keep = namedOnly(named, database);
     const bySample = Map.groupBy(analyses, ({ sample }) => sample.key);
     const kept = [...bySample.values()].flatMap((own) =>
-      keep(toListedSample(own, database, hasVariables)).map((sample) => ({ own, sample })),
+      keep(toListedSample(own, database, countsFilteredValues)).map((sample) => ({ own, sample })),
     );
     return {
       source: 'scan',
@@ -384,35 +608,46 @@ export function createSampleService(
         kept.map(({ sample }) => sample),
         query.area,
         named?.text,
+        database,
       ),
     };
   }
 
-  /** Whether one location listing answers the query, with nothing but an area left to check here. */
-  function isListable(query: ResolvedQuery): boolean {
-    if (database !== 'petdb' || query.samples.length > 0) return false;
-    const { checks, requests } = planSearch(query);
-    return requests.length === 1 && checks.every(({ check }) => check === 'area');
-  }
-
   async function readListing(query: ResolvedQuery, call: Call): Promise<SampleListing> {
     const { sampleName } = query;
-    const filters = omitFilters(query, ['name']);
-    const [request] = planSearch(filters).requests;
+    const unnamed = omitFilters(query, ['name']);
+    const plan = planSearch(unnamed);
+    if (plan.isEmpty) {
+      return {
+        coverage: { exact: true },
+        publications: [],
+        readAt: new Date().toISOString(),
+        samples: [],
+        source: 'scan',
+      };
+    }
+    const { checks, filters } = plan;
+    // A listing has coordinates, and no analyses to check anything else on; PetDB honors `methods`
+    // directly when no variable filter requires checking which method measured which variable.
+    const isListable =
+      database === 'petdb' &&
+      checks.every(
+        ({ check }) => check === 'area' || (check === 'methods' && query.variables.length === 0),
+      );
     if (sampleName === undefined) {
-      return isListable(filters)
-        ? readLocations(filters, request, undefined, call)
-        : readScan(filters, undefined, call);
+      return isListable
+        ? readLocations(unnamed, filters, undefined, call)
+        : readScan(unnamed, undefined, call);
     }
 
     const readAt = new Date().toISOString();
     const named = await lookUp(sampleName, call);
     const { recorded } = named;
-    const isNarrow = isNarrowed(filters);
+    const isNarrow = isNarrowed(unnamed);
     // PetDB's lookup has every name on record. Astromat's lacks the names of splits, and the
     // analyses have them.
     const isUnknown = recorded.length === 0 && (database === 'petdb' || !isNarrow);
-    if (isUnknown || activeFilters(filters).length === 0) {
+    if (isUnknown || activeFilters(unnamed).length === 0) {
       const areAllListed = database !== 'petdb' || recorded.length <= MAX_LISTED_NAMES;
       const { coverage, samples } = await withNamesakes(named, call);
       return {
@@ -420,23 +655,23 @@ export function createSampleService(
         readAt,
         publications: [],
         coverage: coverage.exact && !areAllListed ? SHARED_NAMES : coverage,
-        samples: inOrder(samples, undefined, sampleName),
+        samples: inOrder(samples, undefined, sampleName, database),
       };
     }
-    if (isListable(filters)) {
+    if (isListable) {
       if (recorded.length <= MAX_LISTED_NAMES && recorded.every(isSendableSampleName)) {
-        return readLocations(filters, { ...request, sampleNames: recorded }, named, call);
+        return readLocations(unnamed, { ...filters, sampleNames: recorded }, named, call);
       }
-      if (isNarrow) return readLocations(filters, request, named, call);
+      if (isNarrow) return readLocations(unnamed, filters, named, call);
     }
     const all = await withNamesakes(named, call);
     const { samples } = all;
     if (samples.length > 0 && samples.length <= MAX_SCANNED_SAMPLES) {
       const selected = samples.map(({ id, names }) => ({ id, names, input: sampleName }));
-      return readScan({ ...filters, samples: selected }, all, call);
+      return readScan({ ...unnamed, samples: selected }, all, call);
     }
     if (!isNarrow) throw ambiguous('name', sampleName, samples);
-    return readScan(filters, all, call);
+    return readScan(unnamed, all, call);
   }
 
   function ambiguous(field: FilterName, input: string, samples: readonly FoundSample[]) {
@@ -448,12 +683,20 @@ export function createSampleService(
         approxValues: valueCount,
         ...(parent !== undefined && { parent }),
       }));
-    return ambiguousTerm({ candidates, database, field, input, total: samples.length });
+    const elsewhere = field === 'samples' ? elsewhereHint(input, database) : undefined;
+    return ambiguousTerm({
+      candidates,
+      database,
+      field,
+      input,
+      total: samples.length,
+      ...(elsewhere && { elsewhere }),
+    });
   }
 
   return {
     async find(idOrName, call) {
-      const [located = { outcome: 'none' }] = await locate([idOrName], call);
+      const located = await locateOne(idOrName, call);
       if (located.outcome === 'none') return located;
       if (located.outcome === 'several') {
         const { outcome, samples } = located;
@@ -479,18 +722,15 @@ export function createSampleService(
       listings.get(queryKey(query), call, (shared) => readListing(query, shared)),
 
     async resolve(inputs, call) {
-      const located = await locate(inputs, call);
+      const located = await locateBatch(inputs, call);
       return inputs.map((input, position) => {
         const match = located[position];
         if (!match || match.outcome === 'none') {
-          throw unknownTerm({
-            database,
-            field: 'samples',
-            input,
-            ...(database === 'astromat' && {
-              hint: `${otherNameHint(input)} rockchem_search_samples finds a name by part of it.`,
-            }),
-          });
+          const hint =
+            database === 'astromat'
+              ? `${otherNameHint(input)} rockchem_search_samples finds a name by part of it.`
+              : elsewhereHint(input, database);
+          throw unknownTerm({ database, field: 'samples', input, ...(hint && { hint }) });
         }
         if (match.outcome === 'several') throw ambiguous('samples', input, match.samples);
         return { id: match.id, input, names: match.names };
@@ -540,9 +780,103 @@ function holds(name: string, text: string): boolean {
   return wanted !== '' && runs(name).includes(wanted);
 }
 
-/** Names equal to the input first, then those alike, then the rest. */
-function bestFirst(names: readonly string[], input: string): string[] {
-  const rank = (name: string) => [undefined, 'loose', 'exact'].indexOf(matchName(input, name));
+/**
+ * Searches the cached Astromat lookup catalog: for plain non-variant inputs, matches accent-exact
+ * `entry.name` first (mirroring Astromat's `/samples/lookup` so cold and warm results agree and
+ * `BEREBA` stays distinct from `Béréba`), falling through to accent-folded + variant matching on
+ * `entry.name` when no direct match exists, then `entry.sampleName` only when `entry.name` has no
+ * match (avoiding upstream typos in `sampleName`).
+ */
+function searchAstromatCatalog(
+  catalog: AstromatCatalog,
+  text: string,
+  variants: readonly AstromatVariant[],
+  requireDirectMatch: boolean,
+): LookupEntry[] {
+  if (variants.length === 0) {
+    const rawExact = exactForm(text);
+    if (rawExact !== '') {
+      const primaryExact = catalog.entries
+        .filter(({ primaryExact: exact }) => exact.includes(rawExact))
+        .map(({ entry }) => entry);
+      if (primaryExact.length > 0) {
+        if (!requireDirectMatch) return primaryExact;
+        const rank = nameRanker(text, 'astromat');
+        if (primaryExact.some(({ names }) => names.some((known) => rank(known) >= 3))) {
+          return primaryExact;
+        }
+      }
+    }
+  }
+
+  const rawFolded = unaccented(text);
+  const matchers = [
+    ...(rawFolded !== '' ? [{ folded: rawFolded, prefixOnly: false }] : []),
+    ...variants.map(({ form, prefixOnly }) => ({
+      folded: foldAstromatPrefix(form),
+      prefixOnly,
+    })),
+  ];
+  const matchesFolded = (target: string) =>
+    matchers.some(({ folded, prefixOnly }) =>
+      prefixOnly ? target.startsWith(folded) : target.includes(folded),
+    );
+
+  const primaryFolded = catalog.entries
+    .filter(({ primaryUnaccented }) => matchesFolded(primaryUnaccented))
+    .map(({ entry }) => entry);
+  if (primaryFolded.length > 0) return primaryFolded;
+
+  const holdsVariants = [text, ...variants.map(({ form }) => form)].filter(
+    (form) => !isSeparatorSensitiveForm(form),
+  );
+  const primaryHolds = catalog.entries
+    .filter(({ primaryName }) => holdsVariants.some((form) => holds(primaryName, form)))
+    .map(({ entry }) => entry);
+  if (primaryHolds.length > 0) return primaryHolds;
+
+  const secondaryFolded = catalog.entries
+    .filter(({ secondaryUnaccented }) => secondaryUnaccented.some(matchesFolded))
+    .map(({ entry }) => entry);
+  if (secondaryFolded.length > 0) return secondaryFolded;
+
+  return catalog.entries
+    .filter(({ secondaryNames }) =>
+      secondaryNames.some((known) => holdsVariants.some((form) => holds(known, form))),
+    )
+    .map(({ entry }) => entry);
+}
+
+/**
+ * Ranks how closely each recorded name matches `input`: raw exact (4) > raw loose (3) > Astromat
+ * normalized exact (2) > Astromat normalized loose (1, excluding separator-sensitive single-letter
+ * prefixes) > none (0). Normalizes `input` once across all comparisons.
+ */
+function nameRanker(input: string, database: DatabaseId): (name: string) => number {
+  const normalized =
+    database === 'astromat'
+      ? astromatNormalizedForms(input).map((form) => ({
+          form,
+          separatorSensitive: isSeparatorSensitiveForm(form),
+        }))
+      : [];
+  return (name) => {
+    const raw = matchName(input, name);
+    if (raw === 'exact') return 4;
+    if (raw === 'loose') return 3;
+    let best = 0;
+    for (const { form, separatorSensitive } of normalized) {
+      const match = matchName(form, name);
+      if (match === 'exact') return 2;
+      if (match === 'loose' && !separatorSensitive) best = Math.max(best, 1);
+    }
+    return best;
+  };
+}
+
+/** Names equal to the input first, then those alike, then normalized matches, then the rest. */
+function bestFirst(names: readonly string[], input: string, database: DatabaseId): string[] {
+  const rank = nameRanker(input, database);
   return names.toSorted((a, b) => rank(b) - rank(a));
 }
 
@@ -571,12 +905,33 @@ function mergeEntries(entries: readonly LookupEntry[], database: DatabaseId): Fo
  * and puts the names it was found under first. Neither test is enough alone: a listing gives one name
  * of each sample, and the lookup gives one sample for each name. Without a lookup, all are kept.
  */
-function namedOnly(named: NameLookup | undefined): (sample: ListedSample) => ListedSample[] {
+function namedOnly(
+  named: NameLookup | undefined,
+  database: DatabaseId,
+): (sample: ListedSample) => ListedSample[] {
   if (!named) return (sample) => [sample];
   const namesById = new Map(named.samples.map(({ id, names }) => [id, names]));
+  const variants =
+    database === 'astromat'
+      ? astromatVariants(named.text).map(({ form, prefixOnly }) => ({
+          form,
+          prefixOnly,
+          separatorSensitive: isSeparatorSensitiveForm(form),
+          target: foldAstromatPrefix(form),
+        }))
+      : [];
+  const matchesNamed = (name: string) => {
+    if (holds(name, named.text)) return true;
+    if (variants.length === 0) return false;
+    const folded = unaccented(name);
+    return variants.some(({ form, prefixOnly, separatorSensitive, target }) => {
+      if (prefixOnly ? folded.startsWith(target) : folded.includes(target)) return true;
+      return !separatorSensitive && holds(name, form);
+    });
+  };
   return (sample) => {
     const found = sample.id === undefined ? undefined : namesById.get(sample.id);
-    if (!found && !sample.names.some((name) => holds(name, named.text))) return [];
+    if (!found && !sample.names.some(matchesNamed)) return [];
     return [{ ...sample, names: distinct([...(found ?? []), ...sample.names]) }];
   };
 }
@@ -597,6 +952,7 @@ function inOrder(
   samples: readonly ListedSample[],
   area: Area | undefined,
   name: string | undefined,
+  database: DatabaseId,
 ): readonly ListedSample[] {
   if (area?.kind === 'near') {
     return samples
@@ -608,11 +964,16 @@ function inOrder(
       .toSorted((a, b) => a.distanceKm - b.distanceKm || byValues(a, b));
   }
   if (name === undefined) return samples.toSorted(byValues);
-  const isNamed = ({ names }: ListedSample) => names.some((known) => matchName(name, known));
-  const [named = [], others = []] = [true, false].map((wanted) =>
-    samples.filter((sample) => isNamed(sample) === wanted),
+  const rank = nameRanker(name, database);
+  const rankBySample = new Map(
+    samples.map((sample) => [
+      sample,
+      sample.names.reduce((best, known) => Math.max(best, rank(known)), 0),
+    ]),
   );
-  return [...named.toSorted(byValues), ...others.toSorted(byValues)];
+  return samples.toSorted(
+    (a, b) => (rankBySample.get(b) ?? 0) - (rankBySample.get(a) ?? 0) || byValues(a, b),
+  );
 }
 
 /** The samples of a location listing, unordered. */

@@ -410,6 +410,46 @@ describe('a row for each analysis', () => {
       'Some analyses record more than one value of a variable without saying how they differ: 1 for MgO.',
     );
   });
+
+  it('keeps inline rows[] free of staged-only per-analysis fields', async () => {
+    useDatabase({
+      analyses: [
+        {
+          ...recordedEntry('petdb-search-inclusion', 3),
+          analysisComment: 'rehomogenized',
+          spotId: 'XL 16 MI 1',
+          heated: 'YES',
+          temperature: '1250',
+          grain: 'PC',
+          rimCore: 'Rim',
+          inclusionSize: '82x47 μm',
+          mineralSize: '0.4-2.0 mm',
+          variables: [rawValue('MgO', 9.692)],
+        },
+      ],
+    });
+    for (const per of ['analysis', 'sample']) {
+      const { data } = await build({
+        features: ['Iceland'],
+        material: 'inclusion',
+        variables: ['MgO'],
+        per,
+      });
+      expect(data.rows).toHaveLength(1);
+      for (const stagedOnly of [
+        'comment',
+        'spot',
+        'heated',
+        'temperature',
+        'grain',
+        'rim_core',
+        'inclusion_size',
+        'mineral_size',
+      ]) {
+        expect(data.rows[0]).not.toHaveProperty(stagedOnly);
+      }
+    }
+  });
 });
 
 describe('require_all', () => {
@@ -861,6 +901,153 @@ describe('the staged tables', () => {
     expect(data).not.toHaveProperty('canvas');
     expect(notices.join(' ')).not.toMatch(/canvas|dataframe|workspace/);
   });
+
+  it('stage spot, heated, temperature, grain, rim_core, inclusion_size, and mineral_size on analyses and measurements tables only', async () => {
+    const { state } = createMockContext();
+    const buildShared = sharingState(buildSampleTable, state);
+    const describeShared = sharingState(dataframeDescribe, state);
+    const baseInclusion = recordedEntry('petdb-search-inclusion', 3);
+    const records: RawRecord[] = [
+      {
+        ...baseInclusion,
+        batchId: 'inc-heated-yes',
+        sampleId: hexId(11),
+        spotId: 'XL 16 MI 1',
+        heated: 'YES',
+        temperature: '35 DEGREES CELSIUS',
+        inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+        variables: [rawValue('MgO', 9.69)],
+      },
+      {
+        ...baseInclusion,
+        batchId: 'inc-heated-no',
+        sampleId: hexId(12),
+        spotId: 'NMI1a',
+        heated: 'No',
+        rimCore: 'Rim',
+        inclusionSize: '21 diameter(µm)',
+        variables: [rawValue('MgO', 8.42)],
+      },
+      {
+        ...recordedEntry('petdb-search-mineral-olivine', 2),
+        batchId: 'min-pc-null',
+        sampleId: hexId(13),
+        spotId: 'not given',
+        grain: 'PC',
+        rimCore: 'Core',
+        mineralSize: '0.4-2.0 mm',
+        heated: 'UNHEATED',
+        variables: [rawValue('MgO', 48.1)],
+      },
+    ];
+    useDatabase({ analyses: records });
+
+    const perAnalysis = await succeed<Table>(buildShared, {
+      features: ['Iceland'],
+      material: 'any',
+      variables: ['MgO'],
+      per: 'analysis',
+    });
+    const analysisCanvas = canvasOf(perAnalysis.data);
+    const expected = [
+      {
+        analysis_id: 'inc-heated-no',
+        spot: 'NMI1a',
+        heated: false,
+        temperature: null,
+        grain: null,
+        rim_core: 'Rim',
+        inclusion_size: '21 diameter(µm)',
+        mineral_size: null,
+      },
+      {
+        analysis_id: 'inc-heated-yes',
+        spot: 'XL 16 MI 1',
+        heated: true,
+        temperature: '35 DEGREES CELSIUS',
+        grain: null,
+        rim_core: null,
+        inclusion_size: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+        mineral_size: null,
+      },
+      {
+        analysis_id: 'min-pc-null',
+        spot: null,
+        heated: null,
+        temperature: null,
+        grain: 'PC',
+        rim_core: 'Core',
+        inclusion_size: null,
+        mineral_size: '0.4-2.0 mm',
+      },
+    ];
+
+    for (const table of [analysisCanvas.rows_table, analysisCanvas.measurements_table]) {
+      await expect(
+        sql(
+          analysisCanvas.canvas_id,
+          `SELECT analysis_id, spot, heated, temperature, grain, rim_core, inclusion_size, mineral_size FROM ${table} ORDER BY analysis_id`,
+        ),
+      ).resolves.toEqual(expected);
+      await expect(
+        sql(analysisCanvas.canvas_id, `SELECT analysis_id FROM ${table} WHERE heated = true`),
+      ).resolves.toEqual([{ analysis_id: 'inc-heated-yes' }]);
+      await expect(
+        sql(analysisCanvas.canvas_id, `SELECT analysis_id FROM ${table} WHERE heated = false`),
+      ).resolves.toEqual([{ analysis_id: 'inc-heated-no' }]);
+      await expect(
+        sql(analysisCanvas.canvas_id, `SELECT analysis_id FROM ${table} WHERE heated IS NULL`),
+      ).resolves.toEqual([{ analysis_id: 'min-pc-null' }]);
+    }
+
+    const described = await succeed<z.output<typeof dataframeDescribe.output>>(describeShared, {
+      canvas_id: analysisCanvas.canvas_id,
+    });
+    for (const table of described.data.tables) {
+      const byName = new Map(table.columns.map((col) => [col.name, col]));
+      expect(byName.get('heated')).toMatchObject({ type: 'BOOLEAN', missing: 1 });
+      expect(byName.get('spot')).toMatchObject({ type: 'VARCHAR', missing: 1 });
+      expect(byName.get('temperature')).toMatchObject({ type: 'VARCHAR', missing: 2 });
+      expect(byName.get('grain')).toMatchObject({ type: 'VARCHAR', missing: 2 });
+      expect(byName.get('rim_core')).toMatchObject({ type: 'VARCHAR', missing: 1 });
+      expect(byName.get('inclusion_size')).toMatchObject({ type: 'VARCHAR', missing: 1 });
+      expect(byName.get('mineral_size')).toMatchObject({ type: 'VARCHAR', missing: 2 });
+    }
+
+    // per: 'sample' keeps samples_<id> unchanged while measurements_<id> still carries the 7 columns.
+    const perSample = await succeed<Table>(buildShared, {
+      features: ['Iceland'],
+      material: 'any',
+      variables: ['MgO'],
+      per: 'sample',
+    });
+    const sampleCanvas = canvasOf(perSample.data);
+    const sampleDesc = await succeed<z.output<typeof dataframeDescribe.output>>(describeShared, {
+      canvas_id: sampleCanvas.canvas_id,
+    });
+    const sampleCols = new Set(
+      sampleDesc.data.tables
+        .find((table) => table.name === sampleCanvas.rows_table)
+        ?.columns.map(({ name }) => name),
+    );
+    for (const absent of [
+      'spot',
+      'heated',
+      'temperature',
+      'grain',
+      'rim_core',
+      'inclusion_size',
+      'mineral_size',
+    ]) {
+      expect(sampleCols.has(absent)).toBe(false);
+    }
+    await expect(
+      sql(
+        sampleCanvas.canvas_id,
+        `SELECT analysis_id, spot, heated, temperature, grain, rim_core, inclusion_size, mineral_size FROM ${sampleCanvas.measurements_table} ORDER BY analysis_id`,
+      ),
+    ).resolves.toEqual(expected);
+  });
 });
 
 describe('a canvas', () => {
@@ -1072,13 +1259,13 @@ describe('what is sent', () => {
     expect(database.network.requests).toHaveLength(length);
   });
 
-  it('is a year only when one year is meant, and a range is checked here', async () => {
+  it('is the range of years, open or closed', async () => {
     useDatabase({ analyses: THIRTEEN });
     await build({ ...INPUT, year_from: 2_008, year_to: 2_008 });
     const { data } = await build({ ...INPUT, year_from: 2_008 });
     expect(database.searches().map(({ publicationYears }) => publicationYears)).toEqual([
-      '2008',
-      undefined,
+      '2008||2008',
+      '2008||2100',
     ]);
     // Tian and Wittig are from 2008. Hulett and Deino are later, and have no MgO.
     expect(data.rows.map((row) => row.sample_key)).toEqual([WAS, KOP]);
@@ -1086,10 +1273,10 @@ describe('what is sent', () => {
       {
         database: 'petdb',
         status: 'complete',
-        analyses_read: 30,
+        analyses_read: 11,
         analyses_used: 11,
-        matching_approx: 30,
-        filtered_here: ['year_from'],
+        matching_approx: 11,
+        filtered_here: [],
         set_aside: [],
       },
     ]);
@@ -1420,10 +1607,16 @@ describe('an empty table', () => {
     ]);
   });
 
-  it('says when no record read was from the years', async () => {
-    useDatabase({ analyses: THIRTEEN });
+  it('says when it is the years that leave nothing', async () => {
+    useDatabase({
+      analyses: THIRTEEN,
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.publicationYears
+          ? json({ status: 'success', data: [] })
+          : undefined,
+    });
     const { data, notices } = await build({ ...INPUT, year_from: 1_900, year_to: 1_950 });
-    expect(data.scan).toMatchObject([{ status: 'empty', analyses_read: 30, analyses_used: 0 }]);
+    expect(data.scan).toMatchObject([{ status: 'empty', analyses_read: 0, analyses_used: 0 }]);
     expect(notices).toEqual([
       'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
     ]);
@@ -1431,10 +1624,11 @@ describe('an empty table', () => {
 
   it('says when only part was read, and none of that passed', async () => {
     useDatabase({ analyses: THIRTEEN });
-    const { data, notices } = await build({ ...INPUT, max_analyses: 10, year_to: 1_950 });
+    const near = { latitude: -80, longitude: 0, radius_km: 1 };
+    const { data, notices } = await build({ ...INPUT, max_analyses: 10, near });
     expect(data.scan).toMatchObject([{ status: 'sampled', analyses_used: 0 }]);
     expect(notices).toEqual([
-      'Read 10 of about 30 analyses, and none passed year_to, which can only be checked after reading. Others may, so add a filter that narrows the search and call again.',
+      'Read 10 of about 30 analyses, and none passed near, which can only be checked after reading. Others may, so add a filter that narrows the search and call again.',
     ]);
   });
 });
@@ -1522,8 +1716,18 @@ describe('inputs as clients send them', () => {
     ['its accent composed', { features: ['Camag\u00fcey'] }, 'geoFeatures', 'CAMAGÜEY'],
     ['its accent apart', { features: ['Camagu\u0308ey'] }, 'geoFeatures', 'CAMAGÜEY'],
     ['no accent', { features: ['Camaguey'] }, 'geoFeatures', 'CAMAGÜEY'],
-    ['a curly apostrophe', { authors: ['O’Hara, M. J.'] }, 'authors', "o'hara, M. J."],
-    ['a lone initial', { authors: ["O'Hara, M."] }, 'authors', "o'hara, M. J."],
+    [
+      'a curly apostrophe',
+      { database: 'astromat', authors: ['O’Hara, M. J.'] },
+      'authors',
+      "o'hara, M. J.",
+    ],
+    [
+      'a lone initial',
+      { database: 'astromat', authors: ["O'Hara, M."] },
+      'authors',
+      "o'hara, M. J.",
+    ],
     [
       'accents in either form',
       { laboratories: ['laboratoire pierre su\u0308e'] },
@@ -1565,9 +1769,9 @@ describe('inputs as clients send them', () => {
     expect(data.rows[0]?.values.map(({ variable }) => variable)).toEqual(['MgO', 'SiO2']);
   });
 
-  it('a code in brackets is picked here from every analysis that the filters match', async () => {
+  it('a code in brackets is picked here from the analyses with any of its group', async () => {
     const { data, search } = await understood({ ...INPUT, variables: ['OL[MODE]', 'MgO'] });
-    expect(search).not.toHaveProperty('variables');
+    expect(search).toHaveProperty('variables', 'MODE||MAJ::[MgO]');
     expect(data.scan).toMatchObject([
       { analyses_read: 30, analyses_used: 9, matching_approx: 30, filtered_here: ['variables'] },
     ]);
@@ -1626,7 +1830,7 @@ describe('failures', () => {
     expectFailure(await fail({ variables: ['MgO'], ...input }), {
       code: ValidationError,
       reason: 'no_filter',
-      hint: 'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+      hint: 'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
     });
     expect(database.network.requests).toEqual([]);
   });
@@ -1693,17 +1897,28 @@ describe('failures', () => {
   });
 
   it.each([
-    ['a sample type', { sample_types: ['hartzburgite'] }, 'HARZBURGITE'],
-    ['a place among known ones', { features: ['Iceland', 'Icelund'] }, 'ICELAND'],
-    ['a variable', { ...PLACE, variables: ['MgO', 'Mgg'] }, 'Mg'],
-  ])('unknown_term for %s, with the nearest names', async (_what, input, nearest) => {
+    [
+      'a sample type',
+      { sample_types: ['hartzburgite'] },
+      'HARZBURGITE',
+      'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
+    ],
+    [
+      'a place among known ones',
+      { features: ['Iceland', 'Icelund'] },
+      'ICELAND',
+      'Call rockchem_list_terms with field features and part of the name as query, or leave features out and set near or bbox to the coordinates of the place. Lunar samples and meteorites need database astromat.',
+    ],
+    [
+      'a variable',
+      { ...PLACE, variables: ['MgO', 'Mgg'] },
+      'Mg',
+      'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
+    ],
+  ])('unknown_term for %s, with the nearest names', async (_what, input, nearest, hint) => {
     useDatabase({ analyses: THIRTEEN });
     const failure = await fail({ ...MGO, features: [], ...input });
-    expectFailure(failure, {
-      code: NotFound,
-      reason: 'unknown_term',
-      hint: 'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
-    });
+    expectFailure(failure, { code: NotFound, reason: 'unknown_term', hint });
     expect(failure.data.candidates).toContainEqual(expect.objectContaining({ term: nearest }));
     expect(failure.text).toContain(nearest);
     expect(database.searches()).toEqual([]);
@@ -1805,7 +2020,7 @@ describe('failures', () => {
     },
   );
 
-  it('too_broad on PetDB when two samples together are over the maximum', async () => {
+  it('none on PetDB when two samples together are over the maximum, but a sample', async () => {
     const [one, two] = [hexId(7), hexId(8)];
     const both = [...rawRecords(4)].map((record, index) => ({
       ...record,
@@ -1818,7 +2033,10 @@ describe('failures', () => {
       profiles: [one, two].map((sampleId) => ({ ...profile, sampleId })),
     });
     const input = { variables: ['MgO'], samples: [one, two] };
-    expectFailure(await fail({ ...input, max_analyses: 3 }), TOO_BROAD);
+    const part = await build({ ...input, max_analyses: 3 });
+    expect(part.data.scan).toMatchObject([
+      { status: 'sampled', analyses_read: 3, matching_approx: 4 },
+    ]);
     const { data } = await build({ ...input, max_analyses: 4 });
     expect(data.rows.map((row) => [row.sample_id, row.n_analyses])).toEqual([
       [one, 2],
@@ -1926,6 +2144,7 @@ it('is declared as the design says', () => {
     ['too_many_variables', ValidationError],
     ['too_broad', ValidationError],
     ['upstream_busy', RateLimited],
+    ['upstream_unavailable', ServiceUnavailable],
     ['canvas_not_found', NotFound],
     ['canvas_capacity_exhausted', RateLimited],
   ]);
@@ -1961,12 +2180,13 @@ describe('both surfaces', () => {
     { ...GLASS, batchId: hexId(2), variables: [measured('MgO', 7.7), measured('SiO2', 50)] },
     { ...GLASS, batchId: hexId(3), variables: [measured('MgO', 7.7, { value: '7,71' })] },
     { ...GLASS, batchId: hexId(4), variables: null },
-    { ...GLASS, batchId: hexId(5), citationPublicationYear: 1_990 },
+    { ...GLASS, batchId: hexId(5), sampleGeometry: { coordinates: [0, 0], type: 'point' } },
     { ...GLASS, batchId: hexId(6) },
   ];
 
   const RICH = {
     features: ['Juan de Fuca'],
+    near: { latitude: 45.95, longitude: -130, radius_km: 500 },
     year_from: 2_000,
     year_to: 2_030,
     variables: ['MgO', 'SiO2', 'eNd'],
@@ -1986,7 +2206,7 @@ describe('both surfaces', () => {
         {
           status: 'sampled',
           stopped_by: 'max_analyses',
-          filtered_here: ['year_from', 'year_to'],
+          filtered_here: ['near'],
           set_aside: expect.arrayContaining([
             { reason: 'unreadable_number', count: 1 },
             { reason: 'malformed_record', count: 1 },
@@ -2028,6 +2248,24 @@ describe('both surfaces', () => {
       laboratory: 'UC | DAVIS *new* | Lab [2]',
       publication: 'Portner | *Dreyer*, 2025',
     });
+  });
+
+  it('filters measurements per value with methods on both surfaces (#9)', async () => {
+    const icelandTims = recorded('petdb-search-iceland-tims').data;
+    useDatabase({ analyses: icelandTims });
+    const answer = await build({
+      features: ['Iceland'],
+      variables: ['Th', 'SiO2'],
+      methods: ['THERMAL IONIZATION MASS SPECTROMETRY'],
+      per: 'analysis',
+    });
+    expect(database.searches()[0]?.methods).toBe('THERMAL IONIZATION MASS SPECTROMETRY');
+    expect(answer.data.scan[0]?.filtered_here).toEqual(['methods']);
+    // Only Hekla has Th by TIMS; its SiO2 is ICP-OES and must not appear in the row.
+    expect(answer.data.total_rows).toBe(1);
+    expect(answer.data.rows[0]?.methods).toEqual(['TIMS']);
+    expect(answer.data.rows[0]?.values.map(({ variable }) => variable)).toEqual(['Th']);
+    expectBothSurfaces(buildSampleTable, answer as never);
   });
 
   it('hold the same when a record has almost nothing', async () => {

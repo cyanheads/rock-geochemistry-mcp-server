@@ -213,6 +213,12 @@ describe('notices the design describes without quoting', () => {
     expect(notice).toMatch(/^3 records .*left out/);
     expect(notice).not.toMatch(/values/);
   });
+
+  it('warns that the mare basalt alias pulls in KREEP BASALT', () => {
+    expect(notices.mareBasaltIncludesKreep).toBe(
+      'sample_types "mare basalt" covers LUNAR > BASALT and Lunar (basalt), which includes KREEP BASALT (not a mare basalt).',
+    );
+  });
 });
 
 it.each([
@@ -277,6 +283,23 @@ describe('texts of an empty result', () => {
       'no term for a query',
       emptyTexts.noTermsForQuery({ field: 'features', query: 'Icland' }),
       'No features name contains Icland. Try one word or a broader term.',
+    ],
+    [
+      'other filters without a note',
+      emptyTexts.otherFilters({
+        query: 'MORB',
+        settings: 'sample_types to basalt and tectonic_settings to mid-ocean ridge',
+      }),
+      'For MORB, set sample_types to basalt and tectonic_settings to mid-ocean ridge.',
+    ],
+    [
+      'other filters with a follow-up note',
+      emptyTexts.otherFilters({
+        note: 'PetDB does not record MORB subtypes; separate them by La/Sm with variables La and Sm in rockchem_build_sample_table.',
+        query: 'N-MORB',
+        settings: 'sample_types to basalt and tectonic_settings to mid-ocean ridge',
+      }),
+      'For N-MORB, set sample_types to basalt and tectonic_settings to mid-ocean ridge. PetDB does not record MORB subtypes; separate them by La/Sm with variables La and Sm in rockchem_build_sample_table.',
     ],
     [
       'no term under the filters',

@@ -26,7 +26,10 @@ export type RawRecord = Record<string, unknown>;
 
 /** What the database holds and how it behaves. */
 export interface FakeDatabaseOptions {
-  /** Analyses that match a search, in the database's order. None unless set. */
+  /**
+   * Analyses that match a search, in the database's order. None unless set. Only the years of the
+   * search are applied to them.
+   */
   readonly analyses?:
     | readonly unknown[]
     | ((parameters: Readonly<Record<string, string>>) => readonly unknown[]);
@@ -53,6 +56,7 @@ const VOCABULARIES: Readonly<Record<DatabaseId, Readonly<Record<string, string>>
     expeditions: 'expeditions',
     geoFeatures: 'geofeatures-some',
     laboratories: 'laboratories',
+    methods: 'methods',
     taxons: 'taxons-whole',
     tectonicSettings: 'tectonicsettings',
     variables: 'variables-whole',
@@ -93,6 +97,16 @@ export function searchPage(
     count,
     ...(data.length > 0 && { afterKey: { batchId: keyOf(records[last], last) } }),
     data,
+  });
+}
+
+/** The analyses from a range of years, `2016||2019`, both included. Without a range, all of them. */
+function inYears(records: readonly unknown[], range: string | undefined): readonly unknown[] {
+  if (range === undefined) return records;
+  const [from = Number.NaN, to = Number.NaN] = range.split('||').map(Number);
+  return records.filter((record) => {
+    const year = Number((record as RawRecord | null)?.citationPublicationYear);
+    return year >= from && year <= to;
   });
 }
 
@@ -141,7 +155,8 @@ export function installFakeDatabase(options: FakeDatabaseOptions = {}): FakeData
     if (!isSearch(request)) {
       return recordedAnswer(request) ?? new Error(`Nothing is recorded for ${url.href}`);
     }
-    const matching = typeof analyses === 'function' ? analyses(parameters) : analyses;
+    const held = typeof analyses === 'function' ? analyses(parameters) : analyses;
+    const matching = inYears(held, parameters.publicationYears);
     const page = searchPage(matching, parameters, count(matching.length));
     return search?.(page, network.requests.filter(isSearch).length - 1) ?? page;
   });

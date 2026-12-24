@@ -78,14 +78,13 @@ describe('an ID', () => {
     expect(analyses.text.match(/^#.*$/gm)).toHaveLength(2);
 
     const listing = await succeed<{ samples: { id: string }[] }>(searchSamples, {
-      features: ['Loihi'],
-      year_from: 1_999,
-      year_to: 2_001,
+      database: 'astromat',
+      expeditions: ['Apollo 15'],
     });
     expect(listing.data.samples.map((sample) => sample.id)).toEqual([id]);
     const [[row] = []] = tablesOf(listing.text);
     expect(row?.id).toBe(`<code>${id}</code>`);
-    expect(row?.database).toBe('petdb');
+    expect(row?.database).toBe('astromat');
   });
 });
 
@@ -168,7 +167,7 @@ describe('a cursor put together by hand', () => {
   const KEY = JSON.stringify([
     'petdb',
     [],
-    [[], ['OCEAN_ISLAND > LOIHI', 'SEAMOUNT > LOIHI'], [], [], [], []],
+    [[], ['OCEAN_ISLAND > LOIHI', 'SEAMOUNT > LOIHI'], [], [], [], [], []],
     [],
     [],
     null,
@@ -176,9 +175,9 @@ describe('a cursor put together by hand', () => {
     [],
     null,
   ]);
-  function make(index: number, after: string): string {
-    const digest = createHash('sha256').update(JSON.stringify([index, after, KEY]));
-    return `${index}.${after}.${digest.digest('base64url').slice(0, 16)}`;
+  function make(after: string): string {
+    const digest = createHash('sha256').update(JSON.stringify([after, KEY]));
+    return `${after}.${digest.digest('base64url').slice(0, 16)}`;
   }
 
   it('that is well formed is accepted', async () => {
@@ -186,16 +185,16 @@ describe('a cursor put together by hand', () => {
     const after = rawRecords(1)[0]?.batchId ?? '';
     const page = await succeed<{ analyses: unknown[] }>(searchAnalyses, {
       ...LOIHI,
-      cursor: make(0, after),
+      cursor: make(after),
     });
     expect(page.data.analyses).toHaveLength(2);
   });
 
   it.each([
-    ['a request that does not exist', make(7, '')],
-    ['a key longer than any', make(0, 'z'.repeat(300))],
-    ['a very long key', make(0, 'z'.repeat(100_000))],
-    ['half a character', make(0, 'z\ud800')],
+    ['an index before its key', `0.${make('z')}`],
+    ['a key longer than any', make('z'.repeat(300))],
+    ['a very long key', make('z'.repeat(100_000))],
+    ['half a character', make('z\ud800')],
   ])('with %s is refused as any other', async (_what, cursor) => {
     const failure = await refuse(searchAnalyses, { ...LOIHI, cursor });
     expectFailure(failure, {

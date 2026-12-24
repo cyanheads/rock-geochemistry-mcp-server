@@ -111,6 +111,16 @@ describe('the form of each parameter, with one term and with two', () => {
       { laboratories: 'A, B AND C||NASA JOHNSON SPACE CENTER' },
     ],
     [
+      'methods, one with parentheses',
+      { methods: ['DIRECT CURRENT PLASMA (FURTHER DETAIL NOT PROVIDED)'] },
+      { methods: 'DIRECT CURRENT PLASMA (FURTHER DETAIL NOT PROVIDED)' },
+    ],
+    [
+      'methods, two',
+      { methods: ['THERMAL IONIZATION MASS SPECTROMETRY', 'ELECTRON MICROPROBE'] },
+      { methods: 'THERMAL IONIZATION MASS SPECTROMETRY||ELECTRON MICROPROBE' },
+    ],
+    [
       'analysisTypes, a whole type',
       { analysisTypes: [{ group: 'rock' }] },
       { analysisTypes: 'rock' },
@@ -150,18 +160,41 @@ describe('the form of each parameter, with one term and with two', () => {
       { boundingBox: { west: 0, north: 0, east: 5, south: -5 } },
       { boundingBox: 'topLeft::[0,0]||bottomRight::[5,-5]' },
     ],
-    ['publicationYears', { publicationYear: 1975 }, { publicationYears: '1975' }],
     [
-      'sample, a PetDB ID',
-      { sample: '827e245c199e5ca0723cddf1c7ce9982' },
-      { sample: 'id::827e245c199e5ca0723cddf1c7ce9982' },
+      'publicationYears, a range',
+      { publicationYears: { from: 2016, to: 2019 } },
+      { publicationYears: '2016||2019' },
+    ],
+    [
+      'publicationYears, one year',
+      { publicationYears: { from: 1975, to: 1975 } },
+      { publicationYears: '1975||1975' },
     ],
     [
       'sample, an Astromat ID with its case and its hyphen',
-      { sample: 'QNKEkXQBpybrwNsBFdy-' },
-      { sample: 'id::QNKEkXQBpybrwNsBFdy-' },
+      { sampleIds: ['QNKEkXQBpybrwNsBFdy-'] },
+      { sample: 'id::[QNKEkXQBpybrwNsBFdy-]' },
     ],
-    ['citation', { citation: 1455 }, { citation: 'citationNum::1455' }],
+    [
+      'sample, three PetDB IDs',
+      {
+        sampleIds: [
+          '8a0c4b73a3b9ca5a4b3b14dc67f99a1a',
+          '063125096747950feae5529190f4f59e',
+          'bd26f7adf34c705ff5f61431943f090c',
+        ],
+      },
+      {
+        sample:
+          'id::[8a0c4b73a3b9ca5a4b3b14dc67f99a1a]||id::[063125096747950feae5529190f4f59e]||id::[bd26f7adf34c705ff5f61431943f090c]',
+      },
+    ],
+    ['citation, one', { citations: [1455] }, { citation: 'citationNum::[1455]' }],
+    [
+      'citation, two',
+      { citations: [54, 7886] },
+      { citation: 'citationNum::[54]||citationNum::[7886]' },
+    ],
   ])('%s', (_name, filters, expected) => {
     expect(filterParameters(filters)).toEqual(expected);
   });
@@ -170,12 +203,12 @@ describe('the form of each parameter, with one term and with two', () => {
     expect(
       filterParameters({
         analysisTypes: [{ group: 'rock', name: 'WHOLE ROCK' }],
-        sample: 'QNKEkXQBpybrwNsBFdy-',
+        sampleIds: ['QNKEkXQBpybrwNsBFdy-'],
         variables: [{ group: 'MAJ', code: 'MgO' }],
       }),
     ).toEqual({
       analysisTypes: 'rock::[WHOLE ROCK]',
-      sample: 'id::QNKEkXQBpybrwNsBFdy-',
+      sample: 'id::[QNKEkXQBpybrwNsBFdy-]',
       variables: 'MAJ::[MgO]',
     });
   });
@@ -217,6 +250,7 @@ describe('names that cannot be sent', () => {
         filterParameters({ taxons: [{ path: ['igneous', name], isBranch: true }] }),
       ).toThrow();
       expect(() => filterParameters({ analysisTypes: [{ group: 'rock', name }] })).toThrow();
+      expect(() => filterParameters({ sampleIds: [name] })).toThrow();
     },
   );
 
@@ -230,8 +264,8 @@ describe('names that cannot be sent', () => {
     expect(() => filterParameters({ authors: [name] })).toThrow();
     expect(() => filterParameters({ expeditions: [name] })).toThrow();
     expect(() => filterParameters({ laboratories: [name] })).toThrow();
+    expect(() => filterParameters({ methods: [name] })).toThrow();
     expect(() => filterParameters({ tectonicSettings: [name] })).toThrow();
-    expect(() => filterParameters({ sample: name })).toThrow();
   });
 
   it('refuses a list with one such name instead of sending the rest', () => {
@@ -261,9 +295,12 @@ describe('a filter that is set but empty', () => {
   it.each([
     'analysisTypes',
     'authors',
+    'citations',
     'expeditions',
     'geoFeatures',
     'laboratories',
+    'methods',
+    'sampleIds',
     'sampleNames',
     'taxons',
     'tectonicSettings',

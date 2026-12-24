@@ -171,7 +171,7 @@ export const searchSamples = tool('rockchem_search_samples', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'Neither name nor a narrowing filter is set',
       recovery:
-        'Add name, or at least one of sample_types, features, tectonic_settings, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each filter accepts.',
+        'Add name, or at least one of sample_types, features, tectonic_settings, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each filter accepts.',
       thrownBy: 'service',
     },
     {
@@ -234,6 +234,15 @@ export const searchSamples = tool('rockchem_search_samples', {
       when: 'The shared request queue is full, its wait is too long, or the database asked for fewer requests',
       retryable: true,
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
   ],

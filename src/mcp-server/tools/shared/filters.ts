@@ -17,8 +17,10 @@ import {
   type MaterialSelection,
   type ResolvedQuery,
   TERM_FILTERS,
+  YEAR_LIMITS,
   type YearRange,
 } from '../../../services/types.js';
+import { isMareBasaltAlias } from '../../../services/vocabulary/term-aliases.js';
 import { notices } from './notices.js';
 import { blankAsUnset, blankItemsAsUnset, nameInput, textInput } from './schemas.js';
 
@@ -27,7 +29,7 @@ import { blankAsUnset, blankItemsAsUnset, nameInput, textInput } from './schemas
 /* ------------------------------------------------------------------ */
 
 const MAX_TERMS = 20;
-const MAX_SAMPLES = 5;
+const MAX_SAMPLES = 50;
 
 function names(max: number, item: string, description: string) {
   return blankItemsAsUnset(z.array(nameInput.describe(item)).max(max).optional()).describe(
@@ -47,7 +49,9 @@ const MATERIAL_VALUES =
   'rock: whole rock and glass, and on astromat soil. whole_rock or glass: that one alone. mineral: mineral grains. inclusion: inclusions in minerals. melt_inclusion: glass inclusions only. component: parts such as chondrules, matrix, and leachates, astromat only. any: everything.';
 
 const materialInput = blankAsUnset(z.enum(MATERIALS).optional());
-const yearInput = blankAsUnset(z.number().int().min(1800).max(2100).optional());
+const yearInput = blankAsUnset(
+  z.number().int().min(YEAR_LIMITS.from).max(YEAR_LIMITS.to).optional(),
+);
 
 /** The `publication` input. */
 export const publicationInput = blankAsUnset(textInput.optional()).describe(
@@ -63,7 +67,7 @@ export const analysisFilterFields = {
   sample_types: names(
     MAX_TERMS,
     'A name or a path.',
-    'Rock or meteorite types: "basalt", "harzburgite", "CI chondrite", or a path such as "igneous > volcanic > mafic". A type includes everything under it.',
+    'Rock or meteorite types, or an asteroid: "basalt", "harzburgite", "CI chondrite", "Bennu", or a path such as "igneous > volcanic > mafic". A type includes everything under it.',
   ),
   features: names(
     MAX_TERMS,
@@ -128,6 +132,11 @@ export const analysisFilterFields = {
   ),
   authors: names(MAX_TERMS, 'An author.', 'Authors of the source paper: "Doe" or "Doe, J.".'),
   laboratories: names(MAX_TERMS, 'A laboratory.', 'Laboratories that made the analyses.'),
+  methods: names(
+    MAX_TERMS,
+    'A method name or code.',
+    'Analytical methods, by full name or code: "TIMS", "EMP", "ELECTRON MICROPROBE". Keeps only values measured by these methods. On astromat, combine with another narrowing filter.',
+  ),
   publication: publicationInput,
   year_from: yearInput.describe('Earliest publication year, inclusive.'),
   year_to: yearInput.describe('Latest publication year, inclusive.'),
@@ -317,14 +326,18 @@ export function filterNotices(
     [materialFilter(material.kind), material.given] as const,
   ];
   const narrower = given.flatMap(([filter, resolved]) =>
-    resolved.flatMap(({ input, isNarrower, nodes: [node] }) =>
-      isNarrower ? [notices.narrowerName({ filter, input, term: nodePath(node) })] : [],
+    resolved.flatMap(({ input, isNarrower, nodes }) =>
+      isNarrower ? [notices.narrowerName({ filter, input, terms: nodes.map(nodePath) })] : [],
     ),
   );
+  const hasMareBasalt =
+    database === 'astromat' &&
+    (terms.sample_types ?? []).some(({ input }) => isMareBasaltAlias(input));
   return [
     ...(materialDefaulted ? [notices.materialDefaulted] : []),
     ...(database === 'astromat' && material.kind === 'rock' ? [notices.astromatRockParts] : []),
     ...(material.kind === 'component' ? [notices.partsAsMinerals] : []),
+    ...(hasMareBasalt ? [notices.mareBasaltIncludesKreep] : []),
     ...narrower,
   ];
 }

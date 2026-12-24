@@ -126,3 +126,41 @@ describe('names as people type and paste them', () => {
     expect(found(query, author)).toEqual([author]);
   });
 });
+
+describe('laboratory umlaut and digraph folding', () => {
+  const labFound = (query: string, ...texts: readonly string[]) =>
+    texts.filter(wordTest(query, { foldUmlauts: true }));
+
+  it('matches umlauts, digraphs, and plain vowels in both directions when opted in', () => {
+    const labs = [
+      'ETH ZUERICH',
+      'GEORG\u2010AUGUST\u2010UNIVERSIT\u00c4T G\u00d6TTINGEN',
+      'UNIVERSITAET GOETTINGEN',
+      'KFA J\u00dcLICH',
+    ];
+    expect(labFound('ETH Z\u00fcrich', ...labs)).toEqual(['ETH ZUERICH']);
+    expect(labFound('ETH Zurich', ...labs)).toEqual(['ETH ZUERICH']);
+    expect(labFound('G\u00f6ttingen', ...labs)).toEqual([
+      'GEORG\u2010AUGUST\u2010UNIVERSIT\u00c4T G\u00d6TTINGEN',
+      'UNIVERSITAET GOETTINGEN',
+    ]);
+    expect(labFound('KFA Juelich', ...labs)).toEqual(['KFA J\u00dcLICH']);
+  });
+
+  it('keeps folded short words whole and 4-letter prefixes word-initial', () => {
+    expect(
+      labFound('sue', 'LABORATOIRE PIERRE S\u00dcE', 'U.S. GEOLOGICAL SURVEY', 'SURFACE LAB'),
+    ).toEqual(['LABORATOIRE PIERRE S\u00dcE']);
+    expect(labFound('zuer', 'ETH ZUERICH', 'ETH Z\u00dcRICH', 'AZURITE LAB')).toEqual([
+      'ETH ZUERICH',
+      'ETH Z\u00dcRICH',
+    ]);
+    expect(labFound('juel', 'KFA J\u00dcLICH', 'AJULIA LAB')).toEqual(['KFA J\u00dcLICH']);
+  });
+
+  it('stays off by default so author and other queries never conflate plain vowels with digraphs', () => {
+    expect(found('Baur', 'Bauer, A.', 'Baur, H.')).toEqual(['Baur, H.']);
+    expect(found('Gust', 'Guest, J.', 'Gust, D.')).toEqual(['Gust, D.']);
+    expect(found('ETH Z\u00fcrich', 'ETH ZUERICH')).toEqual([]);
+  });
+});

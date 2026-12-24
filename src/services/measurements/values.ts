@@ -6,6 +6,7 @@
 
 import type { RecordedValue } from '../earthchem/earthchem-schemas.js';
 import type { Measurement, NumberProblem } from '../types.js';
+import { ELEMENT_NAMES } from '../vocabulary/element-names.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
 import { getOrAdd } from './order.js';
 
@@ -85,15 +86,9 @@ const MA_PER_UNIT = new Map([
   ['ka', 1e-3],
 ]);
 
-const ELEMENTS = new Set(
-  'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu'.split(
-    ' ',
-  ),
-);
-
 /** `Os` and `Os(I)` are osmium; `FeOT` and `C_TOT` aren't elements. */
 function isElement(code: string): boolean {
-  return ELEMENTS.has(code.replace(/\([^()]*\)$/, '').trim());
+  return ELEMENT_NAMES.has(code.replace(/\([^()]*\)$/, '').trim());
 }
 
 /** The variable's fixed unit, and what one of the given unit is in it. */
@@ -180,6 +175,7 @@ export function readMeasurements(
     if (code === undefined || variableGroup === undefined) return [];
     const laboratory = withoutPlaceholder(entry.laboratory);
     const method = withoutPlaceholder(entry.methodCode);
+    const methodName = withoutPlaceholder(entry.methodName);
     return [
       {
         code,
@@ -191,6 +187,7 @@ export function readMeasurements(
         ...(stdevValue !== undefined && { deviation: stdevValue }),
         ...(stdevType !== undefined && { deviationType: stdevType }),
         ...(method !== undefined && { method }),
+        ...(methodName !== undefined && { methodName }),
         ...(laboratory !== undefined && { laboratory }),
       },
     ];

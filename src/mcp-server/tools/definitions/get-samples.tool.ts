@@ -14,7 +14,7 @@ import { compareText, rankByCount } from '../../../services/measurements/order.j
 import { describeAnalyses, summarize } from '../../../services/measurements/statistics.js';
 import { countSources } from '../../../services/publications/publication-index.js';
 import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
-import { otherNameHint } from '../../../services/samples/name-parts.js';
+import { elsewhereHint, otherNameHint } from '../../../services/samples/name-parts.js';
 import type {
   Call,
   DatabaseSource,
@@ -385,18 +385,20 @@ async function toLines(
 }
 
 function toMiss(input: string, miss: Miss, base: ResolvedQuery): ResultOutput {
+  const { database } = base;
+  const elsewhere = [elsewhereHint(input, database)].filter((hint) => hint !== undefined);
   if (miss.outcome === 'none') {
-    const { database } = base;
     const guidance = [
       sampleGuidance.none({ database, input }),
       ...(database === 'astromat' ? [otherNameHint(input)] : []),
+      ...elsewhere,
     ].join(' ');
     return { input, found: false, guidance };
   }
   return {
     input,
     found: false,
-    guidance: sampleGuidance.several({ count: miss.total, input }),
+    guidance: [sampleGuidance.several({ count: miss.total, input }), ...elsewhere].join(' '),
     candidates: miss.candidates.map(({ id, names, parent, valueCount }) => ({
       id,
       names: [...names],
@@ -618,6 +620,15 @@ export const getSamples = tool('rockchem_get_samples', {
       when: 'The shared request queue is full, its wait is too long, or the database asked for fewer requests',
       retryable: true,
       recovery: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'upstream_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The database is down, unreachable, or returned a 5xx or unreadable reply',
+      retryable: true,
+      recovery:
+        'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
   ],

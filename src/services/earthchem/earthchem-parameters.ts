@@ -5,9 +5,9 @@
  * @module services/earthchem/earthchem-parameters
  */
 
-/** A variable: its group and code, as the vocabulary spells them. */
+/** A variable by its group and code, as the vocabulary spells them, or a whole group without a code. */
 interface VariableTerm {
-  readonly code: string;
+  readonly code?: string;
   readonly group: string;
 }
 
@@ -38,6 +38,12 @@ export interface BoundingBox {
   readonly west: number;
 }
 
+/** Years from the first to the last, both included. One year has two equal ends. */
+interface YearSpan {
+  readonly from: number;
+  readonly to: number;
+}
+
 /**
  * Filters of one request. Terms within a filter mean "any of these"; filters combine as "all of
  * these". A filter that is set holds at least one term: an empty list throws, because leaving the
@@ -47,15 +53,16 @@ export interface SearchFilters {
   readonly analysisTypes?: readonly AnalysisTypeTerm[];
   readonly authors?: readonly string[];
   readonly boundingBox?: BoundingBox;
-  /** One citation number. */
-  readonly citation?: number;
+  /** Citation numbers. */
+  readonly citations?: readonly number[];
   readonly expeditions?: readonly string[];
   readonly geoFeatures?: readonly GeoFeatureTerm[];
   readonly laboratories?: readonly string[];
-  /** One year. A range is checked on the records after reading. */
-  readonly publicationYear?: number;
-  /** One sample ID. */
-  readonly sample?: string;
+  /** Full method names. PetDB only; Astromat ignores this parameter. */
+  readonly methods?: readonly string[];
+  readonly publicationYears?: YearSpan;
+  /** Sample IDs. About 300 fit in one address; the hosts refuse a much longer one with HTTP 414. */
+  readonly sampleIds?: readonly string[];
   /** Exact sample names, case included. Several samples can have one name. PetDB only. */
   readonly sampleNames?: readonly string[];
   readonly taxons?: readonly TaxonTerm[];
@@ -73,6 +80,7 @@ type ParameterName =
   | 'expeditions'
   | 'geoFeatures'
   | 'laboratories'
+  | 'methods'
   | 'publicationYears'
   | 'q'
   | 'sample'
@@ -85,12 +93,15 @@ type ParameterName =
 /** Parameters ready to encode. */
 export type Parameters = Partial<Record<ParameterName, string>>;
 
-/** Means "or" between terms, on both hosts. */
+/**
+ * Means "or" between terms, on both hosts. In `publicationYears` it means "to" instead: two years are
+ * a range, and a list of three is ignored.
+ */
 const OR = '||';
 
 /**
  * Whether a name can go inside brackets. The grammar has no escape for its own marks, so a name that
- * holds one selects nothing. Leave such a variable out of the request and pick it from the records.
+ * holds one selects nothing. For such a variable send its whole group, and pick it from the records.
  */
 export function isSendableName(name: string): boolean {
   return name.trim() !== '' && !/[[\]]/.test(name) && !name.includes(OR);
@@ -121,7 +132,11 @@ function anyOf<T>(
   return [...new Set(terms.map(write))].join(OR);
 }
 
-/** An exact name outside brackets. It may hold a comma or a bracket. */
+/**
+ * An exact name outside brackets. PetDB splits unbracketed commas as OR on `authors` and
+ * `laboratories`, and Astromat breaks on `{}` and `()` in `authors`; `query-planner` routes or
+ * filters those before they reach here.
+ */
 function plain(name: string): string {
   if (name.trim() === '' || name.includes(OR)) {
     throw new Error(`The EarthChem query grammar can't carry the name "${name}".`);
@@ -141,7 +156,7 @@ function sampleName(name: string): string {
 
 /** Writes the filters as parameters, unset ones left out. */
 export function filterParameters(filters: SearchFilters): Parameters {
-  const { boundingBox: box, citation, publicationYear, sample } = filters;
+  const { boundingBox: box, publicationYears: years } = filters;
   const written: Record<string, string | undefined> = {
     analysisTypes: anyOf('analysisTypes', filters.analysisTypes, ({ group, name }) =>
       name === undefined ? plain(group) : bracketed([group, name]),
@@ -149,18 +164,23 @@ export function filterParameters(filters: SearchFilters): Parameters {
     authors: anyOf('authors', filters.authors, plain),
     boundingBox:
       box && `topLeft::[${box.west},${box.north}]${OR}bottomRight::[${box.east},${box.south}]`,
-    citation: citation === undefined ? undefined : `citationNum::${citation}`,
+    citation: anyOf('citations', filters.citations, (citationNumber) =>
+      bracketed(['citationNum', String(citationNumber)]),
+    ),
     expeditions: anyOf('expeditions', filters.expeditions, plain),
     geoFeatures: anyOf('geoFeatures', filters.geoFeatures, ({ name, type }) =>
       bracketed([type, name]),
     ),
     laboratories: anyOf('laboratories', filters.laboratories, plain),
-    publicationYears: publicationYear === undefined ? undefined : String(publicationYear),
-    sample: sample === undefined ? undefined : `id::${plain(sample)}`,
+    methods: anyOf('methods', filters.methods, plain),
+    publicationYears: years && `${years.from}${OR}${years.to}`,
+    sample: anyOf('sampleIds', filters.sampleIds, (id) => bracketed(['id', id])),
     sampleNames: anyOf('sampleNames', filters.sampleNames, sampleName),
     taxons: anyOf('taxons', filters.taxons, ({ isBranch, path }) => bracketed(path, isBranch)),
     tectonicSettings: anyOf('tectonicSettings', filters.tectonicSettings, plain),
-    variables: anyOf('variables', filters.variables, ({ code, group }) => bracketed([group, code])),
+    variables: anyOf('variables', filters.variables, ({ code, group }) =>
+      code === undefined ? plain(group) : bracketed([group, code]),
+    ),
   } satisfies Partial<Record<ParameterName, string | undefined>>;
   return Object.fromEntries(Object.entries(written).filter(([, value]) => value !== undefined));
 }

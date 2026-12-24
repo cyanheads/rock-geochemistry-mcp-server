@@ -74,7 +74,10 @@ const sent = () => sentTo(database.network).filter(([route]) => !route.startsWit
 /** Made up: a database that knows every sample ID it is asked for. */
 function anySampleId({ url }: SentRequest): Response | undefined {
   const [, , route, id = ''] = url.pathname.split('/');
-  if (route !== 'samples' || id === 'lookup') return;
+  if (route !== 'samples') return;
+  if (id === 'lookup') {
+    return url.searchParams.get('q') === '' ? json({ status: 'success', data: [] }) : undefined;
+  }
   return json({ status: 'success', data: [{ sampleId: decodeURIComponent(id) }] });
 }
 
@@ -263,6 +266,108 @@ describe('an analysis', () => {
     ]);
     expect(seen).toContain('No values are recorded.');
     expect(data.citation[0]).toMatchObject({ publications: [], publication_count: 0 });
+  });
+
+  it('renders false booleans explicitly on both surfaces', async () => {
+    useAnalyses([recordedEntry('petdb-search-deviations', 3)]);
+    const { data, text } = await read(PETDB);
+    expect(data.analyses[0]?.is_average).toBe(false);
+    expect(text).toContain('**is_average:** false');
+  });
+
+  it('returns and formats heating, temperature, grain, rim_core, and sizes from PetDB and Astromat records', async () => {
+    const petdbHeated = {
+      ...recordedEntry('petdb-search-inclusion', 3),
+      batchId: '003ad51d0fdac0a5474a8fc895ec60d3',
+      spotId: 'XL 16 MI 1',
+      heated: 'YES',
+      temperature: '35 DEGREES CELSIUS',
+      inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+    };
+    const petdbUnheated = {
+      ...recordedEntry('petdb-search-inclusion', 3),
+      batchId: '00291677cb48a9fc4afd0075e0bb46d9',
+      spotId: 'OPX2MI1',
+      heated: 'NO',
+      inclusionSize: '45',
+    };
+    const petdbMineral = {
+      ...recordedEntry('petdb-search-mineral-olivine', 2),
+      spotId: 'not given',
+      grain: 'PC',
+      mineralSize: '0.4-2.0 mm',
+      heated: 'UNHEATED',
+    };
+    useAnalyses([petdbHeated, petdbUnheated, petdbMineral]);
+    const petdb = await read(PETDB);
+    expect(petdb.data.analyses[0]).toMatchObject({
+      spot: 'XL 16 MI 1',
+      heated: true,
+      temperature: '35 DEGREES CELSIUS',
+      inclusion_size: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
+    });
+    expect(petdb.data.analyses[1]).toMatchObject({
+      spot: 'OPX2MI1',
+      heated: false,
+      inclusion_size: '45',
+    });
+    expect(petdb.data.analyses[1]).not.toHaveProperty('temperature');
+    expect(petdb.data.analyses[2]).toMatchObject({
+      grain: 'PC',
+      mineral_size: '0.4-2.0 mm',
+    });
+    expect(petdb.data.analyses[2]).not.toHaveProperty('spot');
+    expect(petdb.data.analyses[2]).not.toHaveProperty('heated');
+    expect(petdb.text).toContain('**heated:** true');
+    expect(petdb.text).toContain('**heated:** false');
+    expect(petdb.text).toContain('**temperature:** 35 DEGREES CELSIUS');
+    expect(petdb.text).toContain('**grain:** PC');
+    expect(petdb.text).toContain('**mineral_size:** 0.4-2.0 mm');
+    expectBothSurfaces(searchAnalyses, petdb);
+
+    const astromatNo = {
+      ...recordedEntry('astromat-search-mineral-olivine', 1),
+      batchId: '100351-11141-I-21',
+      analysisType: 'Inclusion Analysis',
+      analyzedMaterialName: 'INCLUSION',
+      inclusionType: 'GLASS',
+      spotId: 'NMI1a',
+      heated: 'No',
+      rimCore: 'Rim',
+      inclusionSize: '21 diameter(µm)',
+    };
+    const astromatMineral = {
+      ...recordedEntry('astromat-search-mineral-olivine', 2),
+      grain: 'GROUNDMASS',
+      mineralSize: '2-4 MM FRAGMENTS',
+    };
+    useAnalyses([astromatNo, astromatMineral]);
+    const astromat = await read(ASTROMAT);
+    expect(astromat.data.analyses[0]).toMatchObject({
+      spot: 'NMI1a',
+      heated: false,
+      rim_core: 'Rim',
+      inclusion_size: '21 diameter(µm)',
+    });
+    expect(astromat.data.analyses[1]).toMatchObject({
+      grain: 'GROUNDMASS',
+      rim_core: 'Core',
+      mineral_size: '2-4 MM FRAGMENTS',
+    });
+    expect(astromat.text).toContain('**heated:** false');
+    expect(astromat.text).toContain('**rim_core:** Rim');
+    expect(astromat.text).toContain('**rim_core:** Core');
+    expectBothSurfaces(searchAnalyses, astromat);
+  });
+
+  it('describes grain using only PC, XC, and GM codes', () => {
+    const description = searchAnalyses.output.shape.analyses.element.shape.grain.description ?? '';
+    expect(description).toContain('PC');
+    expect(description).toContain('phenocryst');
+    expect(description).toContain('XC');
+    expect(description).toContain('xenocryst');
+    expect(description).toContain('GM');
+    expect(description).toContain('groundmass');
   });
 });
 
@@ -458,8 +563,18 @@ describe('the two surfaces', () => {
   const everyField = (): RawRecord[] => {
     const [oxide = {}] = recordedEntry('petdb-search-deviations', 3).variables as RawRecord[];
     return [
-      { ...recordedEntry('petdb-search-deviations', 3), analysisComment: 'Fresh core of a pillow' },
-      recordedEntry('petdb-search-ratios-kimberlite', 1),
+      {
+        ...recordedEntry('petdb-search-deviations', 3),
+        analysisComment: 'Fresh core of a pillow',
+        rimCore: 'Core',
+        mineralSize: '0.5-1 mm',
+      },
+      {
+        ...recordedEntry('petdb-search-ratios-kimberlite', 1),
+        heated: 'YES',
+        temperature: '1250',
+        inclusionSize: '82x47 μm',
+      },
       {
         ...recordedEntry('petdb-search-names-13-2', 6),
         spotId: 'Grain 4, rim',
@@ -474,7 +589,7 @@ describe('the two surfaces', () => {
     const answer = await read({
       features: ['Juan de Fuca', 'mid-ocean ridge'],
       material: 'any',
-      variables: ['eNd', 'MgO', 'Rb'],
+      variables: ['eNd', 'MgO', 'Rb', 'FO[EM]'],
       year_from: 1_970,
       year_to: 2_025,
       limit: 3,
@@ -526,6 +641,11 @@ describe('the two surfaces', () => {
       analysisComment: `comment ${odd}`,
       analyzedMaterialName: `material ${odd}`,
       spotId: `spot ${odd}`,
+      temperature: `temp ${odd}`,
+      grain: `grain ${odd}`,
+      rimCore: `rim ${odd}`,
+      inclusionSize: `incsize ${odd}`,
+      mineralSize: `minsize ${odd}`,
       numberOfReplicates: `replicates ${odd}`,
       citationCode: `code ${odd}`,
       citationTitle: `title ${odd}`,
@@ -548,6 +668,11 @@ describe('the two surfaces', () => {
       sample: { name: `name ${odd}`, parent: `parent ${odd}` },
       comment: `comment ${odd}`,
       spot: `spot ${odd}`,
+      temperature: `temp ${odd}`,
+      grain: `grain ${odd}`,
+      rim_core: `rim ${odd}`,
+      inclusion_size: `incsize ${odd}`,
+      mineral_size: `minsize ${odd}`,
     });
     // Line breaks and double spaces in a title are its layout on the page it was copied from.
     const title = 'title a | b *c* [d](https://example.com) # e - `f` | --- |';
@@ -626,7 +751,7 @@ describe('pages', () => {
         '/search/results',
         {
           analysisTypes: 'rock::[WHOLE ROCK]',
-          sample: `id::${APOLLO_15555}`,
+          sample: `id::[${APOLLO_15555}]`,
           variables: 'MAJ::[MgO]',
         },
       ],
@@ -678,15 +803,14 @@ describe('pages', () => {
     expect(second.data).not.toHaveProperty('next_cursor');
   });
 
-  /** Made up: analyses of three samples, each read by a request of its own. */
+  /** Made up: analyses of three samples. */
   const SIZES = { 'sample-a-23456789012': 5, 'sample-b-23456789012': 0, 'sample-c-23456789012': 7 };
-  const bySample = ({ sample = '' }: Readonly<Record<string, string>>): RawRecord[] => {
-    const id = sample.replace('id::', '');
-    return rawRecords(SIZES[id as keyof typeof SIZES] ?? 0, (index) => ({
-      batchId: `${id}-${index}`,
-      sampleId: id,
-    }));
-  };
+  const bySample = ({ sample = '' }: Readonly<Record<string, string>>): RawRecord[] =>
+    Object.entries(SIZES)
+      .filter(([id]) => sample.includes(`id::[${id}]`))
+      .flatMap(([id, count]) =>
+        rawRecords(count, (index) => ({ batchId: `${id}-${index}`, sampleId: id })),
+      );
   const samples = Object.keys(SIZES);
   const several = { database: 'astromat', samples };
   const threeSamples = () => useAnalyses(bySample, { other: anySampleId });
@@ -704,20 +828,23 @@ describe('pages', () => {
     },
   );
 
-  it('count the matches of the samples that the page read', async () => {
+  it('count the matches of every sample, whichever the page holds', async () => {
     threeSamples();
     const first = await read({ ...several, limit: 3 });
-    expect(first.data.matching_approx).toBe(5);
+    expect(first.data.matching_approx).toBe(12);
     expect(database.searches()).toHaveLength(1);
     const rest = await read({ ...several, limit: 100, cursor: first.data.next_cursor });
-    // The rest of the first sample, none of the second, and the third.
     expect(rest.data).toMatchObject({ analyses_read: 9, matching_approx: 12 });
   });
 
   it('cover both papers that share a DOI', async () => {
     useAnalyses(
       ({ citation }) =>
-        rawRecords(2, (index) => ({ batchId: `${citation}-${index}`, citationNum: 1 })),
+        [362, 501]
+          .filter((number) => citation?.includes(`citationNum::[${number}]`))
+          .flatMap((number) =>
+            rawRecords(2, (index) => ({ batchId: `${number}-${index}`, citationNum: number })),
+          ),
       {
         other: ({ parameters, url }) =>
           url.pathname.endsWith('/citations')
@@ -726,12 +853,7 @@ describe('pages', () => {
       },
     );
     const pages = await walk({ doi: '10.2973/dsdp.proc.37.140.1977', limit: 3 });
-    expect(idsOf(...pages)).toEqual([
-      'citationNum::362-0',
-      'citationNum::362-1',
-      'citationNum::501-0',
-      'citationNum::501-1',
-    ]);
+    expect(idsOf(...pages)).toEqual(['362-0', '362-1', '501-0', '501-1']);
     expect(pages[0]?.data.resolved.filters[0]?.terms).toEqual(['362', '501']);
   });
 });
@@ -813,7 +935,7 @@ describe('a cursor', () => {
     ['cut at its start', (cursor) => cursor.slice(1)],
     ['longer', (cursor) => `${cursor}A`],
     ['with another position', (cursor) => cursor.replace('52931-1-R-16', '52931-1-R-15')],
-    ['with another query', (cursor) => cursor.replace(/^0/, '1')],
+    ['with an index before it', (cursor) => `0.${cursor}`],
     ['in another case', (cursor) => cursor.toLowerCase()],
     ['an offset', () => '10'],
     ['an analysis ID', () => '52931-1-R-16'],
@@ -876,13 +998,6 @@ describe('filters that are applied after reading', () => {
       },
       [1, 3, 11, 12, 13, 14, 18, 19, 28],
     ],
-    [
-      'years',
-      { features: ['Loihi'], year_from: 2_001, year_to: 2_008 },
-      [1, 2, 3, 11, 12, 13, 14, 19, 21, 25, 28],
-    ],
-    ['a first year', { features: ['Loihi'], year_from: 2_012 }, [0, 4, 6, 7, 26]],
-    ['a last year', { features: ['Loihi'], year_to: 1_989 }, [8, 10, 20, 22, 23, 24, 27]],
     ['a variable in square brackets', { features: ['Loihi'], variables: ['CPX[MODE]'] }, [9]],
   ])('keep what matches and name themselves: %s', async (_what, filters, places) => {
     const { data } = await read({ ...filters, material: 'any', limit: 50 });
@@ -893,15 +1008,13 @@ describe('filters that are applied after reading', () => {
     expect(data).not.toHaveProperty('next_cursor');
   });
 
-  it('are not sent, but for the box around an area', async () => {
+  it('are not sent, but for the box around an area and the group of a code in brackets', async () => {
     await read({ near, material: 'any' });
-    await read({ features: ['Loihi'], material: 'any', year_from: 2_001, year_to: 2_008 });
     await read({ features: ['Loihi'], material: 'any', variables: ['CPX[MODE]', 'MgO'] });
     const geoFeatures = 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]';
     expect(database.searches()).toEqual([
       { boundingBox: expect.stringMatching(/^topLeft::\[32\.2/), size: '500' },
-      { geoFeatures, size: '500' },
-      { geoFeatures, size: '500' },
+      { geoFeatures, size: '500', variables: 'MODE||MAJ::[MgO]' },
     ]);
   });
 
@@ -912,9 +1025,9 @@ describe('filters that are applied after reading', () => {
       { boundingBox: expect.stringMatching(/^topLeft::\[(?:30|29\.9)/) },
     ],
     [
-      'one year',
-      { features: ['Loihi'], year_from: 2_001, year_to: 2_001 },
-      { geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]', publicationYears: '2001' },
+      'a range of years',
+      { features: ['Loihi'], year_from: 2_001, year_to: 2_008 },
+      { geoFeatures: 'OCEAN_ISLAND::[LOIHI]||SEAMOUNT::[LOIHI]', publicationYears: '2001||2008' },
     ],
   ])('do not include %s, which is sent', async (_what, filters, parameters) => {
     const { data } = await read({ ...filters, material: 'any' });
@@ -932,12 +1045,12 @@ describe('filters that are applied after reading', () => {
   });
 
   it('give pages that are short or empty after 2,000 records, and say how to go on', async () => {
-    // Made up: 4,500 analyses, one of which is of the year asked for.
+    // Made up: 4,500 analyses, one of which is inside the circle.
     const analyses = rawRecords(4_500, (index) => ({
-      citationPublicationYear: index === 2_345 ? 2_005 : 1_999,
+      sampleGeometry: { coordinates: index === 2_345 ? [34, -1] : [0, 60], type: 'point' },
     }));
     useAnalyses(analyses);
-    const pages = await walk({ ...PETDB, year_from: 2_004, year_to: 2_006 });
+    const pages = await walk({ ...PETDB, near });
     expect(pages.map(({ data }) => [data.analyses.length, data.analyses_read])).toEqual([
       [0, 2_000],
       [1, 2_000],
@@ -956,16 +1069,13 @@ describe('filters that are applied after reading', () => {
 
   it('give a short page when time runs out, and the next one goes on from there', async () => {
     // Made up: every answer takes 16 s, so that a third doesn't fit into 50.
-    useAnalyses(
-      rawRecords(1_600, () => ({ citationPublicationYear: 1_999 })),
-      { search: (page) => answerAfter(16_000, page) },
-    );
-    const { data, notices } = await read({ ...PETDB, year_from: 2_004 });
+    useAnalyses(rawRecords(1_600), { search: (page) => answerAfter(16_000, page) });
+    const { data, notices } = await read({ ...PETDB, near });
     expect(data).toMatchObject({ analyses: [], analyses_read: 1_000 });
     expect(notices).toEqual([
       'Read 1000 analyses to find 0 matches. More may follow; continue with cursor.',
     ]);
-    const rest = await read({ ...PETDB, year_from: 2_004, cursor: data.next_cursor });
+    const rest = await read({ ...PETDB, near, cursor: data.next_cursor });
     expect(rest.data.analyses_read).toBe(600);
     expect(rest.notices).toEqual([LAST_PAGE]);
   });
@@ -1099,11 +1209,6 @@ describe('when nothing matches', () => {
       'No analyses match all filters together. near is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
     ],
     [
-      'years',
-      { features: ['Loihi'], year_from: 1_801, year_to: 1_900 },
-      'No analyses match all filters together. The publication year is the most restrictive; remove it, or call rockchem_list_terms with field variables and the other filters to see what exists.',
-    ],
-    [
       'a variable in square brackets',
       { features: ['Loihi'], variables: ['CPX[MODE]'] },
       'These filters match data, but none for CPX[MODE]. rockchem_list_terms with field variables and the same filters lists what was measured.',
@@ -1117,7 +1222,13 @@ describe('when nothing matches', () => {
     expect(sent()).toHaveLength(1);
   });
 
-  it('under a year range, which cannot be counted, the text is the general one', async () => {
+  it('and nothing is left without the years, the years are blamed', async () => {
+    useAnalyses([], {
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.publicationYears
+          ? json({ status: 'success', data: [] })
+          : undefined,
+    });
     const { notices } = await read({
       ...PETDB,
       sample_types: ['harzburgite'],
@@ -1125,7 +1236,7 @@ describe('when nothing matches', () => {
       year_to: 1_900,
     });
     expect(notices).toEqual([
-      'No analyses match all filters together. Remove one, or call rockchem_list_terms with field variables and fewer filters to see what exists.',
+      expect.stringMatching(/The publication year is the most restrictive; remove it, or call /),
     ]);
   });
 
@@ -1219,7 +1330,7 @@ describe('inputs as clients send them', () => {
     expect(data.analyses).toHaveLength(3);
     expect(data.resolved.variables.map(({ code }) => code)).toEqual(['MgO', 'TiO2']);
     expect(database.searches()[0]).toMatchObject({
-      publicationYears: '2000',
+      publicationYears: '2000||2000',
       size: '4',
       variables: 'MAJ::[MgO]||MAJ::[TiO2]',
     });
@@ -1269,6 +1380,57 @@ describe('inputs as clients send them', () => {
     ],
     ['a path', 'sample_types', 'igneous>volcanic > mafic', ['igneous > volcanic > mafic']],
   ])('a name with %s is found: %s %s', async (_how, filter, input, terms) => {
+    if (filter === 'authors') {
+      const rows = [
+        {
+          citationId: 'cit-ohara',
+          citationNum: 9_001,
+          citationCode: "O'HARA, 1990",
+          citationTitle: 'Paper 1',
+          citationPublicationYear: 1_990,
+          citationIdentifiers: [],
+          citationAuthors: [
+            { sequence: 1, familyName: "O'Hara", fullName: "o'hara, m. j.", givenName: 'M J' },
+          ],
+          methods: [],
+        },
+        {
+          citationId: 'cit-boes',
+          citationNum: 9_002,
+          citationCode: 'BOES, 1991',
+          citationTitle: 'Paper 2',
+          citationPublicationYear: 1_991,
+          citationIdentifiers: [],
+          citationAuthors: [
+            { sequence: 1, familyName: 'Boës', fullName: 'boës, x.', givenName: 'X' },
+          ],
+          methods: [],
+        },
+        {
+          citationId: 'cit-fruh',
+          citationNum: 9_003,
+          citationCode: 'FRUH-GREEN, 1992',
+          citationTitle: 'Paper 3',
+          citationPublicationYear: 1_992,
+          citationIdentifiers: [],
+          citationAuthors: [
+            {
+              sequence: 1,
+              familyName: 'Fruh-Green',
+              fullName: 'fruh-green, g. l.',
+              givenName: 'G L',
+            },
+          ],
+          methods: [],
+        },
+      ];
+      useAnalyses(rawRecords(12), {
+        other: ({ parameters, url }) =>
+          url.pathname.endsWith('/citations')
+            ? json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] })
+            : undefined,
+      });
+    }
     const { data } = await read({ [filter]: [input], material: 'any' });
     expect(data.resolved.filters).toEqual([{ filter, input: input.trim(), terms }]);
     expect(data.analyses).toHaveLength(10);
@@ -1304,7 +1466,7 @@ describe('inputs as clients send them', () => {
     expect(data.resolved.filters).toEqual([
       { filter: 'publication', input: String(publication).trim(), terms: ['1591'] },
     ]);
-    expect(database.searches()).toMatchObject([{ citation: 'citationNum::1591' }]);
+    expect(database.searches()).toMatchObject([{ citation: 'citationNum::[1591]' }]);
   });
 
   it.each([
@@ -1324,7 +1486,7 @@ describe('inputs as clients send them', () => {
       '34f30a5e1b19dbefb9f470d27d277b43',
     ]);
     expect(network.requests.at(-1)?.parameters).toMatchObject({
-      sample: 'id::3ed01b2f00d103d14fc020557a7c6ee2',
+      sample: 'id::[3ed01b2f00d103d14fc020557a7c6ee2]',
     });
   });
 
@@ -1339,7 +1501,7 @@ describe('inputs as clients send them', () => {
       expect(data.analyses.map(({ analysis_id }) => analysis_id)).toEqual(APOLLO_IDS.slice(0, 10));
       expect(requests().filter(([route]) => !route.startsWith('/vocabularies'))).toEqual([
         ['/samples/lookup', { q: '15555' }],
-        ['/search/results', expect.objectContaining({ sample: `id::${APOLLO_15555}` })],
+        ['/search/results', expect.objectContaining({ sample: `id::[${APOLLO_15555}]` })],
       ]);
     },
   );
@@ -1359,7 +1521,7 @@ describe('inputs as clients send them', () => {
 
 const HINTS = {
   no_filter:
-    'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, or publication. rockchem_list_terms lists the names each one accepts.',
+    'Add at least one of sample_types, features, tectonic_settings, samples, minerals, components, an area, expeditions, authors, laboratories, methods, or publication. rockchem_list_terms lists the names each one accepts.',
   unknown_term:
     'Call rockchem_list_terms with this field and part of the name as query, then use a name it returns. Lunar samples and meteorites need database astromat.',
   ambiguous_term:
@@ -1371,6 +1533,8 @@ const HINTS = {
     'Send west, south, east, and north in decimal degrees, or a polygon of at least three [longitude, latitude] points, then call this tool again. Use bbox or near for an area around a pole.',
   too_many_variables: 'Request fewer variables, or split them across several calls to this tool.',
   upstream_busy: 'Wait the seconds in retryAfter, then repeat the same rockchem call.',
+  upstream_unavailable:
+    'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
 } as const;
 
 describe('failures', () => {
@@ -1444,12 +1608,22 @@ describe('failures', () => {
   it.each<[string, Arguments, readonly string[]]>([
     ['a sample type', { sample_types: ['hartzburgite'] }, ['hartzburgite', 'HARZBURGITE']],
     ['a variable', { features: ['Loihi'], variables: ['MgO', 'Mgg'] }, ['Mgg', 'MgO']],
-    ['one of several places', { features: ['Loihi', 'Atlantis Deep'] }, ['Atlantis Deep']],
   ])('unknown_term with the nearest names: %s', async (_what, input, named) => {
     const reason = 'unknown_term';
     const failure = await fail(input);
     expectFailure(failure, { code: NotFound, hint: HINTS[reason], reason });
     for (const name of named) expect(failure.text).toContain(name);
+    expect(sent()).toEqual([]);
+  });
+
+  it('unknown_term for one of several places names it, and offers an area', async () => {
+    const failure = await fail({ features: ['Loihi', 'Atlantis Deep'] });
+    expectFailure(failure, {
+      code: NotFound,
+      hint: 'Call rockchem_list_terms with field features and part of the name as query, or leave features out and set near or bbox to the coordinates of the place. Lunar samples and meteorites need database astromat.',
+      reason: 'unknown_term',
+    });
+    expect(failure.text).toContain('Atlantis Deep');
     expect(sent()).toEqual([]);
   });
 
@@ -1561,13 +1735,11 @@ describe('failures', () => {
   });
 
   it('a page that needs several requests fails when one of them does', async () => {
-    useAnalyses(
-      rawRecords(1_200, () => ({ citationPublicationYear: 1_999 })),
-      {
-        search: (page, index) => (index === 0 ? page : status(503)),
-      },
-    );
-    const failure = await fail({ ...PETDB, year_from: 2_004 });
+    useAnalyses(rawRecords(1_200), {
+      search: (page, index) => (index === 0 ? page : status(503)),
+    });
+    const near = { latitude: 0, longitude: 0, radius_km: 1 };
+    const failure = await fail({ ...PETDB, near });
     expect(failure.code).toBe(ServiceUnavailable);
   });
 
@@ -1585,7 +1757,7 @@ describe('failures', () => {
 
   it.each([
     ['features', Array(21).fill('Loihi')],
-    ['samples', Array(6).fill('Allende')],
+    ['samples', Array(51).fill('Allende')],
     ['variables', Array(21).fill('MgO')],
     ['material', 'granite'],
     ['database', 'georoc'],
@@ -1596,6 +1768,224 @@ describe('failures', () => {
     expect(failure.code).toBe(InvalidParams);
     expect(failure.text).toContain(field);
     expect(sentTo(database.network)).toEqual([]);
+  });
+});
+
+describe('unsafe authors and PetDB comma laboratories (#2 and #3)', () => {
+  it('routes PetDB comma author via citation= and preserves cursor across author spellings', async () => {
+    useAnalyses(rawRecords(3));
+    const first = await read({ authors: ['White, W. M.'], material: 'any', limit: 2 });
+    expect(first.data.analyses).toHaveLength(2);
+    expect(first.data.next_cursor).toBeDefined();
+    expect(first.text).toContain('White, W. M.');
+    expect(database.searches()[0]?.citation).toBe('citationNum::[54]');
+    expect(database.searches()[0]?.authors).toBeUndefined();
+
+    // Same author written in another form accepts the cursor.
+    const second = await read({
+      authors: ['W. M. White'],
+      material: 'any',
+      limit: 2,
+      cursor: first.data.next_cursor,
+    });
+    expect(second.data.analyses).toHaveLength(1);
+
+    // Different author rejects the cursor.
+    const badCursor = await fail({
+      authors: ['De Min, A.'],
+      material: 'any',
+      cursor: first.data.next_cursor,
+    });
+    expectFailure(badCursor, {
+      code: InvalidParams,
+      reason: 'invalid_cursor',
+      hint: 'Repeat the call with the filters that produced this cursor, or omit cursor to start again.',
+    });
+  });
+
+  it('routes Astromat brace and paren authors via citation= while keeping CJK without parens direct', async () => {
+    const zhuRow = {
+      citationId: 'cit-3580',
+      citationNum: 3_580,
+      citationCode: 'ZHU, 2020',
+      citationTitle: 'Meteorite study',
+      citationPublicationYear: 2_020,
+      citationIdentifiers: [],
+      citationAuthors: [
+        { sequence: 1, familyName: 'Zhu (朱柯)', fullName: 'zhu (朱柯), k.', givenName: 'K' },
+      ],
+      methods: [],
+    };
+    useAnalyses(rawRecords(2), {
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({ status: 'success', data: parameters.analysisTypes === 'rock' ? [zhuRow] : [] })
+          : undefined,
+    });
+    const direct = await read({
+      database: 'astromat',
+      authors: ['Zhu 朱, K. 柯.'],
+      material: 'any',
+    });
+    expect(direct.data.analyses).toHaveLength(2);
+    expect(database.searches()[0]?.authors).toBe('Zhu 朱, K. 柯.');
+    expect(database.searches()[0]?.citation).toBeUndefined();
+    expect(database.network.requests.some(({ url }) => url.pathname.endsWith('/citations'))).toBe(
+      false,
+    );
+
+    const routed = await read({
+      database: 'astromat',
+      authors: ['Zhu (朱柯), K.'],
+      material: 'any',
+    });
+    expect(routed.data.analyses).toHaveLength(2);
+    expect(routed.text).toContain('Zhu (朱柯), K.');
+    expect(database.searches()[1]?.citation).toBe('citationNum::[3580]');
+    expect(database.searches()[1]?.authors).toBeUndefined();
+  });
+
+  it('filters PetDB comma laboratory locally on both surfaces and refuses un-narrowed calls', async () => {
+    const COMMA_LAB = 'CEREGE, Université Aix-Marseille III';
+    useAnalyses([
+      {
+        ...rawRecords(1)[0],
+        batchId: hexId(1),
+        variables: [{ ...rawValue('MgO', 7.1), laboratory: COMMA_LAB }],
+      },
+      {
+        ...rawRecords(1)[0],
+        batchId: hexId(2),
+        variables: [{ ...rawValue('MgO', 8.2), laboratory: 'OTHER LAB' }],
+      },
+    ]);
+    const page = await read({
+      features: ['Loihi'],
+      laboratories: [COMMA_LAB],
+      material: 'any',
+    });
+    expect(page.data.analyses.map(({ analysis_id }) => analysis_id)).toEqual([hexId(1)]);
+    expect(page.data.filtered_here).toEqual(['laboratories']);
+    expect(page.text).toContain('**filtered_here:** laboratories');
+    expect(database.searches()[0]?.laboratories).toBeUndefined();
+
+    const unnarrowed = await fail({ laboratories: [COMMA_LAB], material: 'any' });
+    expectFailure(unnarrowed, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Add another narrowing filter such as features, sample_types, authors, an area, or publication beside this laboratory.',
+    });
+  });
+
+  it('fails as too_broad when PetDB author matches over 400 papers', async () => {
+    const rows = Array.from({ length: 401 }, (_, i) => ({
+      citationId: `cit-${i + 1}`,
+      citationNum: i + 1,
+      citationCode: `WHITE, ${1970 + (i % 40)}`,
+      citationTitle: `Paper ${i + 1}`,
+      citationPublicationYear: 1_970 + (i % 40),
+      citationIdentifiers: [],
+      citationAuthors: [
+        { sequence: 1, familyName: 'White', fullName: 'white, w. m.', givenName: 'W M' },
+      ],
+      methods: [],
+    }));
+    useAnalyses(rawRecords(1), {
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] })
+          : undefined,
+    });
+    const broad = await fail({ authors: ['White, W. M.'], material: 'any' });
+    expectFailure(broad, {
+      code: ValidationError,
+      reason: 'too_broad',
+      hint: 'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+    });
+    expect(database.searches()).toEqual([]);
+  });
+});
+
+describe('methods filter (#9)', () => {
+  const ICELAND_TIMS = entriesOf('petdb-search-iceland-tims');
+  const AUSTRALIA_METHODS = entriesOf('astromat-search-australia-methods');
+
+  it('sends PetDB methods upstream, keeps only TIMS measurements per value, and drops mismatched analyses', async () => {
+    useAnalyses(ICELAND_TIMS, {
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/citations')
+          ? json({
+              status: 'success',
+              data:
+                parameters.analysisTypes === 'rock'
+                  ? [
+                      {
+                        citationId: 'c1',
+                        citationNum: 4954,
+                        citationCode: 'PETERS, 2025',
+                        citationTitle: 'TIMS Paper',
+                        citationPublicationYear: 2_025,
+                        citationIdentifiers: [],
+                        citationAuthors: [],
+                        methods: [
+                          {
+                            methodCode: 'TIMS',
+                            methodName: 'THERMAL IONIZATION MASS SPECTROMETRY',
+                          },
+                        ],
+                      },
+                    ]
+                  : [],
+            })
+          : undefined,
+    });
+
+    const page = await read({ features: ['Iceland'], methods: ['TIMS'], limit: 10 });
+    expect(database.searches()[0]?.methods).toBe('THERMAL IONIZATION MASS SPECTROMETRY');
+    expect(page.data.filtered_here).toEqual(['methods']);
+    expect(page.text).toContain('**filtered_here:** methods');
+    expect(page.data.analyses).toHaveLength(5);
+    for (const item of page.data.analyses) {
+      expect(item.values.length).toBeGreaterThan(0);
+      expect(item.values.every(({ method }) => method === 'TIMS')).toBe(true);
+    }
+    expectBothSurfaces(searchAnalyses, page);
+
+    // Hekla holds SiO2 by ICP-OES and Th/U by TIMS -> asking for SiO2 + TIMS drops every record.
+    const empty = await read({
+      features: ['Iceland'],
+      methods: ['TIMS'],
+      variables: ['SiO2'],
+    });
+    expect(empty.data.analyses).toEqual([]);
+    expect(empty.notices).toContainEqual(
+      expect.stringContaining('methods is the most restrictive'),
+    );
+  });
+
+  it('omits Astromat methods upstream, filters EMP values locally, and refuses methods alone', async () => {
+    useAnalyses(AUSTRALIA_METHODS);
+    const page = await read({
+      database: 'astromat',
+      features: ['Australia'],
+      methods: ['EMP'],
+      limit: 2,
+    });
+    expect(database.searches()[0]?.methods).toBeUndefined();
+    expect(page.data.filtered_here).toEqual(['methods']);
+    expect(page.data.analyses).toHaveLength(2);
+    for (const item of page.data.analyses) {
+      expect(item.values.length).toBeGreaterThan(0);
+      expect(item.values.every(({ method }) => method === 'EMP')).toBe(true);
+    }
+    expectBothSurfaces(searchAnalyses, page);
+
+    const unnarrowed = await fail({ database: 'astromat', methods: ['EMP'] });
+    expectFailure(unnarrowed, {
+      code: ValidationError,
+      reason: 'unsupported_filter',
+      hint: 'Add another narrowing filter such as features, sample_types, authors, expeditions, samples, or publication beside methods on astromat.',
+    });
   });
 });
 
@@ -1616,10 +2006,16 @@ it('is declared as the design says', () => {
     ['invalid_area', ValidationError, HINTS.invalid_area],
     ['too_many_variables', ValidationError, HINTS.too_many_variables],
     [
+      'too_broad',
+      ValidationError,
+      'Add author initials, fewer authors, or a year_from/year_to range to narrow the papers to 400 or fewer.',
+    ],
+    [
       'invalid_cursor',
       InvalidParams,
       'Repeat the call with the filters that produced this cursor, or omit cursor to start again.',
     ],
     ['upstream_busy', RateLimited, HINTS.upstream_busy],
+    ['upstream_unavailable', ServiceUnavailable, HINTS.upstream_unavailable],
   ]);
 });
