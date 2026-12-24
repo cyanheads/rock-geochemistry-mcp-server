@@ -1,0 +1,213 @@
+/**
+ * @fileoverview Reads recorded values into numbers with fixed units. Steps 1 to 3 of the pipeline
+ * every tool shares: number, unit, repeats inside one analysis. Pure.
+ * @module services/measurements/values
+ */
+
+import type { RecordedValue } from '../earthchem/earthchem-schemas.js';
+import type { Measurement, NumberProblem } from '../types.js';
+import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
+
+/** Reported text as a number, or why it has none. */
+export type NumberReading =
+  | { readonly problem?: never; readonly value: number }
+  | { readonly problem: NumberProblem; readonly value: null };
+
+const PLAIN_NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
+/** No number has a thousands separator after a leading zero, so the comma in `0,123` is a decimal. */
+const GROUPED_THOUSANDS = /^[+-]?[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?$/;
+
+/** Largest relative difference between reported text and the database's reading of it. */
+const READING_TOLERANCE = 1e-6;
+
+/**
+ * Reads reported text. Commas in groups of three are thousands separators. Nothing is corrected: any
+ * other comma, any other text, and any disagreement with the database's own reading set the value
+ * aside.
+ *
+ * @param sourceReading - The database's reading, `valueMeas`. Absent, the text stands alone.
+ */
+export function readNumber(
+  reported: string | undefined,
+  sourceReading: number | undefined,
+): NumberReading {
+  const text = reported?.trim() ?? '';
+  const withoutCommas = text.replaceAll(',', '');
+  const value = Number(withoutCommas);
+  if (!PLAIN_NUMBER.test(withoutCommas) || !Number.isFinite(value)) {
+    return { problem: 'not_a_number', value: null };
+  }
+  if (withoutCommas !== text && !GROUPED_THOUSANDS.test(text)) {
+    return { problem: 'ambiguous_comma', value: null };
+  }
+  if (sourceReading !== undefined) {
+    const largest = Math.max(Math.abs(value), Math.abs(sourceReading));
+    if (Math.abs(value - sourceReading) > READING_TOLERANCE * largest) {
+      return { problem: 'disagrees_with_source', value: null };
+    }
+  }
+  return { value };
+}
+
+/**
+ * Rounds to 12 significant digits. No measurement has as many, so only the noise of binary
+ * arithmetic is lost: 700.0000000000001 becomes 700.
+ */
+export function roundNoise(value: number): number {
+  return Number(value.toPrecision(12));
+}
+
+/** Parts per million in one of each mass-fraction unit. Micro is written with either Unicode mu. */
+const PPM_PER_UNIT = new Map([
+  ['wt%', 1e4],
+  ['cg/g', 1e4],
+  ['mg/g', 1e3],
+  ['ppm', 1],
+  ['\u00b5g/g', 1],
+  ['\u03bcg/g', 1],
+  ['ppb', 1e-3],
+  ['ng/g', 1e-3],
+  ['ppt', 1e-6],
+  ['pg/g', 1e-6],
+]);
+
+/** Parts per million in one of a mass-fraction unit. Absent for any other unit. */
+export function ppmPerUnit(recordedUnit: string | undefined): number | undefined {
+  return PPM_PER_UNIT.get(recordedUnit?.trim() ?? '');
+}
+
+/** Millions of years in one of each age unit. */
+const MA_PER_UNIT = new Map([
+  ['Ga', 1e3],
+  ['Ma', 1],
+  ['ka', 1e-3],
+]);
+
+const ELEMENTS = new Set(
+  'H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn Ga Ge As Se Br Kr Rb Sr Y Zr Nb Mo Tc Ru Rh Pd Ag Cd In Sn Sb Te I Xe Cs Ba La Ce Pr Nd Pm Sm Eu Gd Tb Dy Ho Er Tm Yb Lu Hf Ta W Re Os Ir Pt Au Hg Tl Pb Bi Po At Rn Fr Ra Ac Th Pa U Np Pu'.split(
+    ' ',
+  ),
+);
+
+/** `Os` and `Os(I)` are osmium; `FeOT` and `C_TOT` aren't elements. */
+function isElement(code: string): boolean {
+  return ELEMENTS.has(code.replace(/\([^()]*\)$/, '').trim());
+}
+
+/** The variable's fixed unit, and what one of the given unit is in it. */
+function fixedUnit(code: string, recordedUnit: string | undefined) {
+  const unit = recordedUnit?.trim() || 'unrecorded';
+  const ppm = ppmPerUnit(unit);
+  if (ppm !== undefined) {
+    return isElement(code) ? { unit: 'ppm', factor: ppm } : { unit: 'wt%', factor: ppm / 1e4 };
+  }
+  const ma = MA_PER_UNIT.get(unit);
+  if (ma !== undefined) return { unit: 'Ma', factor: ma };
+  return { unit: unit === 'Not Applicable' ? 'unitless' : unit };
+}
+
+/**
+ * Converts to the variable's fixed unit: mass fractions to `ppm` for an element symbol and `wt%`
+ * otherwise, ages to `Ma`, `Not Applicable` to `unitless`. Any other unit comes back as recorded,
+ * and a missing one as `unrecorded`. Mass fractions and ages are rounded to 12 significant digits,
+ * also when the database had already converted them.
+ *
+ * @param code - Upstream code. A suffix in parentheses doesn't stop it from being an element.
+ * @param value - Null for a value set aside, which still gets the unit it would have had.
+ */
+export function convertUnit<T extends number | null>(
+  code: string,
+  value: T,
+  recordedUnit: string | undefined,
+): { readonly unit: string; readonly value: T extends number ? number : null };
+export function convertUnit(code: string, value: number | null, recordedUnit: string | undefined) {
+  const { factor, unit } = fixedUnit(code, recordedUnit);
+  const convertible = value !== null && factor !== undefined;
+  return { unit, value: convertible ? roundNoise(value * factor) : value };
+}
+
+/** Text the databases use for "not recorded". */
+const PLACEHOLDERS = new Set([
+  'unknown',
+  'n/a',
+  'not given',
+  'not provided',
+  'nr',
+  // Page ranges, with no pages or neither end on record.
+  'null',
+  'n/a-n/a',
+]);
+
+/**
+ * Drops the placeholders the databases use for "not recorded", such as "UNKNOWN", "N/A", and "nr", in
+ * any case. For fields that describe, never for the name of a sample, place, or author. Other text is
+ * trimmed.
+ */
+export function withoutPlaceholder(text: string | undefined): string | undefined {
+  const trimmed = text?.trim();
+  return trimmed && !PLACEHOLDERS.has(trimmed.toLowerCase()) ? trimmed : undefined;
+}
+
+/**
+ * The number in its fixed unit. It starts from the database's conversion, which covers units that
+ * aren't converted here. Where that is missing, it starts from the reported number and unit.
+ */
+function readValue(code: string, entry: RecordedValue) {
+  const { displayUnit, displayValue, unit, value, valueMeas } = entry;
+  const reading = readNumber(value, valueMeas);
+  if (reading.problem) {
+    return { ...convertUnit(code, null, displayUnit ?? unit), problem: reading.problem };
+  }
+  return displayValue === undefined || displayUnit === undefined
+    ? convertUnit(code, reading.value, unit)
+    : convertUnit(code, displayValue, displayUnit);
+}
+
+/**
+ * Reads every value of one record, in the record's order. Entries without a code or a group are
+ * skipped. Laboratory and method placeholders such as "UNKNOWN" and "not given" become absent.
+ *
+ * @param nameVariable - From `VocabularyService.variableNamer`.
+ */
+export function readMeasurements(
+  values: readonly RecordedValue[],
+  nameVariable: VariableNamer,
+): Measurement[] {
+  return values.flatMap((entry): Measurement[] => {
+    const { stdevType, stdevValue, unit: reportedUnit, variable: code, variableGroup } = entry;
+    if (code === undefined || variableGroup === undefined) return [];
+    const laboratory = withoutPlaceholder(entry.laboratory);
+    const method = withoutPlaceholder(entry.methodCode);
+    return [
+      {
+        code,
+        group: variableGroup,
+        variable: nameVariable(variableGroup, code),
+        ...readValue(code, entry),
+        reportedValue: entry.value ?? '',
+        ...(reportedUnit !== undefined && { reportedUnit }),
+        ...(stdevValue !== undefined && { deviation: stdevValue }),
+        ...(stdevType !== undefined && { deviationType: stdevType }),
+        ...(method !== undefined && { method }),
+        ...(laboratory !== undefined && { laboratory }),
+      },
+    ];
+  });
+}
+
+/**
+ * Merges repeats inside one analysis: measurements of one variable with the same value and unit
+ * after conversion become the first of them. Different values are all kept. Values set aside are
+ * kept as they are.
+ */
+export function mergeEqualRepeats(measurements: readonly Measurement[]): Measurement[] {
+  const seen = new Set<string>();
+  return measurements.filter(({ unit, value, variable }) => {
+    if (value === null) return true;
+    const key = JSON.stringify([variable, unit, value]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}

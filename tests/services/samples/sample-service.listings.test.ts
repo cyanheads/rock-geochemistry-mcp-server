@@ -1,0 +1,695 @@
+/**
+ * @fileoverview Listings of all samples that match a query: which route answers which filters, what is
+ * sent on the way and nothing beside it, how sure the listing is, its order, and its cache. Only
+ * `fetch` is replaced; the client, its queue, the scans, and the caches are the real ones, on fake
+ * timers.
+ * @module tests/services/samples/sample-service.listings
+ */
+
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  createEarthchemClient,
+  type EarthchemClient,
+} from '@/services/earthchem/earthchem-client.js';
+import { createScanService } from '@/services/earthchem/scan-service.js';
+import { createListingCache, createSampleService } from '@/services/samples/sample-service.js';
+import type { DatabaseId, ResolvedQuery, SampleListing } from '@/services/types.js';
+import { createVocabularyService } from '@/services/vocabulary/vocabulary-service.js';
+import { node, query, term, variable } from '../../helpers/builders.js';
+import { hexId, rawRecords } from '../../helpers/fake-database.js';
+import { finish, makeCall } from '../../helpers/fake-network.js';
+import {
+  installNamedSamples,
+  locationEntry,
+  lookupEntries,
+  lookupEntry,
+  type NamedSamples,
+  namedAnalysis,
+} from '../../helpers/named-samples.js';
+import { recorded } from '../../helpers/recorded.js';
+
+const HOUR_MS = 3_600_000;
+
+const clients: EarthchemClient[] = [];
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: new Date('2026-12-23T12:00:00Z') });
+});
+
+afterEach(() => {
+  for (const client of clients.splice(0)) client.dispose();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+/** A database that holds these samples, and listings of it. Any material unless the filters say. */
+function setUp(database: DatabaseId, holds: NamedSamples) {
+  const { sent } = installNamedSamples(holds);
+  const client = createEarthchemClient(database);
+  clients.push(client);
+  const scans = createScanService(client, createVocabularyService(client));
+  const service = createSampleService(client, scans);
+  const run = (filters: Partial<ResolvedQuery>) =>
+    finish(() =>
+      service.list(
+        query({ database, material: { kind: 'any', given: [], nodes: [] }, ...filters }),
+        makeCall(),
+      ),
+    );
+  return {
+    sent,
+    /** The requests for analyses among those sent. */
+    searches: () =>
+      sent().flatMap(([route, sending]) => (route === '/search/results' ? [sending] : [])),
+    async list(filters: Partial<ResolvedQuery>): Promise<SampleListing> {
+      const { error, value } = await run(filters);
+      if (!value) throw error;
+      return value;
+    },
+    async refusal(filters: Partial<ResolvedQuery>): Promise<McpError> {
+      const { error } = await run(filters);
+      if (error instanceof McpError) return error;
+      throw error ?? new Error('The query was not refused.');
+    },
+  };
+}
+
+const RIDGE = { features: [term('MAR', ['SPREADING_CENTER', 'MID-ATLANTIC RIDGE'])] };
+const RIDGE_SENT = { geoFeatures: 'SPREADING_CENTER::[MID-ATLANTIC RIDGE]' };
+const LUNAR = { sample_types: [term('basalt', ['LUNAR', 'BASALT', 'OLIVINE BASALT'])] };
+const LUNAR_SENT = { taxons: 'LUNAR::[BASALT::[OLIVINE BASALT]]' };
+const MGO = [variable('MgO')];
+
+const thirteenTwo = (): NamedSamples => ({
+  locations: recorded('petdb-locations-samples-13-2').data,
+  lookup: recorded('petdb-samples-lookup-13-2').data,
+});
+const alv5 = (): NamedSamples => ({
+  locations: recorded('petdb-locations-samples-alv-5').data,
+  lookup: recorded('petdb-samples-lookup-alv-5').data,
+});
+const ALV_NAMES = 'ALV-519-4-1||ALV-521-1||ALV-524-2-1C||ALV-526-6';
+
+const ids = ({ samples }: SampleListing) => samples.map(({ id }) => id);
+
+/** The samples named `13-2`, by the values the listing gives them. */
+const NINE_PARENTS = [
+  'DAR0033-013',
+  'KOPCANA-JK',
+  'AII0107-7-013',
+  'CYA1982-013-002',
+  'WASRNDB-013',
+  'MOA8712-013',
+  'KAK820316-013',
+  'PETDB-3267-SUKULU',
+  'OLDUVAI-13-2',
+];
+
+describe('a name alone in PetDB', () => {
+  it('with 200 names is the lookup and the listing of all that can be sent', async () => {
+    const { list, sent } = setUp('petdb', thirteenTwo());
+    const listing = await list({ sampleName: '13-2' });
+    expect(listing).toMatchObject({
+      source: 'lookup',
+      coverage: { exact: true },
+      publications: [],
+      readAt: '2026-12-23T12:00:00.000Z',
+    });
+    // 183 samples have the 177 names without a comma, and 23 names have one.
+    expect(listing.samples).toHaveLength(206);
+    const [hyphen, enDash, locations, ...more] = sent();
+    expect(hyphen).toEqual(['/samples/lookup', { q: '13-2' }]);
+    expect(enDash).toEqual(['/samples/lookup', { q: '13\u20132' }]);
+    expect(locations?.[0]).toBe('/locations/samples');
+    expect(locations?.[1]?.sampleNames?.split('||')).toHaveLength(177);
+    expect(locations?.[1]?.sampleNames).not.toContain(',');
+    expect(more).toEqual([]);
+  });
+
+  it('lists every sample with that very name first, with its place and its own values', async () => {
+    const { list } = setUp('petdb', thirteenTwo());
+    const { samples } = await list({ sampleName: '13-2' });
+    expect(samples.slice(0, 9).map(({ parent }) => parent)).toEqual(NINE_PARENTS);
+    expect(samples.slice(0, 9).every(({ names }) => names.includes('13-2'))).toBe(true);
+    // The lookup gives it all 226 values of the name.
+    expect(samples[7]).toEqual({
+      database: 'petdb',
+      id: '7b0cb095733eb36adc06adf4db80448b',
+      latitude: 0.628056,
+      longitude: 34.158889,
+      names: ['13-2'],
+      parent: 'PETDB-3267-SUKULU',
+      valueCount: 5,
+    });
+    // One sample is on record under two names.
+    expect(samples[0]?.names.toSorted()).toEqual(['13-2', 'CD33/13-2']);
+    const others = samples.slice(9);
+    expect(others).toEqual(
+      others.toSorted(
+        (a, b) => b.valueCount - a.valueCount || ((a.id ?? '') < (b.id ?? '') ? -1 : 1),
+      ),
+    );
+    // A name with a comma is listed as the lookup has it, without a place.
+    const core = others.find(({ names }) => names.includes('157-953C-93R-5, 13-27'));
+    expect(core).toMatchObject({ valueCount: 337 });
+    expect(core).not.toHaveProperty('latitude');
+  });
+
+  it('with 201 names looks for the samples of the equal name only, and says so', async () => {
+    const holds = thirteenTwo();
+    const { list, sent } = setUp('petdb', {
+      ...holds,
+      lookup: [...(holds.lookup ?? []), lookupEntry('X13-2', 'made-up', 3)],
+    });
+    const listing = await list({ sampleName: '13-2' });
+    expect(listing.coverage).toEqual({ exact: false, reason: 'shared_names' });
+    expect(sent()).toEqual([
+      ['/samples/lookup', { q: '13-2' }],
+      ['/samples/lookup', { q: '13\u20132' }],
+      ['/locations/samples', { sampleNames: '13-2' }],
+    ]);
+    expect(listing.samples.slice(0, 9).map(({ parent }) => parent)).toEqual(NINE_PARENTS);
+    expect(ids(listing)).toContain('made-up');
+  });
+
+  it('with 201 names and none equal asks for no listing', async () => {
+    const { list, sent } = setUp('petdb', { lookup: lookupEntries(201, 'core-') });
+    const listing = await list({ sampleName: 'core' });
+    expect(listing.samples).toHaveLength(201);
+    expect(listing.coverage).toEqual({ exact: false, reason: 'shared_names' });
+    expect(sent()).toEqual([['/samples/lookup', { q: 'core' }]]);
+  });
+
+  it('that nothing has is one lookup, with or without filters', async () => {
+    const { list, sent } = setUp('petdb', thirteenTwo());
+    const empty = { source: 'lookup', samples: [], coverage: { exact: true } };
+    expect(await list({ sampleName: 'zzqxno' })).toMatchObject(empty);
+    expect(await list({ sampleName: 'zzqxno', terms: RIDGE })).toMatchObject(empty);
+    expect(sent()).toEqual([
+      ['/samples/lookup', { q: 'zzqxno' }],
+      ['/samples/lookup', { q: 'zzqxno' }],
+    ]);
+  });
+
+  it('keeps a sample without coordinates, with the values that its namesakes leave', async () => {
+    const { list } = setUp('petdb', {
+      lookup: [lookupEntry('X-1', 'unplaced', 30, 'HAUL-1')],
+      locations: [
+        locationEntry('HAUL-2', [{ id: 'b', name: 'X-1', values: 12 }]),
+        locationEntry('HAUL-3', [{ id: 'c', name: 'X-1', values: 10 }]),
+      ],
+    });
+    const { samples } = await list({ sampleName: 'X-1' });
+    expect(samples.map(({ id, valueCount }) => [id, valueCount])).toEqual([
+      ['b', 12],
+      ['c', 10],
+      ['unplaced', 8],
+    ]);
+    expect(samples[2]).toEqual({
+      database: 'petdb',
+      id: 'unplaced',
+      names: ['X-1'],
+      parent: 'HAUL-1',
+      valueCount: 8,
+    });
+  });
+
+  it('that equals a recorded one but for its dash lists that sample', async () => {
+    const { list } = setUp('petdb', {
+      lookup: ['petdb-samples-lookup-endash', 'petdb-samples-lookup-alv'].flatMap(
+        (name) => recorded(name).data,
+      ),
+    });
+    expect(ids(await list({ sampleName: '1801-5' }))).toContain('fdea35086b1cb85703eec6e735c8660c');
+  });
+
+  it('lists every name that holds it, however each is written, and no entry twice', async () => {
+    const names = ['7-1 A', '7-1  A2', '7\u20131 A3', '7\u20131\tA4', '7-1 A 7\u20131 A5', '7-1B'];
+    const { list, sent } = setUp('petdb', {
+      lookup: names.map((name, index) => lookupEntry(name, hexId(index), index + 1)),
+    });
+    const { samples } = await list({ sampleName: '7-1 A' });
+    expect(samples.map((sample) => [sample.names[0], sample.valueCount])).toEqual([
+      ['7-1 A', 1],
+      ['7-1 A 7\u20131 A5', 5],
+      ['7\u20131\tA4', 4],
+      ['7\u20131 A3', 3],
+      ['7-1  A2', 2],
+    ]);
+    expect(sent().filter(([route]) => route === '/samples/lookup')).toHaveLength(4);
+  });
+});
+
+describe('filters alone', () => {
+  it('are one location listing in PetDB', async () => {
+    const { list, sent } = setUp('petdb', {
+      locations: recorded('petdb-locations-samples-axial').data,
+    });
+    const listing = await list({ terms: RIDGE });
+    expect(listing).toMatchObject({
+      source: 'listing',
+      coverage: { exact: true },
+      publications: [],
+    });
+    expect(listing.samples).toHaveLength(205);
+    const { samples } = listing;
+    expect(samples).toEqual(
+      samples.toSorted(
+        (a, b) => b.valueCount - a.valueCount || ((a.id ?? '') < (b.id ?? '') ? -1 : 1),
+      ),
+    );
+    expect(sent()).toEqual([['/locations/samples', RIDGE_SENT]]);
+  });
+
+  it('are a scan in Astromat, reduced to samples', async () => {
+    const { list, sent } = setUp('astromat', {
+      analyses: recorded('astromat-search-apollo-15555-whole-rock').data,
+    });
+    const listing = await list({ terms: LUNAR });
+    expect(listing).toMatchObject({ source: 'scan', coverage: { exact: true } });
+    // 26 analyses in 17 papers, with 373 values. Nine call the sample 15555, and four splits two each.
+    expect(listing.samples).toMatchObject([
+      {
+        id: 'QNKEkXQBpybrwNsBFdy-',
+        parent: '15555',
+        type: 'LUNAR > BASALT > OLIVINE BASALT',
+        valueCount: 373,
+      },
+    ]);
+    expect(listing.samples[0]?.names.slice(0, 5)).toEqual([
+      '15555',
+      '15555,27',
+      '15555,806',
+      '15555,807',
+      '15555,950',
+    ]);
+    expect(listing.publications).toHaveLength(17);
+    expect(
+      listing.publications.slice(0, 2).map((use) => [use.publication.citationNumber, use.analyses]),
+    ).toEqual([
+      [112, 4],
+      [549, 4],
+    ]);
+    expect(sent()).toEqual([['/vocabularies/variables'], ['/search/results', LUNAR_SENT]]);
+  });
+
+  it('count the values of the variables asked for', async () => {
+    const analyses = [namedAnalysis('A', 'id-a', 1), namedAnalysis('B', 'id-b', 1)].map(
+      (record, index) => ({
+        ...record,
+        variables: [
+          ...(record.variables as unknown[]),
+          { variableGroup: 'TE', variable: 'Ni', value: String(index), unit: 'ppm' },
+        ],
+      }),
+    );
+    const { list, searches } = setUp('astromat', { analyses });
+    const { samples } = await list({ terms: LUNAR, variables: MGO });
+    expect(samples.map(({ id, valueCount }) => [id, valueCount])).toEqual([
+      ['id-a', 1],
+      ['id-b', 1],
+    ]);
+    expect(searches()).toEqual([{ ...LUNAR_SENT, variables: 'MAJ::[MgO]' }]);
+  });
+
+  it.each([
+    ['a range of years', { years: { from: 1970, to: 1980 } }, [RIDGE_SENT]],
+    ['a variable in brackets', { variables: [variable('VES[MODE]', 'MODE')] }, [RIDGE_SENT]],
+    [
+      'a paper with two citation numbers',
+      {
+        publications: [
+          { citationNumber: 362, input: 'x' },
+          { citationNumber: 501, input: 'x' },
+        ],
+      },
+      [
+        { ...RIDGE_SENT, citation: 'citationNum::362' },
+        { ...RIDGE_SENT, citation: 'citationNum::501' },
+      ],
+    ],
+  ] as const)('are a scan in PetDB with %s', async (_, filters, requests) => {
+    const { list, searches, sent } = setUp('petdb', {});
+    expect((await list({ terms: RIDGE, ...filters })).source).toBe('scan');
+    expect(searches()).toEqual(requests);
+    expect(sent().some(([route]) => route === '/locations/samples')).toBe(false);
+  });
+
+  it.each(['petdb', 'astromat'] as const)(
+    'of %s fail as too broad above 20,000 analyses, after one request',
+    async (database) => {
+      const { refusal, searches } = setUp(database, {
+        // A full first page, since a shorter one is the last whatever the count says.
+        analyses: rawRecords(2_000),
+        count: () => 30_000,
+      });
+      const error = await refusal({ terms: RIDGE, years: { from: 1970, to: 1980 } });
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data).toMatchObject({
+        reason: 'too_broad',
+        matching_approx: 30_000,
+        limit: 20_000,
+      });
+      // The listing has no such input.
+      expect(error.message).not.toContain('max_analyses');
+      expect(searches()).toHaveLength(1);
+    },
+  );
+});
+
+describe('a name with filters in PetDB', () => {
+  it.each([
+    ['a place', { terms: RIDGE }, RIDGE_SENT],
+    ['a variable', { variables: MGO }, { variables: 'MAJ::[MgO]' }],
+    ['one year', { years: { from: 1979, to: 1979 } }, { publicationYears: '1979' }],
+  ] as const)('goes with %s to the listing', async (_, filters, parameters) => {
+    const { list, sent } = setUp('petdb', alv5());
+    const listing = await list({ sampleName: 'ALV-5', ...filters });
+    expect(listing).toMatchObject({ source: 'listing', coverage: { exact: true } });
+    expect(listing.samples).toHaveLength(4);
+    expect(sent()).toEqual([
+      ['/samples/lookup', { q: 'ALV-5' }],
+      ['/samples/lookup', { q: 'ALV\u20135' }],
+      ['/locations/samples', { ...parameters, sampleNames: ALV_NAMES }],
+    ]);
+  });
+
+  it('reads the samples of up to five by ID for a range of years', async () => {
+    const holds = alv5();
+    const analyses = (holds.lookup ?? []).map(({ name, sampleId }, index) =>
+      namedAnalysis(String(name), String(sampleId), 1, {
+        citationNum: index,
+        citationPublicationYear: 1_970 + 5 * index,
+      }),
+    );
+    const { list, searches } = setUp('petdb', { ...holds, analyses });
+    const listing = await list({ sampleName: 'ALV-5', years: { from: 1_974, to: 1_981 } });
+    expect(listing.source).toBe('scan');
+    expect(listing.samples.map(({ names }) => names)).toEqual([['ALV-524-2-1C'], ['ALV-521-1']]);
+    expect(listing.publications.map((use) => use.publication.citationNumber)).toEqual([1, 2]);
+    expect(
+      searches()
+        .map((sending) => sending?.sample)
+        .toSorted(),
+    ).toEqual((holds.lookup ?? []).map(({ sampleId }) => `id::${sampleId}`).toSorted());
+  });
+
+  it('of more samples beside years alone is ambiguous, before any analysis is read', async () => {
+    const { refusal, searches } = setUp('petdb', thirteenTwo());
+    const error = await refusal({ sampleName: '13-2', years: { from: 1_970, to: 1_981 } });
+    expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+    expect(error.data).toMatchObject({ reason: 'ambiguous_term', field: 'name', input: '13-2' });
+    expect(error.data?.candidates).toHaveLength(10);
+    expect(error.message).toContain('206 samples');
+    expect(searches()).toEqual([]);
+  });
+
+  it('that holds a comma, or is one of 201, leaves the listing to the other filters', async () => {
+    const other = locationEntry('ELSEWHERE', [{ id: 'other', name: 'Z-1' }]);
+    const comma = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-comma').data,
+      locations: [
+        locationEntry('ODP0206-1256D', [
+          { id: '6737717bc7ac0cb57cbedb3148ee781f', name: '206-1256D-23R-2,15\u201319' },
+        ]),
+        other,
+      ],
+    });
+    expect(ids(await comma.list({ sampleName: '1256D-23R', terms: RIDGE }))).toEqual([
+      '6737717bc7ac0cb57cbedb3148ee781f',
+    ]);
+    expect(comma.sent().at(-1)).toEqual(['/locations/samples', RIDGE_SENT]);
+    vi.unstubAllGlobals();
+
+    const many = setUp('petdb', {
+      lookup: lookupEntries(201, 'core-'),
+      locations: [
+        locationEntry('P', [
+          { id: hexId(5), name: 'another name of core-4' },
+          { id: hexId(6), name: 'Q-1' },
+          { id: 'unseen', name: 'CORE 900' },
+        ]),
+        other,
+      ],
+    });
+    const listing = await many.list({ sampleName: 'core', terms: RIDGE });
+    // The first two by the ID the lookup gave, the third by its own name.
+    expect(ids(listing).toSorted()).toEqual([hexId(5), hexId(6), 'unseen'].toSorted());
+    expect(many.sent()).toEqual([
+      ['/samples/lookup', { q: 'core' }],
+      ['/locations/samples', RIDGE_SENT],
+    ]);
+  });
+});
+
+describe('a name in Astromat', () => {
+  const several = (): NamedSamples => ({
+    analyses: recorded('astromat-search-apollo-15555-whole-rock').data,
+    lookup: recorded('astromat-samples-lookup-several').data,
+  });
+
+  it('alone is one lookup, whose entry gives two names of one sample', async () => {
+    const { list, sent } = setUp('astromat', several());
+    const listing = await list({ sampleName: '15555' });
+    expect(listing).toMatchObject({ source: 'lookup', coverage: { exact: true } });
+    expect(listing.samples).toEqual([
+      {
+        database: 'astromat',
+        id: 'QNKEkXQBpybrwNsBFdy-',
+        names: ['15555', '15555,209_01'],
+        valueCount: 5_176,
+      },
+    ]);
+    expect(sent()).toEqual([['/samples/lookup', { q: '15555' }]]);
+  });
+
+  it('stays exact with more than 200 names, since a name goes with one sample', async () => {
+    const { list } = setUp('astromat', { lookup: lookupEntries(201, 'NWA ') });
+    expect((await list({ sampleName: 'nwa' })).coverage).toEqual({ exact: true });
+  });
+
+  it('of five samples is scanned by ID, and of six is ambiguous beside a variable', async () => {
+    const five = setUp('astromat', several());
+    const listing = await five.list({ sampleName: '1555', variables: MGO });
+    expect(ids(listing)).toEqual(['QNKEkXQBpybrwNsBFdy-']);
+    expect(five.searches()).toHaveLength(5);
+    expect(five.searches().every((sending) => sending?.sample?.startsWith('id::'))).toBe(true);
+    vi.unstubAllGlobals();
+
+    const sixth = lookupEntry('A1555', 'made-up', 2);
+    const six = setUp('astromat', { ...several(), lookup: [...(several().lookup ?? []), sixth] });
+    const error = await six.refusal({ sampleName: '1555', variables: MGO });
+    expect(error.data).toMatchObject({ reason: 'ambiguous_term', field: 'name' });
+    expect(error.data?.candidates).toHaveLength(6);
+    // Rock is three subtypes here, and still most of the database.
+    const nodes = ['WHOLE ROCK', 'GLASS', 'SOIL'].map((name) => node(['rock', name]));
+    const material = { kind: 'rock', given: [], nodes } as const;
+    expect((await six.refusal({ sampleName: '1555', material })).data).toMatchObject({
+      reason: 'ambiguous_term',
+      field: 'name',
+    });
+    expect(six.searches()).toEqual([]);
+
+    // With a filter that narrows, the scan is of the filter.
+    expect(ids(await six.list({ sampleName: '1555', terms: LUNAR }))).toEqual([
+      'QNKEkXQBpybrwNsBFdy-',
+    ]);
+    expect(six.searches()).toEqual([LUNAR_SENT]);
+  });
+
+  it('finds a split that only the analyses have, under a filter that narrows', async () => {
+    const { list, searches } = setUp('astromat', {
+      ...several(),
+      analyses: [...(several().analyses ?? []), ...recorded('astromat-search-rock-ci').data],
+    });
+    const { samples } = await list({ sampleName: '15555,950', terms: LUNAR });
+    expect(samples).toHaveLength(1);
+    expect(samples[0]?.names).toContain('15555,950');
+    expect(searches()).toEqual([LUNAR_SENT]);
+  });
+
+  it('that nothing has is empty beside a variable, with nothing scanned', async () => {
+    const { list, searches } = setUp('astromat', several());
+    expect(await list({ sampleName: 'zzqxno', variables: MGO })).toMatchObject({
+      source: 'lookup',
+      samples: [],
+    });
+    expect(searches()).toEqual([]);
+  });
+});
+
+describe('a listing at the limit of its request', () => {
+  it.each(['petdb', 'astromat'] as const)(
+    'is not exact when the lookup of %s gives 5,000 entries, whatever else is true',
+    async (database) => {
+      // On PetDB there are too many names for the listing too. Samples are missing, which says more.
+      const { list } = setUp(database, { lookup: lookupEntries(5_001, 'core-') });
+      expect((await list({ sampleName: 'core' })).coverage).toEqual({
+        exact: false,
+        limit: 5_000,
+        reason: 'limit',
+      });
+    },
+  );
+
+  const samples = (count: number, name: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => ({ id: hexId(index), name: name(index) }));
+
+  it.each([
+    [
+      '9,999 parents',
+      () => samples(9_999, (index) => `S${index}`).map((one) => locationEntry(one.id, [one])),
+    ],
+    [
+      '9,999 samples of one parent',
+      () => [
+        locationEntry(
+          'P',
+          samples(9_999, (index) => `S${index}`),
+        ),
+      ],
+    ],
+  ])('is not exact with %s', async (_, locations) => {
+    const { list } = setUp('petdb', { locations: locations() });
+    const listing = await list({ terms: RIDGE });
+    expect(listing.coverage).toEqual({ exact: false, limit: 9_999, reason: 'limit' });
+    expect(listing.samples).toHaveLength(9_999);
+  });
+
+  it('is exact with one sample less', async () => {
+    const { list } = setUp('petdb', {
+      locations: [
+        locationEntry(
+          'P',
+          samples(9_998, (index) => `S${index}`),
+        ),
+      ],
+    });
+    expect((await list({ terms: RIDGE })).coverage).toEqual({ exact: true });
+  });
+
+  it('is not exact for a name alone that so many samples have', async () => {
+    const { list } = setUp('petdb', {
+      lookup: [lookupEntry('S-1', hexId(0), 9_999)],
+      locations: [
+        locationEntry(
+          'P',
+          samples(9_999, () => 'S-1'),
+        ),
+      ],
+    });
+    expect((await list({ sampleName: 'S-1' })).coverage).toEqual({
+      exact: false,
+      limit: 9_999,
+      reason: 'limit',
+    });
+  });
+});
+
+describe('an area', () => {
+  // One degree of a great circle on a sphere of radius 6,371.0088 km is 111.195 km.
+  const around = [
+    locationEntry('P', [
+      { id: 'far', name: 'S-1', position: [0, 1.5], values: 90 },
+      { id: 'one', name: 'S-2', position: [0, 1], values: 1 },
+      { id: 'here', name: 'S-3', position: [0, 0], values: 5 },
+      { id: 'more-here', name: 'S-4', position: [0, 0], values: 7 },
+      { id: 'nowhere', name: 'S-5', position: null, values: 50 },
+      { name: 'S-6', position: [0.5, 0], values: 2 },
+    ]),
+  ];
+  const near = { kind: 'near', latitude: 0, longitude: 0, radiusKm: 120 } as const;
+
+  it('around a point lists its samples by distance, then values', async () => {
+    const { list } = setUp('petdb', { locations: around });
+    const { samples } = await list({ area: near });
+    expect(samples.map(({ names: [name] }) => name)).toEqual(['S-4', 'S-3', 'S-6', 'S-2']);
+    expect(samples[0]?.distanceKm).toBe(0);
+    expect(samples[2]?.distanceKm).toBeCloseTo(55.598, 3);
+    expect(samples[3]?.distanceKm).toBeCloseTo(111.195, 3);
+    // Recorded without an ID, it is listed without one.
+    expect(samples[2]).not.toHaveProperty('id');
+  });
+
+  it('keeps that order beside a name', async () => {
+    const { list } = setUp('petdb', {
+      locations: around,
+      lookup: [2, 3, 4].map((number) => lookupEntry(`S-${number}`, `id-${number}`)),
+    });
+    const { samples } = await list({ area: near, sampleName: 'S-2' });
+    expect(samples.map(({ names }) => names)).toEqual([['S-2']]);
+    const all = await list({ area: near, sampleName: 'S-' });
+    expect(all.samples.map(({ names: [name] }) => name)).toEqual(['S-4', 'S-3', 'S-2']);
+  });
+
+  it('of a polygon leaves out what only its box holds', async () => {
+    const { list } = setUp('petdb', { locations: around });
+    const points = [
+      [-1, -1],
+      [1, -1],
+      [0, 0.9],
+    ] as const;
+    const { samples } = await list({ area: { kind: 'polygon', points } });
+    expect(samples.map(({ names: [name] }) => name)).toEqual(['S-4', 'S-3']);
+  });
+});
+
+describe('a listing once read', () => {
+  it('is kept for an hour', async () => {
+    const { list, sent } = setUp('petdb', alv5());
+    const first = await list({ terms: RIDGE });
+    await vi.advanceTimersByTimeAsync(HOUR_MS - 60_000);
+    expect(await list({ terms: RIDGE })).toBe(first);
+    expect(sent()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await list({ terms: RIDGE });
+    expect(sent()).toHaveLength(2);
+  });
+
+  it('serves the same query written in another order, and no other query', async () => {
+    const { list, sent } = setUp('petdb', alv5());
+    const places = [term('A', ['OCEAN', 'ATLANTIC']), term('I', ['OCEAN_ISLAND', 'ICELAND'])];
+    const variables = [variable('MgO'), variable('TiO2')];
+    const first = await list({ sampleName: 'ALV-5', terms: { features: places }, variables });
+    const count = sent().length;
+    expect(
+      await list({
+        variables: variables.toReversed(),
+        terms: { features: places.toReversed() },
+        sampleName: 'alv-5',
+      }),
+    ).toBe(first);
+    expect(sent()).toHaveLength(count);
+    await list({ sampleName: 'ALV-52', terms: { features: places }, variables });
+    expect(sent().length).toBeGreaterThan(count);
+  });
+
+  it('makes room at 200,000 samples, the oldest first', async () => {
+    const listings = createListingCache();
+    const loaded: string[] = [];
+    /** A listing of this many samples, none of them read by the cache. */
+    const list = (key: string, count: number) =>
+      listings.get(key, makeCall(), async (): Promise<SampleListing> => {
+        loaded.push(key);
+        const samples = new Array<SampleListing['samples'][number]>(count);
+        return {
+          coverage: { exact: true },
+          publications: [],
+          readAt: '',
+          samples,
+          source: 'listing',
+        };
+      });
+    await list('first', 100_000);
+    await list('second', 100_000);
+    await list('first', 100_000);
+    expect(loaded).toEqual(['first', 'second']);
+    // One sample too many. The second was used longest ago.
+    await list('third', 1);
+    await list('first', 100_000);
+    expect(loaded).toEqual(['first', 'second', 'third']);
+    await list('second', 100_000);
+    expect(loaded).toEqual(['first', 'second', 'third', 'second']);
+  });
+});

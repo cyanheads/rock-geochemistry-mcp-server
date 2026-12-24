@@ -1,0 +1,112 @@
+/**
+ * @fileoverview The forms names are compared in. Callers type and paste names with other quotes,
+ * dashes, digits, and accents than the databases use, so both sides of a comparison are folded alike.
+ * A folded name is for comparing only: requests carry the database's own spelling.
+ * @module services/vocabulary/name-folding
+ */
+
+/** The spacing acute is here because compatibility folding would split it into a space and an accent. */
+const APOSTROPHES = /[\u0060\u00b4\u02b9\u02bb\u02bc\u2018-\u201b\u2032]/g;
+const QUOTATION_MARKS = /[\u00ab\u00bb\u201c-\u201f\u2033]/g;
+const DASHES = /[\u2010-\u2015\u2212]/g;
+const SLASHES = /[\u2044\u2215]/g;
+/** Soft hyphens, zero-width characters, and direction marks, which come along when text is copied. */
+const INVISIBLE = /\u00ad|\u200b|\u200c|\u200d|\u200e|\u200f|\u2060|\ufeff/g;
+
+/** Letters that Unicode doesn't take apart into a base letter and an accent. */
+const PLAIN_LETTERS = new Map([
+  ['ß', 'ss'],
+  ['æ', 'ae'],
+  ['ð', 'd'],
+  ['ø', 'o'],
+  ['đ', 'd'],
+  ['ı', 'i'],
+  ['ł', 'l'],
+  ['œ', 'oe'],
+]);
+
+/** A recorded name for display: single spaces, none at the ends, and the rest as recorded. */
+export function tidySpaces(name: string): string {
+  return name.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Text with one form for each character people write in several: straight quotes, a hyphen for every
+ * dash, digits for subscripts and superscripts, composed accents, and single spaces, trimmed. Case,
+ * accents, and punctuation stay.
+ */
+export function plainText(text: string): string {
+  return tidySpaces(
+    text
+      .replace(APOSTROPHES, "'")
+      .replace(QUOTATION_MARKS, '"')
+      .normalize('NFKC')
+      .replace(INVISIBLE, '')
+      .replace(DASHES, '-')
+      .replace(SLASHES, '/'),
+  );
+}
+
+/** Names with the same exact form are one name. It is {@link plainText} without case. */
+export function exactForm(name: string): string {
+  return plainText(name).toLowerCase();
+}
+
+/** The exact form without accents. Punctuation and spaces stay. */
+export function unaccented(name: string): string {
+  return exactForm(name)
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/[ßæðøđıłœ]/g, (letter) => PLAIN_LETTERS.get(letter) ?? letter);
+}
+
+/** `basalts` and `gneisses` without their endings. `gneiss`, `Os`, and `H3s` stay as they are. */
+function singular(word: string): string {
+  return word.replace(/(?<=ss)es$|(?<=\p{L}{2})(?<!s)s$/u, '');
+}
+
+function letterRuns(name: string): string[] {
+  return unaccented(name).match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/** Letters and digits only, without accents. */
+export function bareForm(name: string): string {
+  return letterRuns(name).join('');
+}
+
+/** The bare form without a final plural `s`. Empty for a name without letters or digits. */
+export function looseForm(name: string): string {
+  const runs = letterRuns(name);
+  return [...runs.slice(0, -1), ...runs.slice(-1).map(singular)].join('');
+}
+
+/** Words between spaces, singular, with the punctuation inside them: `H3.4`, `mid-atlantic`. */
+export function spacedWords(name: string): string[] {
+  return unaccented(name)
+    .split(' ')
+    .map((word) => singular(word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')))
+    .filter(Boolean);
+}
+
+/** Words between spaces and punctuation, singular: `mid`, `atlantic`. */
+export function plainWords(name: string): string[] {
+  return letterRuns(name).map(singular);
+}
+
+/** Fewest single-character insertions, deletions, and replacements that turn one text into the other. */
+export function editDistance(from: string, to: string): number {
+  let distance = to.length;
+  let row = Array.from({ length: to.length + 1 }, (_, column) => column);
+  for (const [index, letter] of [...from].entries()) {
+    let diagonal = index;
+    distance = index + 1;
+    row = row.map((above, column) => {
+      if (column === 0) return distance;
+      const replaced = diagonal + (letter === to.charAt(column - 1) ? 0 : 1);
+      distance = Math.min(above + 1, distance + 1, replaced);
+      diagonal = above;
+      return distance;
+    });
+  }
+  return distance;
+}

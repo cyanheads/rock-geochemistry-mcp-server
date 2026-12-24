@@ -1,0 +1,252 @@
+/**
+ * @fileoverview Variables side by side: one row per sample or per analysis, what a reprint adds to the
+ * row of its original, and the order and totals of the table. Values are made up.
+ * @module tests/services/measurements/sample-rows
+ */
+
+import { describe, expect, it } from 'vitest';
+import { attributeValues } from '@/services/measurements/counted-values.js';
+import { buildSampleTable, type SampleTable } from '@/services/measurements/sample-rows.js';
+import type { AnalysisSample, Measurement, ReducedAnalysis } from '@/services/types.js';
+import { analysis, measurement, variable } from '../../helpers/builders.js';
+
+function analysed(
+  id: string,
+  sampleId: string,
+  measurements: readonly Measurement[],
+  {
+    sample,
+    ...others
+  }: Partial<Omit<ReducedAnalysis, 'sample'>> & {
+    readonly sample?: Partial<AnalysisSample>;
+  } = {},
+): ReducedAnalysis {
+  const base = analysis(sampleId).sample;
+  return analysis(id, {
+    measurements,
+    publication: { citationNumber: 1, code: 'P1' },
+    ...others,
+    sample: { ...base, id: sampleId, key: `petdb:${sampleId}`, ...sample },
+  });
+}
+
+const VARIABLES = ['MgO', 'Sr87_Sr86', 'E_Nd'].map((code) => variable(code));
+
+function table(
+  analyses: readonly ReducedAnalysis[],
+  options: Partial<Parameters<typeof buildSampleTable>[1]> = {},
+): SampleTable {
+  return buildSampleTable(analyses, {
+    per: 'sample',
+    requireAll: false,
+    variables: VARIABLES,
+    ...options,
+  });
+}
+
+/** Each row's values by variable. */
+const valuesOf = ({ rows }: SampleTable) =>
+  rows.map(({ values }) => Object.fromEntries(values.map((row) => [row.variable, row.value])));
+
+const mgo = (value: number, overrides = {}) => measurement('MgO', value, overrides);
+const strontium = (value: number, overrides = {}) =>
+  measurement('Sr87_Sr86', value, { unit: 'unitless', ...overrides });
+const neodymium = (value: number, overrides = {}) =>
+  measurement('E_Nd', value, { unit: 'unitless', ...overrides });
+
+describe('a row for each sample', () => {
+  it('joins the medians of separate analyses', () => {
+    const { rows, totalMeasurements } = table([
+      analysed('a', 'A', [mgo(7), mgo(8)]),
+      analysed('b', 'A', [mgo(12)]),
+      analysed('c', 'A', [strontium(0.703)], { publication: { citationNumber: 2, code: 'P2' } }),
+    ]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      per: 'sample',
+      sampleKey: 'petdb:A',
+      sampleId: 'A',
+      nAnalyses: 3,
+      nPublications: 2,
+      values: [
+        { variable: 'MgO', unit: 'wt%', value: 8, n: 3, min: 7, max: 12 },
+        { variable: 'Sr87_Sr86', unit: 'unitless', value: 0.703, n: 1, min: 0.703, max: 0.703 },
+      ],
+    });
+    expect(totalMeasurements).toBe(4);
+  });
+
+  it('keeps substances apart', () => {
+    const { rows, totalSamples } = table([
+      analysed('a', 'A', [mgo(8)]),
+      analysed('b', 'A', [mgo(48)], { substance: 'OLIVINE' }),
+    ]);
+    expect(rows.map(({ substance }) => substance)).toEqual(['OLIVINE', 'rock']);
+    expect(totalSamples).toBe(1);
+  });
+
+  it('has the name most analyses use, and every place and setting', () => {
+    const place = (name: string) => ({ name, type: 'RIFT' });
+    const { rows } = table([
+      analysed('a', 'A', [mgo(1)], { sample: { name: '15555,950', features: [place('X')] } }),
+      analysed('b', 'A', [mgo(2)], {
+        sample: { name: '15555', features: [place('X'), place('Y')], tectonicSettings: ['S'] },
+      }),
+      analysed('c', 'A', [mgo(3)], { sample: { name: '15555', latitude: 1, longitude: 2 } }),
+    ]);
+    expect(rows[0]).toMatchObject({
+      name: '15555',
+      features: [place('X'), place('Y')],
+      tectonicSettings: ['S'],
+      latitude: 1,
+      longitude: 2,
+    });
+  });
+
+  it('leaves a variable without a value out, and never makes it zero', () => {
+    expect(valuesOf(table([analysed('a', 'A', [mgo(0)])]))).toEqual([{ MgO: 0 }]);
+  });
+});
+
+describe('a row for each analysis', () => {
+  it('keeps what was measured together, with the median of unequal repeats', () => {
+    const { rows } = table(
+      [
+        analysed('b', 'A', [mgo(7, { laboratory: 'L1', method: 'EMP' }), mgo(9)], {
+          isAverage: true,
+          recordedMaterial: 'GLASS',
+        }),
+        analysed('a', 'A', [
+          mgo(5, { laboratory: 'L1', method: 'XRF' }),
+          strontium(0.7, { laboratory: 'L2', method: 'TIMS' }),
+        ]),
+      ],
+      { per: 'analysis' },
+    );
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      analysisId: 'a',
+      nAnalyses: 1,
+      laboratory: 'L1 | L2',
+      methods: ['XRF', 'TIMS'],
+    });
+    expect(rows[1]).toMatchObject({
+      analysisId: 'b',
+      isAverage: true,
+      material: 'GLASS',
+      values: [{ variable: 'MgO', value: 8, n: 2, min: 7, max: 9 }],
+    });
+  });
+});
+
+describe('a reprint', () => {
+  const analyses = [
+    analysed('a', 'A', [mgo(11, { method: 'XRF' })]),
+    analysed(
+      'b',
+      'A',
+      [mgo(11, { repeatsAnalysis: 'a' }), strontium(0.699, { laboratory: 'L2', method: 'TIMS' })],
+      { publication: { citationNumber: 2, code: 'P2' }, repeatsAnalysis: 'a' },
+    ),
+  ];
+
+  it.each(['sample', 'analysis'] as const)('adds what its original lacks, per %s', (per) => {
+    const { rows, totalMeasurements } = table(analyses, { per });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ nAnalyses: 1, methods: ['XRF', 'TIMS'] });
+    expect(valuesOf(table(analyses, { per }))).toEqual([{ MgO: 11, Sr87_Sr86: 0.699 }]);
+    expect(rows[0]?.values.map(({ n }) => n)).toEqual([1, 1]);
+    expect(totalMeasurements).toBe(2);
+  });
+
+  it('counts as a paper of the sample for what it adds, and not for what it repeats', () => {
+    expect(table(analyses).rows[0]).toMatchObject({ nAnalyses: 1, nPublications: 2 });
+    const magnesium = table(analyses, { variables: [variable('MgO')] });
+    expect(magnesium.rows[0]).toMatchObject({ nAnalyses: 1, nPublications: 1 });
+  });
+
+  it('gives its value to the analysis of the original', () => {
+    const [row] = table(analyses, { per: 'analysis' }).rows;
+    expect(row).toMatchObject({ analysisId: 'a', publication: { citationNumber: 1 } });
+    const { counted, repeated } = attributeValues(analyses, ['MgO', 'Sr87_Sr86']);
+    expect(
+      counted.map(({ analysis: of, recordedIn }) => [of.analysisId, recordedIn.analysisId]),
+    ).toEqual([
+      ['a', 'a'],
+      ['a', 'b'],
+    ]);
+    expect(repeated.map(({ recordedIn }) => recordedIn.analysisId)).toEqual(['b']);
+  });
+});
+
+describe('the table', () => {
+  const analyses = [
+    analysed('a', 'C', [mgo(1), strontium(0.7), neodymium(8)]),
+    analysed('b', 'B', [mgo(1), strontium(0.7)]),
+    analysed('c', 'B', [neodymium(9)]),
+    analysed('e', 'A', [mgo(1)], { substance: 'OLIVINE' }),
+    analysed('d', 'A', [mgo(2)], { substance: 'OLIVINE' }),
+    analysed('f', 'A', [mgo(3)]),
+  ];
+
+  it('orders rows by variables present, then sample, substance, and analysis', () => {
+    expect(table(analyses).rows.map(({ sampleKey, substance }) => [sampleKey, substance])).toEqual([
+      ['petdb:B', 'rock'],
+      ['petdb:C', 'rock'],
+      ['petdb:A', 'OLIVINE'],
+      ['petdb:A', 'rock'],
+    ]);
+    const ids = (order: readonly ReducedAnalysis[]) =>
+      table(order, { per: 'analysis' }).rows.map((row) => row.per === 'analysis' && row.analysisId);
+    expect(ids(analyses)).toEqual(['a', 'b', 'd', 'e', 'f', 'c']);
+    expect(ids(analyses.toReversed())).toEqual(ids(analyses));
+  });
+
+  it('counts samples by variable, and those with every variable', () => {
+    expect(table(analyses)).toMatchObject({
+      samplesPerVariable: [
+        { variable: 'MgO', unit: 'wt%', samples: 3 },
+        { variable: 'Sr87_Sr86', unit: 'unitless', samples: 2 },
+        { variable: 'E_Nd', unit: 'unitless', samples: 2 },
+      ],
+      samplesWithAll: 2,
+      totalSamples: 3,
+      totalMeasurements: 9,
+    });
+  });
+
+  it('keeps only whole rows when every variable is required, and says how many samples have them', () => {
+    const perSample = table(analyses, { requireAll: true });
+    expect(perSample.rows.map(({ sampleKey }) => sampleKey)).toEqual(['petdb:B', 'petdb:C']);
+    expect(perSample).toMatchObject({ samplesWithAll: 2, totalSamples: 3, totalMeasurements: 6 });
+    // Sample B has all three, in two analyses.
+    const perAnalysis = table(analyses, { per: 'analysis', requireAll: true });
+    expect(perAnalysis.rows).toHaveLength(1);
+    expect(perAnalysis).toMatchObject({ samplesWithAll: 2, totalMeasurements: 3 });
+  });
+
+  it('gives a second unit a column of its own, and counts the variable once', () => {
+    const { rows, samplesPerVariable } = table(
+      [
+        analysed('a', 'A', [mgo(1), mgo(2, { unit: 'mol%' })]),
+        analysed('b', 'B', [mgo(3), strontium(0.7)]),
+      ],
+      { variables: [variable('MgO'), variable('Sr87_Sr86')] },
+    );
+    expect(samplesPerVariable.map(({ unit }) => unit)).toEqual(['wt%', 'mol%', 'unitless']);
+    expect(rows.map(({ sampleKey }) => sampleKey)).toEqual(['petdb:B', 'petdb:A']);
+  });
+
+  it('is empty without values, those set aside included', () => {
+    const unread: Measurement = { ...mgo(0), problem: 'not_a_number', value: null };
+    for (const nothing of [[], [analysed('a', 'A', [unread])]]) {
+      expect(table(nothing)).toEqual({
+        rows: [],
+        samplesPerVariable: [],
+        samplesWithAll: 0,
+        totalMeasurements: 0,
+        totalSamples: 0,
+      });
+    }
+  });
+});

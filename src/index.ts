@@ -4,32 +4,63 @@
  * @module index
  */
 
-import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { createApp, disabledTool } from '@cyanheads/mcp-ts-core';
+import { getServerConfig, hasCanvas } from './config/server-config.js';
+import { buildInstructions } from './mcp-server/instructions.js';
+import { buildSampleTable } from './mcp-server/tools/definitions/build-sample-table.tool.js';
+import { dataframeDescribe } from './mcp-server/tools/definitions/dataframe-describe.tool.js';
+import { dataframeDrop } from './mcp-server/tools/definitions/dataframe-drop.tool.js';
+import { dataframeQuery } from './mcp-server/tools/definitions/dataframe-query.tool.js';
+import { getSamples } from './mcp-server/tools/definitions/get-samples.tool.js';
+import { listTerms } from './mcp-server/tools/definitions/list-terms.tool.js';
+import { searchAnalyses } from './mcp-server/tools/definitions/search-analyses.tool.js';
+import { searchPublications } from './mcp-server/tools/definitions/search-publications.tool.js';
+import { searchSamples } from './mcp-server/tools/definitions/search-samples.tool.js';
+import { summarizeValues } from './mcp-server/tools/definitions/summarize-values.tool.js';
+import { initCanvasBridge } from './services/canvas/canvas-bridge.js';
+import { disposeDatabaseSources, initDatabaseSources } from './services/database-sources.js';
+
+// The framework reads this variable itself, with a default of `none`. Written back, both agree.
+process.env.CANVAS_PROVIDER_TYPE = getServerConfig().canvasProvider;
+
+const noWorkspace = {
+  reason: 'The SQL workspace is turned off in this deployment.',
+  hint: 'CANVAS_PROVIDER_TYPE=duckdb',
+};
+const noDrop = {
+  reason: 'Deleting staged tables is turned off in this deployment. They expire with their canvas.',
+  hint: 'ROCKCHEM_DATAFRAME_DROP_ENABLED=true',
+};
 
 await createApp({
   name: 'rock-geochemistry-mcp-server',
   title: 'rock-geochemistry-mcp-server',
+  description:
+    'Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers.',
+  instructions: buildInstructions({ canvas: hasCanvas() }),
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  sessionMode: 'stateless',
+  skills: 'skills',
+  tools: [
+    summarizeValues,
+    buildSampleTable,
+    searchAnalyses,
+    searchSamples,
+    getSamples,
+    searchPublications,
+    listTerms,
+    ...[dataframeDescribe, dataframeQuery].map((definition) =>
+      hasCanvas() ? definition : disabledTool(definition, noWorkspace),
+    ),
+    hasCanvas() && getServerConfig().dataframeDropEnabled
+      ? dataframeDrop
+      : disabledTool(dataframeDrop, hasCanvas() ? noDrop : noWorkspace),
+  ],
+  setup(core) {
+    initDatabaseSources();
+    initCanvasBridge(core.canvas, core.config.canvas.absoluteCapMs);
+  },
+  teardown() {
+    disposeDatabaseSources();
+  },
 });
