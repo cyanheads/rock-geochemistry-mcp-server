@@ -6,7 +6,6 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import { isUnavailable, MAX_SCAN_ANALYSES, ranOutOfTime } from '../../../services/errors.js';
@@ -32,6 +31,7 @@ import { countLimit, offsetInput } from '../shared/count-limit.js';
 import { databaseInput, readFilters } from '../shared/filters.js';
 import { notices, sampleGuidance } from '../shared/notices.js';
 import {
+  addressLink,
   type Column,
   cell,
   idSpan,
@@ -347,13 +347,17 @@ function placeVariables(analyses: readonly ReducedAnalysis[]): ReadonlyMap<strin
 }
 
 /** One line for each variable, substance, and unit, by the pipeline that the statistics use. */
-function toLines(
+async function toLines(
   { analyses }: ScanResult,
   labels: ReadonlyMap<string, string | undefined>,
-): LineOutput[] {
+  signal: AbortSignal,
+): Promise<LineOutput[]> {
   const places = placeVariables(analyses);
   const placeOf = ({ variable }: LineOutput) => places.get(variable) ?? GROUP_ORDER.size;
-  return summarize(analyses, { per: 'analysis', sampled: false, variables: [...places.keys()] })
+  const variables = [...places.keys()];
+  const values = attributeValues(analyses, variables);
+  const rows = await summarize(values, { per: 'analysis', sampled: false, variables }, signal);
+  return rows
     .map((row): LineOutput => {
       const label = labels.get(row.variable);
       return {
@@ -407,10 +411,11 @@ function toMiss(input: string, miss: Miss, base: ResolvedQuery): ResultOutput {
 /* ------------------------------------------------------------------ */
 
 /** What to know about one sample's measurements. Each notice starts with the input it is about. */
-function sampleNotices(
+async function sampleNotices(
   { input, profile, query, scan, unread }: FoundReading,
   lines: readonly LineOutput[],
-): string[] {
+  signal: AbortSignal,
+): Promise<string[]> {
   const aboutPlace = coordinateNotices([{ latitude: profile.latitude, sampleKey: profile.id }]);
   if (!scan) {
     const why = unread === 'time' ? notices.noTimeToMeasure : notices.tooManyToMeasure;
@@ -419,7 +424,8 @@ function sampleNotices(
   const { analyses, status } = scan;
   const found = new Set(lines.map(({ variable }) => variable));
   const missing = query.variables.map(({ id }) => id).filter((id) => !found.has(id));
-  const facts = describeAnalyses(analyses, [...byVariable(analyses).keys()]);
+  const measured = [...byVariable(analyses).keys()];
+  const facts = await describeAnalyses(attributeValues(analyses, measured), measured, signal);
   return [
     ...aboutPlace,
     ...(missing.length > 0 ? [notices.groupsWithoutValues(missing)] : []),
@@ -510,7 +516,7 @@ function renderProfile(profile: ProfileOutput): string[] {
       '**Identifiers:**',
       identifiers.map(
         ({ type, url, value }) =>
-          `${text(type)}: ${url === undefined ? text(value) : markdownLink(value, url)}`,
+          `${text(type)}: ${text(value)}${url === undefined ? '' : `, ${addressLink(url)}`}`,
       ),
     ),
   ];
@@ -643,12 +649,14 @@ export const getSamples = tool('rockchem_get_samples', {
     );
 
     const nextOffset = offset + limit.value;
-    const read = readings.map((reading) => {
+    const read: { result: ResultOutput; said: readonly string[]; total: number }[] = [];
+    for (const reading of readings) {
       if (reading.miss) {
-        return { result: toMiss(reading.input, reading.miss, base), said: [], total: 0 };
+        read.push({ result: toMiss(reading.input, reading.miss, base), said: [], total: 0 });
+        continue;
       }
       const { profile, scan } = reading;
-      const lines = scan ? toLines(scan, labels) : [];
+      const lines = scan ? await toLines(scan, labels, ctx.signal) : [];
       const result: ResultOutput = {
         input: reading.input,
         found: true,
@@ -657,8 +665,9 @@ export const getSamples = tool('rockchem_get_samples', {
         ...(scan && { total_variables: lines.length, scan: toScan(scan.status) }),
         ...(nextOffset < lines.length && { next_offset: nextOffset }),
       };
-      return { result, said: sampleNotices(reading, lines), total: lines.length };
-    });
+      const said = await sampleNotices(reading, lines, ctx.signal);
+      read.push({ result, said, total: lines.length });
+    }
     const total = Math.max(0, ...read.map((entry) => entry.total));
 
     const said = [

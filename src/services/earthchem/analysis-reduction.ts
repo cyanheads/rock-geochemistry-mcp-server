@@ -1,13 +1,14 @@
 /**
  * @fileoverview Reduces API records to the analyses a page or a scan returns: the fields the tools
- * use, the values that were asked for, and the reprint marks. Pure.
+ * use, the values that were asked for, and the reprint marks. The results depend on the input alone.
  * @module services/earthchem/analysis-reduction
  */
 
 import { isWordedAsAverage } from '../measurements/averages.js';
 import { classifyMaterial, sampleKey, substanceOf } from '../measurements/material.js';
-import { compareText } from '../measurements/order.js';
+import { compareText, getOrAdd } from '../measurements/order.js';
 import { findReprints, type ReprintMark } from '../measurements/reprints.js';
+import { createTurns, type Turns } from '../measurements/turns.js';
 import { mergeEqualRepeats, readMeasurements, withoutPlaceholder } from '../measurements/values.js';
 import { toPublicationRef } from '../publications/publication-index.js';
 import type {
@@ -137,29 +138,25 @@ export function requestedValues(
  * @param analyses - Every analysis that counts, each with all the values of its record, since that is
  * what a reprint is recognized by. Leave none out afterwards: a reprint needs its original in the set.
  * @returns The analyses ordered by ID.
+ * @throws The signal's reason once the call is cancelled.
  */
-export function finishScan(
+export async function finishScan(
   analyses: readonly ReducedAnalysis[],
   variables: readonly ResolvedVariable[],
   nameVariable: VariableNamer,
-): ReducedAnalysis[] {
+  signal?: AbortSignal,
+): Promise<ReducedAnalysis[]> {
   const requested = variables.flatMap(({ code, groups }) =>
     groups.map((group) => nameVariable(group, code)),
   );
-  const marks = findReprints(
-    analyses.map((analysis) => ({
-      ...analysis,
-      measurements: mergeEqualRepeats(analysis.measurements),
-    })),
-    variables.length > 0 ? requested : undefined,
-  );
-  const values = new Map(
-    analyses.map(({ analysisId, measurements }) => [
-      analysisId,
-      mergeEqualRepeats(requestedValues(measurements, variables)),
-    ]),
-  );
-  markRepeatedValues(values, marks, nameVariable);
+  const marks = await findReprints(analyses, variables.length > 0 ? requested : undefined, signal);
+  const turns = createTurns(signal);
+  const values = new Map<string, readonly Measurement[]>();
+  for (const { analysisId, measurements } of analyses) {
+    values.set(analysisId, mergeEqualRepeats(requestedValues(measurements, variables)));
+    if (turns.isOver(measurements.length)) await turns.next();
+  }
+  await markRepeatedValues(values, marks, nameVariable, turns);
   return analyses
     .map((analysis) => {
       const original = marks.get(analysis.analysisId)?.original;
@@ -178,16 +175,23 @@ export function finishScan(
  *
  * @param values - The requested values by analysis ID. Those of the reprints are replaced.
  */
-function markRepeatedValues(
+async function markRepeatedValues(
   values: Map<string, readonly Measurement[]>,
   marks: ReadonlyMap<string, ReprintMark>,
   nameVariable: VariableNamer,
-): void {
-  const held = new Set<string>();
-  const hold = (original: string, { unit, variable }: Measurement) =>
-    JSON.stringify([original, variable, unit]);
+  turns: Turns,
+): Promise<void> {
+  /** Units of the values an original and its reprints hold so far, by original and variable. */
+  const held = new Map<string, Map<string, Set<string>>>();
+  const hold = (original: string, { unit, variable }: Measurement) => {
+    const byVariable = getOrAdd(held, original, () => new Map());
+    getOrAdd(byVariable, variable, () => new Set()).add(unit);
+  };
   for (const { original } of marks.values()) {
-    for (const value of values.get(original) ?? []) held.add(hold(original, value));
+    if (held.has(original)) continue;
+    const own = values.get(original) ?? [];
+    for (const value of own) hold(original, value);
+    if (turns.isOver(own.length)) await turns.next();
   }
   for (const [reprint, { original, repeated }] of marks) {
     const own = values.get(reprint) ?? [];
@@ -197,10 +201,12 @@ function markRepeatedValues(
       // original may hold it in another group only, and then the reprint's value counts.
       const isRepeat =
         repeated.has(comparedAs) &&
-        (comparedAs === value.variable || held.has(hold(original, value)));
+        (comparedAs === value.variable ||
+          held.get(original)?.get(value.variable)?.has(value.unit) === true);
       return isRepeat ? { ...value, repeatsAnalysis: original } : value;
     });
-    for (const value of own) held.add(hold(original, value));
+    for (const value of own) hold(original, value);
     values.set(reprint, marked);
+    if (turns.isOver(own.length)) await turns.next();
   }
 }

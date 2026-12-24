@@ -1,7 +1,17 @@
 /**
- * @fileoverview Orders and counts that come out the same on every run and every machine. Pure.
+ * @fileoverview Orders, counts, and groups that come out the same on every run and every machine. Pure.
  * @module services/measurements/order
  */
+
+/** The entry of a map, made on first use. */
+export function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
+  let entry = map.get(key);
+  if (entry === undefined) {
+    entry = make();
+    map.set(key, entry);
+  }
+  return entry;
+}
 
 /** Distinct texts, in the order first seen. Absent ones are left out. */
 export function distinct(texts: readonly (string | undefined)[]): string[] {

@@ -41,17 +41,18 @@ function analysis(
 }
 
 /** Originals by reprint. */
-function marksOf(
+async function marksOf(
   analyses: readonly ReprintCandidate[],
   requested?: readonly string[],
-): Record<string, string> {
-  const marks = [...findReprints(analyses, requested)];
+): Promise<Record<string, string>> {
+  const marks = [...(await findReprints(analyses, requested))];
   return Object.fromEntries(marks.map(([reprint, { original }]) => [reprint, original]));
 }
 
 /** What a reprint has that its original holds already. */
-function repeatedBy(id: string, analyses: readonly ReprintCandidate[]): string[] {
-  return [...(findReprints(analyses).get(id)?.repeated ?? [])].toSorted();
+async function repeatedBy(id: string, analyses: readonly ReprintCandidate[]): Promise<string[]> {
+  const marks = await findReprints(analyses);
+  return [...(marks.get(id)?.repeated ?? [])].toSorted();
 }
 
 const THREE = { SiO2: '45.1', TiO2: '1.63', MgO: '11.2' };
@@ -70,28 +71,28 @@ const { MnO: _mno, ...NINE } = TEN;
 describe('condition 1: one sample, one substance, and two papers', () => {
   const original = analysis('a', 1, 1972, THREE);
 
-  it('is met by a later paper', () => {
-    expect(marksOf([original, analysis('b', 2, 1973, THREE)])).toEqual({ b: 'a' });
+  it('is met by a later paper', async () => {
+    expect(await marksOf([original, analysis('b', 2, 1973, THREE)])).toEqual({ b: 'a' });
   });
 
   it.each([
     ['the same paper', analysis('b', 1, 1972, THREE)],
     ['another sample', analysis('b', 2, 1973, THREE, { sample: { id: 'T' } })],
     ['another substance', analysis('b', 2, 1973, THREE, { substance: 'OLIVINE' })],
-  ])('is missed by %s', (_what, other) => {
-    expect(marksOf([original, other])).toEqual({});
+  ])('is missed by %s', async (_what, other) => {
+    expect(await marksOf([original, other])).toEqual({});
   });
 
-  it('is missed without a sample ID, since a key made from the paper is no evidence', () => {
+  it('is missed without a sample ID, since a key made from the paper is no evidence', async () => {
     const nameless = [1, 2].map((paper) =>
       analysis(`n${paper}`, paper, 1970 + paper, THREE, { sample: {} }),
     );
-    expect(marksOf(nameless)).toEqual({});
+    expect(await marksOf(nameless)).toEqual({});
   });
 
-  it('is missed by an analysis without a paper', () => {
+  it('is missed by an analysis without a paper', async () => {
     const { publication: _paper, ...without } = analysis('b', 2, 1973, THREE);
-    expect(marksOf([original, without])).toEqual({});
+    expect(await marksOf([original, without])).toEqual({});
   });
 });
 
@@ -113,8 +114,8 @@ describe('condition 2: everything shared agrees', () => {
     ['another unit with more digits', '0.23', ['2340', 'ppm']],
     ['zero', '0', '0'],
     ['a minus sign', '-3.5', '-3.52'],
-  ])('at the smaller number of decimal places: %s', (_what, one, other) => {
-    expect(pair({ X: one }, { X: other })).toEqual({ b: 'a' });
+  ])('at the smaller number of decimal places: %s', async (_what, one, other) => {
+    expect(await pair({ X: one }, { X: other })).toEqual({ b: 'a' });
   });
 
   it.each<[string, Value, Value]>([
@@ -125,36 +126,38 @@ describe('condition 2: everything shared agrees', () => {
     ['another unit disagrees', '0.23', ['2360', 'ppm']],
     ['the sign differs', '3.5', '-3.5'],
     ['a factor of ten', '13', '1.3'],
-  ])('and is missed when %s', (_what, one, other) => {
-    expect(pair({ X: one }, { X: other })).toEqual({});
+  ])('and is missed when %s', async (_what, one, other) => {
+    expect(await pair({ X: one }, { X: other })).toEqual({});
   });
 
-  it('compares a variable within one unit only', () => {
+  it('compares a variable within one unit only', async () => {
     // Read as percent by weight and as percent by moles, the two numbers say nothing of each other.
-    expect(pair({ X: ['5', 'mol%'] }, { X: ['9', 'wt%'] })).toEqual({ b: 'a' });
+    expect(await pair({ X: ['5', 'mol%'] }, { X: ['9', 'wt%'] })).toEqual({ b: 'a' });
   });
 
-  it('allows one difference among ten shared variables', () => {
+  it('allows one difference among ten shared variables', async () => {
     const later = { ...TEN, K2O: '3.0' };
-    expect(marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({
+    expect(await marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({
       b: 'a',
     });
   });
 
-  it('allows none among nine', () => {
+  it('allows none among nine', async () => {
     const later = { ...NINE, K2O: '3.0' };
-    expect(marksOf([analysis('a', 1, 1972, NINE), analysis('b', 2, 1973, later)])).toEqual({});
+    expect(await marksOf([analysis('a', 1, 1972, NINE), analysis('b', 2, 1973, later)])).toEqual(
+      {},
+    );
   });
 
-  it('counts the shared variables, not all of them', () => {
+  it('counts the shared variables, not all of them', async () => {
     // Ten in each, and nine in both.
     const later = { ...NINE, K2O: '3.0', NiO: '0.01' };
-    expect(marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({});
+    expect(await marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({});
   });
 
-  it('allows no second difference, however many are shared', () => {
+  it('allows no second difference, however many are shared', async () => {
     const later = { ...TEN, K2O: '3.0', P2O5: '0.7' };
-    expect(marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({});
+    expect(await marksOf([analysis('a', 1, 1972, TEN), analysis('b', 2, 1973, later)])).toEqual({});
   });
 });
 
@@ -162,18 +165,18 @@ describe('condition 3: more than chance', () => {
   const pair = (one: Record<string, Value>, other: Record<string, Value>) =>
     marksOf([analysis('a', 1, 1972, one), analysis('b', 2, 1973, other)]);
 
-  it('is met by three shared variables, and not by two', () => {
-    expect(pair(THREE, THREE)).toEqual({ b: 'a' });
-    expect(pair({ SiO2: '45.1', MgO: '11.2' }, { SiO2: '45.1', MgO: '11.2' })).toEqual({});
+  it('is met by three shared variables, and not by two', async () => {
+    expect(await pair(THREE, THREE)).toEqual({ b: 'a' });
+    expect(await pair({ SiO2: '45.1', MgO: '11.2' }, { SiO2: '45.1', MgO: '11.2' })).toEqual({});
     // Three variables each, two of them shared.
-    expect(pair(THREE, { SiO2: '45.1', TiO2: '1.63', CaO: '9.4' })).toEqual({});
+    expect(await pair(THREE, { SiO2: '45.1', TiO2: '1.63', CaO: '9.4' })).toEqual({});
   });
 
-  it('is not met by one value that three laboratories could each find', () => {
+  it('is not met by one value that three laboratories could each find', async () => {
     const laboratories = [1, 2, 3].map((paper) =>
       analysis(`l${paper}`, paper, 1970 + paper, { MnO: '0.29' }),
     );
-    expect(marksOf(laboratories)).toEqual({});
+    expect(await marksOf(laboratories)).toEqual({});
   });
 
   it.each<[string, Value, Value]>([
@@ -184,8 +187,8 @@ describe('condition 3: more than chance', () => {
     ['after leading zeros', '0.0012345', '0.0012345'],
     ['with zeros after the point', '10.000', '10.000'],
     ['with an exponent', '1.2345e-4', '1.2345e-4'],
-  ])('is met by five significant digits %s', (_what, one, other) => {
-    expect(pair({ X: one }, { X: other })).toEqual({ b: 'a' });
+  ])('is met by five significant digits %s', async (_what, one, other) => {
+    expect(await pair({ X: one }, { X: other })).toEqual({ b: 'a' });
   });
 
   it.each<[string, Value, Value]>([
@@ -193,72 +196,72 @@ describe('condition 3: more than chance', () => {
     ['one has four', '0.70331', '0.7033'],
     ['the zeros before the first digit are counted', '0.00012', '0.00012'],
     ['the zeros only hold the place of a whole number', '10000', '10000'],
-  ])('is not met when %s', (_what, one, other) => {
-    expect(pair({ X: one }, { X: other })).toEqual({});
+  ])('is not met when %s', async (_what, one, other) => {
+    expect(await pair({ X: one }, { X: other })).toEqual({});
   });
 
-  it('is met by an equal deviation', () => {
+  it('is met by an equal deviation', async () => {
     const value: Value = ['5.1', 'ppm', '0.02'];
-    expect(pair({ La: value }, { La: value })).toEqual({ b: 'a' });
-    expect(pair({ La: value }, { La: ['5.1', 'ppm', '0.03'] })).toEqual({});
-    expect(pair({ La: value }, { La: ['5.1', 'ppm'] })).toEqual({});
+    expect(await pair({ La: value }, { La: value })).toEqual({ b: 'a' });
+    expect(await pair({ La: value }, { La: ['5.1', 'ppm', '0.03'] })).toEqual({});
+    expect(await pair({ La: value }, { La: ['5.1', 'ppm'] })).toEqual({});
   });
 
-  it('is met by a deviation equal on one variable of two, when both agree', () => {
+  it('is met by a deviation equal on one variable of two, when both agree', async () => {
     const one = { La: ['5.1', 'ppm', '0.02'], Ce: ['12.4', 'ppm', '0.1'] } as const;
-    expect(pair(one, { ...one, Ce: ['12.4', 'ppm', '0.5'] })).toEqual({ b: 'a' });
+    expect(await pair(one, { ...one, Ce: ['12.4', 'ppm', '0.5'] })).toEqual({ b: 'a' });
   });
 
-  it('is not met by equal deviations of values that differ', () => {
-    expect(pair({ La: ['5.1', 'ppm', '0.02'] }, { La: ['6.1', 'ppm', '0.02'] })).toEqual({});
+  it('is not met by equal deviations of values that differ', async () => {
+    expect(await pair({ La: ['5.1', 'ppm', '0.02'] }, { La: ['6.1', 'ppm', '0.02'] })).toEqual({});
   });
 
-  it('does not make up for a difference', () => {
+  it('does not make up for a difference', async () => {
     // Five digits in one variable, and another that disagrees.
-    expect(pair({ X: '0.70338', MgO: '11.2' }, { X: '0.70338', MgO: '9.2' })).toEqual({});
+    expect(await pair({ X: '0.70338', MgO: '11.2' }, { X: '0.70338', MgO: '9.2' })).toEqual({});
   });
 });
 
 describe('several analyses of one sample', () => {
-  it('stay apart when one paper printed them alike', () => {
+  it('stay apart when one paper printed them alike', async () => {
     const grains = ['g1', 'g2', 'g3'].map((id) => analysis(id, 1, 1990, TEN));
-    expect(marksOf(grains)).toEqual({});
+    expect(await marksOf(grains)).toEqual({});
   });
 
-  it('each absorb one from each later paper', () => {
+  it('each absorb one from each later paper', async () => {
     const grains = ['g1', 'g2', 'g3'].map((id) => analysis(id, 1, 1990, TEN));
     const reprints = ['r1', 'r2', 'r3', 'r4'].map((id) => analysis(id, 2, 1995, TEN));
     // Three have an original each. The fourth has none left, and counts.
-    expect(marksOf([...grains, ...reprints])).toEqual({ r1: 'g1', r2: 'g2', r3: 'g3' });
+    expect(await marksOf([...grains, ...reprints])).toEqual({ r1: 'g1', r2: 'g2', r3: 'g3' });
   });
 
-  it('absorb one from each of two papers', () => {
+  it('absorb one from each of two papers', async () => {
     const analyses = [
       analysis('a', 1, 1972, TEN),
       analysis('b', 2, 1973, TEN),
       analysis('c', 3, 1974, TEN),
     ];
-    expect(marksOf(analyses)).toEqual({ b: 'a', c: 'a' });
+    expect(await marksOf(analyses)).toEqual({ b: 'a', c: 'a' });
   });
 
-  it('are compared with originals, never with a reprint', () => {
+  it('are compared with originals, never with a reprint', async () => {
     const extra = { La: ['5.1', 'ppm'], Ce: ['12.4', 'ppm'], Nd: ['8.8', 'ppm'] } as const;
     const original = analysis('a', 1, 1972, THREE);
     const reprint = analysis('b', 2, 1973, { ...THREE, ...extra });
     // It repeats the reprint and through it the original.
     const whole = analysis('c', 3, 1974, { ...THREE, ...extra });
-    expect(marksOf([original, reprint, whole])).toEqual({ b: 'a', c: 'a' });
+    expect(await marksOf([original, reprint, whole])).toEqual({ b: 'a', c: 'a' });
     // It shares nothing with the original, so there is no original to repeat.
-    expect(marksOf([original, reprint, analysis('c', 3, 1974, extra)])).toEqual({ b: 'a' });
+    expect(await marksOf([original, reprint, analysis('c', 3, 1974, extra)])).toEqual({ b: 'a' });
   });
 });
 
 describe('the original', () => {
-  it('is the earlier by year, then by paper, then by analysis', () => {
-    expect(marksOf([analysis('a', 1, 1980, THREE), analysis('b', 2, 1972, THREE)])).toEqual({
+  it('is the earlier by year, then by paper, then by analysis', async () => {
+    expect(await marksOf([analysis('a', 1, 1980, THREE), analysis('b', 2, 1972, THREE)])).toEqual({
       a: 'b',
     });
-    expect(marksOf([analysis('a', 7, 1972, THREE), analysis('b', 3, 1972, THREE)])).toEqual({
+    expect(await marksOf([analysis('a', 7, 1972, THREE), analysis('b', 3, 1972, THREE)])).toEqual({
       a: 'b',
     });
     const alike = [
@@ -266,21 +269,23 @@ describe('the original', () => {
       analysis('g1', 1, 1972, THREE),
       analysis('r', 2, 1973, THREE),
     ];
-    expect(marksOf(alike)).toEqual({ r: 'g1' });
+    expect(await marksOf(alike)).toEqual({ r: 'g1' });
   });
 
-  it('has a year, where the other paper has none', () => {
-    expect(marksOf([analysis('a', 1, undefined, THREE), analysis('b', 2, 1972, THREE)])).toEqual({
+  it('has a year, where the other paper has none', async () => {
+    expect(
+      await marksOf([analysis('a', 1, undefined, THREE), analysis('b', 2, 1972, THREE)]),
+    ).toEqual({
       a: 'b',
     });
   });
 
-  it('is the lower number of two papers without a year', () => {
+  it('is the lower number of two papers without a year', async () => {
     const undated = [analysis('a', 5, undefined, THREE), analysis('b', 4, undefined, THREE)];
-    expect(marksOf(undated)).toEqual({ a: 'b' });
+    expect(await marksOf(undated)).toEqual({ a: 'b' });
   });
 
-  it('is the same whatever the order of the input', () => {
+  it('is the same whatever the order of the input', async () => {
     const analyses = [
       analysis('a', 1, 1972, TEN),
       analysis('b', 2, 1973, { ...TEN, Rb: ['0.6', 'ppm'] }),
@@ -290,41 +295,41 @@ describe('the original', () => {
       analysis('f', 5, 1980, { SiO2: '51.0', TiO2: '1.63', MgO: '11.2' }),
     ];
     const expected = { b: 'a', c: 'a', d: 'a' };
-    expect(marksOf(analyses)).toEqual(expected);
-    expect(marksOf(analyses.toReversed())).toEqual(expected);
+    expect(await marksOf(analyses)).toEqual(expected);
+    expect(await marksOf(analyses.toReversed())).toEqual(expected);
     const [first, second, ...others] = analyses;
     if (!first || !second) throw new Error('Six analyses.');
-    expect(marksOf([...others, second, first])).toEqual(expected);
+    expect(await marksOf([...others, second, first])).toEqual(expected);
   });
 });
 
 describe('what a reprint repeats', () => {
-  it('is every variable it shares, also the one that differs', () => {
+  it('is every variable it shares, also the one that differs', async () => {
     const analyses = [
       analysis('a', 1, 1972, TEN),
       analysis('b', 2, 1973, { ...TEN, K2O: '3.0', Rb: ['0.6', 'ppm'] }),
     ];
     // Rubidium is new, so it counts.
-    expect(repeatedBy('b', analyses)).toEqual(Object.keys(TEN).toSorted());
+    expect(await repeatedBy('b', analyses)).toEqual(Object.keys(TEN).toSorted());
   });
 
-  it('is also what an earlier reprint added alike', () => {
+  it('is also what an earlier reprint added alike', async () => {
     const analyses = [
       analysis('a', 1, 1972, THREE),
       analysis('b', 2, 1973, { ...THREE, Rb: ['0.6', 'ppm'] }),
       analysis('c', 3, 1974, { ...THREE, Rb: ['0.61', 'ppm'], Sr: ['90', 'ppm'] }),
     ];
-    expect(repeatedBy('b', analyses)).toEqual(['MgO', 'SiO2', 'TiO2']);
-    expect(repeatedBy('c', analyses)).toEqual(['MgO', 'Rb', 'SiO2', 'TiO2']);
+    expect(await repeatedBy('b', analyses)).toEqual(['MgO', 'SiO2', 'TiO2']);
+    expect(await repeatedBy('c', analyses)).toEqual(['MgO', 'Rb', 'SiO2', 'TiO2']);
   });
 
-  it('is not what an earlier reprint added with another value', () => {
+  it('is not what an earlier reprint added with another value', async () => {
     const analyses = [
       analysis('a', 1, 1972, THREE),
       analysis('b', 2, 1973, { ...THREE, Rb: ['0.6', 'ppm'] }),
       analysis('c', 3, 1974, { ...THREE, Rb: ['0.9', 'ppm'] }),
     ];
-    expect(repeatedBy('c', analyses)).toEqual(['MgO', 'SiO2', 'TiO2']);
+    expect(await repeatedBy('c', analyses)).toEqual(['MgO', 'SiO2', 'TiO2']);
   });
 });
 
@@ -332,20 +337,20 @@ describe('the variables a call asks for', () => {
   const original = analysis('a', 1, 1972, TEN);
   const misprint = analysis('b', 2, 1973, { ...TEN, K2O: '3.0', Rb: ['0.6', 'ppm'] });
 
-  it('leave out no reprint that shares one, whether or not it agrees on it', () => {
-    expect(marksOf([original, misprint], ['MgO'])).toEqual({ b: 'a' });
-    expect(marksOf([original, misprint], ['K2O'])).toEqual({ b: 'a' });
-    expect(marksOf([original, misprint], ['Rb', 'K2O'])).toEqual({ b: 'a' });
+  it('leave out no reprint that shares one, whether or not it agrees on it', async () => {
+    expect(await marksOf([original, misprint], ['MgO'])).toEqual({ b: 'a' });
+    expect(await marksOf([original, misprint], ['K2O'])).toEqual({ b: 'a' });
+    expect(await marksOf([original, misprint], ['Rb', 'K2O'])).toEqual({ b: 'a' });
   });
 
-  it('make a comparison needless when the two share none of them', () => {
-    expect(marksOf([original, misprint], ['Rb'])).toEqual({});
-    expect(marksOf([original, misprint], ['Sr'])).toEqual({});
+  it('make a comparison needless when the two share none of them', async () => {
+    expect(await marksOf([original, misprint], ['Rb'])).toEqual({});
+    expect(await marksOf([original, misprint], ['Sr'])).toEqual({});
   });
 });
 
 describe('values set aside', () => {
-  it('are no evidence for a reprint or against it', () => {
+  it('are no evidence for a reprint or against it', async () => {
     const unread = {
       ...measurement('K2O', 0, { reportedValue: 'nd' }),
       problem: 'not_a_number',
@@ -357,10 +362,13 @@ describe('values set aside', () => {
     });
     const two = { SiO2: '45.1', MgO: '11.2' };
     expect(
-      marksOf([withUnread(analysis('a', 1, 1972, two)), withUnread(analysis('b', 2, 1973, two))]),
+      await marksOf([
+        withUnread(analysis('a', 1, 1972, two)),
+        withUnread(analysis('b', 2, 1973, two)),
+      ]),
     ).toEqual({});
     expect(
-      marksOf([analysis('a', 1, 1972, TEN), withUnread(analysis('b', 2, 1973, THREE))]),
+      await marksOf([analysis('a', 1, 1972, TEN), withUnread(analysis('b', 2, 1973, THREE))]),
     ).toEqual({ b: 'a' });
   });
 });

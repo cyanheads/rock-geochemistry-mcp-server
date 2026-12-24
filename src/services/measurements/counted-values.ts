@@ -20,8 +20,8 @@ export interface AttributedValue {
 }
 
 /** The readable values of some variables. */
-interface AttributedValues {
-  /** Values to use, in the order of the analyses. */
+export interface AttributedValues {
+  /** Values to use, in the order of the analyses, so that those of one record stand together. */
   readonly counted: readonly AttributedValue[];
   /** Values left out because the original, or an earlier reprint of it, holds them. */
   readonly repeated: readonly AttributedValue[];

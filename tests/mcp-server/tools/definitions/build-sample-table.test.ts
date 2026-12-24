@@ -897,7 +897,7 @@ describe('a canvas', () => {
       expectFailure(failure, {
         code: RateLimited,
         reason: 'canvas_capacity_exhausted',
-        hint: 'Pass the canvas_id of an earlier rockchem_build_sample_table call, or try again later.',
+        hint: 'Try again in a few minutes, when canvases that are no longer used make room, or pass the canvas_id of an earlier rockchem_build_sample_table call.',
       });
       expect(failure.data.retryable).toBe(true);
       const { data } = await build({ ...INPUT, canvas_id });

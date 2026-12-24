@@ -16,6 +16,7 @@ import type { DatabaseId, ReducedAnalysis } from '@/services/types.js';
 import { catalogVariables } from '@/services/vocabulary/variable-catalog.js';
 import { analysis, measurement, variable } from '../../helpers/builders.js';
 import { type RawRecord, rawRecords, rawValue } from '../../helpers/fake-database.js';
+import { startOtherWork } from '../../helpers/other-work.js';
 import { recorded } from '../../helpers/recorded.js';
 import { recordedVocabulary } from '../../helpers/vocabularies.js';
 
@@ -488,9 +489,9 @@ function printings(...variables: RawRecord[][]): ReducedAnalysis[] {
 const majors = () => [rawValue('SiO2', 50.1), rawValue('CaO', 11.2), rawValue('MgO', 7.51)];
 
 describe('reprints', () => {
-  it('are recognized by the whole analysis, before it is cut to what was asked for', () => {
+  it('are recognized by the whole analysis, before it is cut to what was asked for', async () => {
     // One shared value of three digits could be chance. The other two variables settle it.
-    const [first, second] = finishScan(
+    const [first, second] = await finishScan(
       printings(majors(), majors()),
       [variable('MgO')],
       namers.petdb,
@@ -503,8 +504,8 @@ describe('reprints', () => {
     expect(first?.measurements.map((value) => value.variable)).toEqual(['MgO']);
   });
 
-  it('are not made of analyses that share one rounded value and nothing else', () => {
-    const analyses = finishScan(
+  it('are not made of analyses that share one rounded value and nothing else', async () => {
+    const analyses = await finishScan(
       printings([rawValue('MgO', 7.51)], [rawValue('MgO', 7.51)]),
       [variable('MgO')],
       namers.petdb,
@@ -512,10 +513,10 @@ describe('reprints', () => {
     expect(analyses.map(({ repeatsAnalysis }) => repeatsAnalysis)).toEqual([undefined, undefined]);
   });
 
-  it('are none where the two share nothing that was asked for', () => {
+  it('are none where the two share nothing that was asked for', async () => {
     // Only analyses that share a requested variable are compared.
     const withNickel = [...majors(), rawValue('Ni', 0.01, 'TE')];
-    const analyses = finishScan(
+    const analyses = await finishScan(
       printings(majors(), withNickel),
       [variable('Ni', 'TE')],
       namers.petdb,
@@ -523,10 +524,10 @@ describe('reprints', () => {
     expect(analyses[1]).not.toHaveProperty('repeatsAnalysis');
   });
 
-  it('count for what their original lacks', () => {
+  it('count for what their original lacks', async () => {
     const withNickel = [...majors(), rawValue('Ni', 0.01, 'TE')];
     const nickel = variable('Ni', 'TE', { groups: ['MAJ', 'TE'] });
-    const [, reprint] = finishScan(
+    const [, reprint] = await finishScan(
       printings(majors(), withNickel),
       [variable('MgO'), nickel],
       namers.petdb,
@@ -547,38 +548,39 @@ describe('reprints', () => {
     const pinned = variable('Ni', 'MAJ', { id: 'MAJ:Ni', input: 'MAJ:Ni' });
     const free = variable('Ni', 'MAJ', { groups: ['MAJ', 'TE'] });
     /** For each printing, its values and whether an earlier printing already gave each. */
-    const told = (requested: typeof pinned) =>
-      finishScan(
+    const told = async (requested: typeof pinned) => {
+      const analyses = await finishScan(
         printings(filed('TE'), filed('MAJ'), filed('MAJ', 'TE')),
         [requested],
         namers.petdb,
-      ).map(({ measurements }) =>
+      );
+      return analyses.map(({ measurements }) =>
         measurements.map(({ group, repeatsAnalysis, variable: id }) =>
           [id, group, repeatsAnalysis === undefined ? 'counts' : 'repeats'].join(' '),
         ),
       );
+    };
 
-    it('count once as one variable', () => {
-      expect(told(free)).toEqual([['Ni TE counts'], ['Ni MAJ repeats'], ['Ni MAJ repeats']]);
+    it('count once as one variable', async () => {
+      expect(await told(free)).toEqual([['Ni TE counts'], ['Ni MAJ repeats'], ['Ni MAJ repeats']]);
     });
 
-    it('count once as the pinned one, at the first printing that has it', () => {
+    it('count once as the pinned one, at the first printing that has it', async () => {
       // The original holds nickel under TE only, so the first reprint is where MAJ:Ni comes from.
-      expect(told(pinned)).toEqual([[], ['MAJ:Ni MAJ counts'], ['MAJ:Ni MAJ repeats']]);
+      expect(await told(pinned)).toEqual([[], ['MAJ:Ni MAJ counts'], ['MAJ:Ni MAJ repeats']]);
     });
   });
 });
 
 describe('a finished scan', () => {
-  it('is in the order of the analysis IDs', () => {
-    const ids = finishScan([analysis('b'), analysis('10'), analysis('a')], [], namers.petdb).map(
-      ({ analysisId }) => analysisId,
-    );
-    expect(ids).toEqual(['10', 'a', 'b']);
+  it('is in the order of the analysis IDs', async () => {
+    const given = [analysis('b'), analysis('10'), analysis('a')];
+    const analyses = await finishScan(given, [], namers.petdb);
+    expect(analyses.map(({ analysisId }) => analysisId)).toEqual(['10', 'a', 'b']);
   });
 
-  it('has equal repeats inside an analysis as one, and unequal ones apart', () => {
-    const [one] = finishScan(
+  it('has equal repeats inside an analysis as one, and unequal ones apart', async () => {
+    const [one] = await finishScan(
       printings([rawValue('Ni', 0.01, 'MAJ'), rawValue('Ni', 0.01, 'TE'), rawValue('Ni', 0.02)]),
       [variable('Ni', 'MAJ', { groups: ['MAJ', 'TE'] })],
       namers.petdb,
@@ -590,13 +592,51 @@ describe('a finished scan', () => {
     ]);
   });
 
-  it('keeps an analysis that holds nothing that was asked for, and its count of values', () => {
-    const [one] = finishScan(printings(majors()), [variable('TiO2')], namers.petdb);
+  it('keeps an analysis that holds nothing that was asked for, and its count of values', async () => {
+    const [one] = await finishScan(printings(majors()), [variable('TiO2')], namers.petdb);
     expect(one).toMatchObject({ measurements: [], valueCount: 3 });
   });
 
-  it('has every variable when none was named', () => {
-    const [one] = finishScan(printings(majors()), [], namers.petdb);
+  it('has every variable when none was named', async () => {
+    const [one] = await finishScan(printings(majors()), [], namers.petdb);
     expect(one?.measurements.map((value) => value.variable)).toEqual(['SiO2', 'CaO', 'MgO']);
+  });
+});
+
+describe('the end of a large scan', () => {
+  /** Made up: 1,500 samples, each in two papers that print the same three values. */
+  const analyses = Array.from({ length: 3_000 }, (_, index) => {
+    const pair = index % 1_500;
+    return analysis(`${index}`, {
+      measurements: ['SiO2', 'CaO', 'MgO'].map((code, place) =>
+        measurement(code, 1 + ((pair * 7 + place) % 900) / 100),
+      ),
+      publication:
+        index < 1_500 ? { citationNumber: 1, code: 'P1' } : { citationNumber: 2, code: 'P2' },
+      sample: analysis(`${pair}`).sample,
+    });
+  });
+  const finishAll = (signal?: AbortSignal) =>
+    finishScan(analyses, [variable('MgO')], namers.petdb, signal);
+
+  it('lets other work in', async () => {
+    const stop = startOtherWork();
+    const finished = await finishAll();
+    expect(stop()).toBeGreaterThan(2);
+    expect(finished.filter(({ repeatsAnalysis }) => repeatsAnalysis !== undefined)).toHaveLength(
+      1_500,
+    );
+  });
+
+  it('stops in the middle when the call is cancelled', async () => {
+    const stop = startOtherWork();
+    await finishAll();
+    const whole = stop();
+
+    const caller = new AbortController();
+    const gone = new Error('The caller has gone.');
+    const stopEarly = startOtherWork(() => caller.abort(gone));
+    await expect(finishAll(caller.signal)).rejects.toBe(gone);
+    expect(stopEarly()).toBeLessThan(whole);
   });
 });

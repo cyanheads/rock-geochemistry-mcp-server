@@ -1,10 +1,13 @@
 /**
- * @fileoverview Finds analyses that one paper reprinted from another. Pure.
+ * @fileoverview Finds analyses that one paper reprinted from another. The result depends on the input
+ * alone. A long search takes turns with other work.
  * @module services/measurements/reprints
  */
 
 import type { Measurement, PublicationRef, ReducedAnalysis } from '../types.js';
-import { compareText } from './order.js';
+import { compareText, getOrAdd } from './order.js';
+import { createTurns } from './turns.js';
+import { mergeEqualRepeats } from './values.js';
 
 /**
  * What the comparison reads. A `ReducedAnalysis` fits, but its `measurements` must hold every
@@ -91,7 +94,8 @@ function toComparable(
 ): Comparable {
   const byKey = new Map<string, Reading[]>();
   const variables: VariableReadings[] = [];
-  for (const { deviation, reportedValue, unit, value, variable } of measurements) {
+  for (const measurement of mergeEqualRepeats(measurements)) {
+    const { deviation, reportedValue, unit, value, variable } = measurement;
     if (value === null) continue;
     const reading = toReading(value, reportedValue, deviation);
     const key = JSON.stringify([variable, unit]);
@@ -277,26 +281,39 @@ function markReprint(
  * they agree on it: the one value allowed to differ is a misprint, and it is left out too. Leave
  * this out when every variable was asked for.
  * @returns Marks by the reprint's analysis ID.
+ * @throws The signal's reason once the call is cancelled.
  */
-export function findReprints(
+export async function findReprints(
   analyses: readonly ReprintCandidate[],
   requested?: readonly string[],
-): ReadonlyMap<string, ReprintMark> {
+  signal?: AbortSignal,
+): Promise<ReadonlyMap<string, ReprintMark>> {
+  const turns = createTurns(signal);
   const requestedSet = requested && new Set(requested);
-  const groups = new Map<string, Comparable[]>();
+  type Printing = readonly [ReprintCandidate, PublicationRef];
+  /** Analyses with their papers, by sample ID and substance. */
+  const bySample = new Map<string, Map<string, Printing[]>>();
   for (const analysis of analyses) {
     const { measurements, publication, sample, substance } = analysis;
     if (sample.id === undefined || !publication) continue;
     if (requestedSet && !measurements.some(({ variable }) => requestedSet.has(variable))) continue;
-    const key = JSON.stringify([sample.id, substance]);
-    const comparable = toComparable(analysis, publication);
-    const group = groups.get(key);
-    if (group) group.push(comparable);
-    else groups.set(key, [comparable]);
+    const bySubstance = getOrAdd(bySample, sample.id, () => new Map());
+    getOrAdd(bySubstance, substance, () => []).push([analysis, publication]);
+    if (turns.isOver()) await turns.next();
   }
 
   const marks = new Map<string, ReprintMark>();
-  for (const group of groups.values()) {
+  for (const printings of bySample.values().flatMap((bySubstance) => bySubstance.values())) {
+    // A reprint is in another paper than its original, so a sample from one paper has none.
+    if (new Set(printings.map(([, { citationNumber }]) => citationNumber)).size === 1) {
+      if (turns.isOver(printings.length)) await turns.next();
+      continue;
+    }
+    const group: Comparable[] = [];
+    for (const [analysis, publication] of printings) {
+      group.push(toComparable(analysis, publication));
+      if (turns.isOver(analysis.measurements.length)) await turns.next();
+    }
     const originals = new Originals(group.length);
     group.sort(
       (a, b) =>
@@ -308,6 +325,8 @@ export function findReprints(
       const mark = markReprint(analysis, originals, requestedSet);
       if (mark) marks.set(analysis.analysisId, mark);
       else originals.add(analysis);
+      // The pass over the originals takes about a step for every hundred of them.
+      if (turns.isOver(analysis.variables.length + group.length / 100)) await turns.next();
     }
   }
   return marks;

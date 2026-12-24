@@ -5,7 +5,8 @@
  */
 
 import { remainingMs } from '../call.js';
-import { isTimeout, tooBroad } from '../errors.js';
+import { invalidCursor, isTimeout, tooBroad } from '../errors.js';
+import { createTurns } from '../measurements/turns.js';
 import { isNarrowed, queryKey } from '../resolved-query.js';
 import { createSharedCache, type SharedCache } from '../shared-cache.js';
 import type {
@@ -36,7 +37,8 @@ export interface ScanService {
    * `analysesRead` counts the records returned or passed over, so the counts of successive pages add
    * up to the records of the query.
    *
-   * @throws `upstream_busy`, `ServiceUnavailable`, `Timeout`
+   * @throws `invalid_cursor` for a position in a request that the query doesn't have, before any
+   * analysis is read. Also `upstream_busy`, `ServiceUnavailable`, `Timeout`
    */
   page(query: ResolvedQuery, request: PageRequest, call: Call): Promise<AnalysisPage>;
 
@@ -79,9 +81,9 @@ const MAX_CACHED_BYTES = 200_000_000;
 const ANALYSIS_BYTES = 1_400;
 const VALUE_BYTES = 140;
 
-function estimateBytes({ analyses }: ScanResult): number {
+function estimateBytes({ analyses }: ScanResult, key: string): number {
   const values = analyses.reduce((sum, { measurements }) => sum + measurements.length, 0);
-  return ANALYSIS_BYTES * (analyses.length + 1) + VALUE_BYTES * values;
+  return ANALYSIS_BYTES * (analyses.length + 1) + VALUE_BYTES * values + key.length;
 }
 
 /** What ends a scan before everything that matches is read. */
@@ -157,7 +159,8 @@ export function createScanService(
     while (next && analyses.length < limit) {
       const { after, query: index }: PagePosition = next;
       const filters = requests[index];
-      if (!filters) throw new Error(`The query has no request ${index}.`);
+      // Only the position the caller gave can be past the last request.
+      if (!filters) throw invalidCursor();
       const size =
         checks.length === 0
           ? // One more than is wanted, which shows whether anything follows.
@@ -213,6 +216,7 @@ export function createScanService(
     const nameVariable = await vocabulary.variableNamer(call);
     const readAt = new Date().toISOString();
     const read = createPageReader(client, call);
+    const turns = createTurns(call.ctx.signal);
     const seen = new Set<string>();
     const kept: ReducedAnalysis[] = [];
     let malformed = 0;
@@ -234,12 +238,16 @@ export function createScanService(
         const isOverMaximum = after !== undefined && matchingApprox > maxAnalyses;
         if (isOverMaximum && !canSample) return 'max_analyses';
         malformed += results.malformedAt.length;
+        // Parsing the page went over the same values.
+        const parsed = results.records.reduce((sum, { variables }) => sum + variables.length, 0);
+        if (turns.isOver(parsed)) await turns.next();
         for (const record of results.records) {
           if (seen.has(record.batchId)) continue;
           if (seen.size === maxAnalyses) return 'max_analyses';
           seen.add(record.batchId);
           const analysis = reduceRecord(record, database, nameVariable);
           if (passesChecks(analysis, checks)) kept.push(analysis);
+          if (turns.isOver(record.variables.length)) await turns.next();
         }
         if (isOverMaximum && seen.size === maxAnalyses) return 'max_analyses';
       } while (after !== undefined);
@@ -262,7 +270,7 @@ export function createScanService(
       });
     }
 
-    const analyses = finishScan(kept, query.variables, nameVariable);
+    const analyses = await finishScan(kept, query.variables, nameVariable, call.ctx.signal);
     const returned =
       measurements === 'none'
         ? analyses.map((analysis) => ({ ...analysis, measurements: [] }))

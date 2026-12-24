@@ -13,14 +13,17 @@ import {
   type AttributedValue,
   attributeValues,
 } from '../../../services/measurements/counted-values.js';
-import { rankByCount } from '../../../services/measurements/order.js';
+import { countEach, getOrAdd, rankByCount } from '../../../services/measurements/order.js';
 import {
   type AnalysisFacts,
+  arrangeCells,
+  type Cell,
   describeAnalyses,
   type Grouping,
   type StatisticRow,
-  summarize,
+  toRows,
 } from '../../../services/measurements/statistics.js';
+import { createTurns } from '../../../services/measurements/turns.js';
 import { countSources } from '../../../services/publications/publication-index.js';
 import { nodePath, omitFilters, PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import {
@@ -224,15 +227,37 @@ function recordedGroups(
 }
 
 /**
+ * Reads groups once for each method, each laboratory, or each analysis, whichever the field is about,
+ * because each has many values.
+ */
+function readOnce<T extends object>(
+  field: GroupField,
+  read: (analysis: ReducedAnalysis, measurement: Measurement) => T,
+): typeof read {
+  const known = new Map<ReducedAnalysis | string | undefined, T>();
+  return (analysis, measurement) => {
+    const source = field === 'method' || field === 'laboratory' ? measurement[field] : analysis;
+    return getOrAdd(known, source, () => read(analysis, measurement));
+  };
+}
+
+/**
  * The name to show for each group: the one most of its values use, else the key. The key follows a name
  * that two groups share, as two samples called "1" do.
  */
-function nameGroups(uses: readonly RecordedGroup[]): (key: string) => string {
+async function nameGroups(
+  values: readonly AttributedValue[],
+  read: (analysis: ReducedAnalysis, measurement: Measurement) => readonly RecordedGroup[],
+  signal: AbortSignal,
+): Promise<(key: string) => string> {
+  const turns = createTurns(signal);
   const counts = new Map<string, Map<string, number>>();
-  for (const { key, name } of uses) {
-    const names = counts.get(key) ?? new Map<string, number>();
-    counts.set(key, names);
-    if (name !== undefined) names.set(name, (names.get(name) ?? 0) + 1);
+  for (const { measurement, recordedIn } of values) {
+    for (const { key, name } of read(recordedIn, measurement)) {
+      const names = getOrAdd(counts, key, () => new Map());
+      if (name !== undefined) names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    if (turns.isOver()) await turns.next();
   }
   const names = new Map(
     [...counts].map(([key, named]) => [key, rankByCount(named)[0]?.[0] ?? key] as const),
@@ -255,31 +280,33 @@ function orUnnamed(groups: readonly string[]): readonly (string | null)[] {
  *
  * @param values - The values that will be summarized. They decide which spelling names a group.
  */
-function groupBy(
+async function groupBy(
   field: GroupField,
   query: ResolvedQuery,
   values: readonly AttributedValue[],
-): Grouping {
+  signal: AbortSignal,
+): Promise<Grouping> {
   const byName = new Map(givenGroups(field, query).map((group) => [group.name, group]));
   if (byName.size > 0) {
     const given = [...byName.values()];
     return {
       order: given.map(({ name }) => name),
-      groupsOf: (analysis, measurement) =>
+      groupsOf: readOnce(field, (analysis, measurement) =>
         orUnnamed(
           given.filter(({ includes }) => includes(analysis, measurement)).map(({ name }) => name),
         ),
+      ),
     };
   }
   const fold = createFold();
-  const recorded = (analysis: ReducedAnalysis, measurement: Measurement) =>
-    recordedGroups(field, fold, analysis, measurement);
-  const nameOf = nameGroups(
-    values.flatMap(({ measurement, recordedIn }) => recorded(recordedIn, measurement)),
+  const recorded = readOnce(field, (analysis, measurement) =>
+    recordedGroups(field, fold, analysis, measurement),
   );
+  const nameOf = await nameGroups(values, recorded, signal);
   return {
-    groupsOf: (analysis, measurement) =>
+    groupsOf: readOnce(field, (analysis, measurement) =>
       orUnnamed([...new Set(recorded(analysis, measurement).map(({ key }) => nameOf(key)))]),
+    ),
   };
 }
 
@@ -470,12 +497,12 @@ const SEVERAL_SINGLE_SAMPLES =
 /** Says which rows of the page show one much-studied sample as a single number. */
 function singleSampleNotices(
   page: readonly StatisticRow[],
-  rows: readonly StatisticRow[],
+  cells: readonly Cell[],
   per: PerUnit,
 ): string[] {
   if (per !== 'sample') return [];
-  const inAll = Map.groupBy(rows, ({ variable }) => variable);
-  const isOnlyRow = ({ variable }: StatisticRow) => inAll.get(variable)?.length === 1;
+  const inAll = countEach(cells.values().map(({ variable }) => variable));
+  const isOnlyRow = ({ variable }: StatisticRow) => inAll.get(variable) === 1;
   const singles = page.filter(({ nAnalyses, nSamples }) => nSamples === 1 && nAnalyses > 1);
   return [
     ...singles
@@ -486,33 +513,27 @@ function singleSampleNotices(
 }
 
 /** Whether any row counts whole rock and glass together. */
-function mergesRockAndGlass(
-  values: readonly AttributedValue[],
-  grouping: Grouping | undefined,
-): boolean {
-  const seen = new Map<string, 'glass' | 'whole_rock'>();
-  for (const { analysis, measurement, recordedIn } of values) {
-    const { kind } = analysis.material;
-    if (kind !== 'glass' && kind !== 'whole_rock') continue;
-    const { unit, variable } = measurement;
-    for (const group of grouping?.groupsOf(recordedIn, measurement) ?? [undefined]) {
-      const row = JSON.stringify([variable, unit, group]);
-      const other = seen.get(row);
+function mergesRockAndGlass(cells: readonly Cell[]): boolean {
+  return cells.some(({ values }) => {
+    let other: 'glass' | 'whole_rock' | undefined;
+    for (const { analysis } of values) {
+      const { kind } = analysis.material;
+      if (kind !== 'glass' && kind !== 'whole_rock') continue;
       if (other !== undefined && other !== kind) return true;
-      seen.set(row, kind);
+      other = kind;
     }
-  }
-  return false;
+    return false;
+  });
 }
 
 /** Names the variables and the given groups that have no row, together or with each other. */
 function missingNotices(
-  rows: readonly StatisticRow[],
+  cells: readonly Cell[],
   variables: readonly string[],
   given: readonly string[],
 ): string[] {
-  const found = new Set(rows.map(({ variable }) => variable));
-  const foundIn = Map.groupBy(rows, ({ group }) => group);
+  const found = new Set(cells.map(({ variable }) => variable));
+  const foundIn = Map.groupBy(given.length > 0 ? cells : [], ({ group }) => group);
   const absent = [
     ...variables.filter((variable) => !found.has(variable)),
     ...given.filter((group) => !foundIn.has(group)),
@@ -530,21 +551,17 @@ function missingNotices(
 
 /** Notices about how the statistics on this page came about. */
 function statisticNotices(result: {
+  /** Of every row, those on other pages included. */
+  readonly cells: readonly Cell[];
   readonly facts: AnalysisFacts;
-  readonly grouping: Grouping | undefined;
   readonly page: readonly StatisticRow[];
   readonly per: PerUnit;
-  /** Every row, those on other pages included. */
-  readonly rows: readonly StatisticRow[];
   readonly status: ScanStatus;
   readonly values: readonly AttributedValue[];
 }): string[] {
-  const { facts, grouping, page, per, rows, status, values } = result;
-  const overlaps =
-    grouping !== undefined &&
-    values.some(
-      ({ measurement, recordedIn }) => grouping.groupsOf(recordedIn, measurement).length > 1,
-    );
+  const { cells, facts, page, per, status, values } = result;
+  // Every value is in one cell for each of its groups.
+  const overlaps = cells.reduce((sum, cell) => sum + cell.values.length, 0) > values.length;
   const inSeveralUnits = facts.variables
     .filter(({ units }) => units.length > 1)
     .map(({ variable }) => variable);
@@ -555,9 +572,9 @@ function statisticNotices(result: {
     ...(status.status === 'sampled'
       ? [notices.sampled({ matching: status.matchingApprox, read: status.analysesRead })]
       : []),
-    ...(mergesRockAndGlass(values, grouping) ? [notices.wholeRockAndGlass] : []),
+    ...(mergesRockAndGlass(cells) ? [notices.wholeRockAndGlass] : []),
     ...(overlaps ? [notices.overlappingGroups] : []),
-    ...singleSampleNotices(page, rows, per),
+    ...singleSampleNotices(page, cells, per),
     ...(inSeveralUnits.length > 0 ? [notices.severalUnits(inSeveralUnits)] : []),
     ...(farMaximum.size > 0 ? [notices.farMaximum([...farMaximum])] : []),
   ];
@@ -720,37 +737,40 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     );
 
     const variables = query.variables.map(({ id }) => id);
-    const { counted: values } = attributeValues(analyses, variables);
-    const grouping = groupField === 'none' ? undefined : groupBy(groupField, query, values);
-    const rows = summarize(analyses, {
+    const values = attributeValues(analyses, variables);
+    const { signal } = ctx;
+    const grouping =
+      groupField === 'none' ? undefined : await groupBy(groupField, query, values.counted, signal);
+    const options = {
       per,
       sampled: status.status === 'sampled',
       variables,
       ...(grouping && { grouping }),
-    });
-    const page = rows.slice(offset, offset + limit.value);
+    };
+    const cells = await arrangeCells(values, options, signal);
     const nextOffset = offset + limit.value;
+    const page = await toRows(cells.slice(offset, nextOffset), options, signal);
 
     const wantsIron = query.variables.some(({ code }) => IRON_CODES.has(code));
     const ironForms = wantsIron ? await countOtherIron(source, query, status, call) : undefined;
 
     const onPage = new Set(page.map(({ variable }) => variable));
-    const allFacts = describeAnalyses(analyses, variables);
-    const facts = {
-      ...allFacts,
-      variables: allFacts.variables.filter(({ variable }) => onPage.has(variable)),
-    };
+    const facts = await describeAnalyses(
+      values,
+      variables.filter((variable) => onPage.has(variable)),
+      signal,
+    );
     const said = [
       ...[max.notice, limit.notice].filter((notice) => notice !== undefined),
       ...filterNotices(query, { materialDefaulted }),
       ...(status.analysesUsed === 0
         ? [await explainEmpty(source, query, status, call)]
         : [
-            ...missingNotices(rows, variables, grouping?.order ?? []),
-            ...(page.length === 0 && rows.length > 0
-              ? [notices.pastTheEnd({ offset, total: rows.length })]
+            ...missingNotices(cells, variables, grouping?.order ?? []),
+            ...(page.length === 0 && cells.length > 0
+              ? [notices.pastTheEnd({ offset, total: cells.length })]
               : []),
-            ...statisticNotices({ facts, grouping, page, per, rows, status, values }),
+            ...statisticNotices({ cells, facts, page, per, status, values: values.counted }),
           ]),
       ...valueNotices(status, facts),
       ...(wantsIron ? ironNotices(ironForms, query) : []),
@@ -759,7 +779,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
 
     return {
       statistics: page.map(toStatistic),
-      total_rows: rows.length,
+      total_rows: cells.length,
       scan: [toScan(status)],
       resolved: toResolved(query),
       similar_not_included: toSimilar(query.similar),
@@ -767,12 +787,12 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       citation: [
         buildCitation({
           database: query.database,
-          publications: countSources(values),
+          publications: countSources(values.counted),
           query: describeQuery(query),
           readAt,
         }),
       ],
-      ...(nextOffset < rows.length && { next_offset: nextOffset }),
+      ...(nextOffset < cells.length && { next_offset: nextOffset }),
     };
   },
 

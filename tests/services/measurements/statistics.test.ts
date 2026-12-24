@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { attributeValues } from '@/services/measurements/counted-values.js';
 import {
   describeAnalyses,
   type Grouping,
@@ -59,25 +60,26 @@ function samplesOf(...values: number[]): ReducedAnalysis[] {
   );
 }
 
-function rows(
+async function rows(
   analyses: readonly ReducedAnalysis[],
-  options: Partial<StatisticsOptions> = {},
-): StatisticRow[] {
-  return summarize(analyses, { per: 'sample', sampled: false, variables: ['MgO'], ...options });
+  { variables = ['MgO'], ...options }: Partial<StatisticsOptions> = {},
+): Promise<StatisticRow[]> {
+  const values = attributeValues(analyses, variables);
+  return summarize(values, { per: 'sample', sampled: false, variables, ...options });
 }
 
-function onlyRow(
+async function onlyRow(
   analyses: readonly ReducedAnalysis[],
   options?: Partial<StatisticsOptions>,
-): StatisticRow {
-  const [row, ...others] = rows(analyses, options);
+): Promise<StatisticRow> {
+  const [row, ...others] = await rows(analyses, options);
   if (!row || others.length > 0) throw new Error(`${others.length + (row ? 1 : 0)} rows, not one.`);
   return row;
 }
 
 describe('the numbers of a row', () => {
-  it('for one value are that value, with no spread', () => {
-    const row = onlyRow(samplesOf(7.5), { sampled: true });
+  it('for one value are that value, with no spread', async () => {
+    const row = await onlyRow(samplesOf(7.5), { sampled: true });
     expect(row).toMatchObject({
       n: 1,
       median: 7.5,
@@ -93,9 +95,9 @@ describe('the numbers of a row', () => {
     expect(row).not.toHaveProperty('standardError');
   });
 
-  it('for two values lie on the line between them', () => {
+  it('for two values lie on the line between them', async () => {
     // The standard deviation of 10 and 20 is √50, and its error √50 / √2 = 5.
-    expect(onlyRow(samplesOf(20, 10), { sampled: true })).toMatchObject({
+    expect(await onlyRow(samplesOf(20, 10), { sampled: true })).toMatchObject({
       n: 2,
       p5: 10.5,
       p25: 12.5,
@@ -110,9 +112,9 @@ describe('the numbers of a row', () => {
     });
   });
 
-  it('for three values: 1, 2, 6', () => {
+  it('for three values: 1, 2, 6', async () => {
     // Squared differences from 3 are 4, 1, and 9, so the variance is 14 / 2 = 7.
-    expect(onlyRow(samplesOf(6, 1, 2), { sampled: true })).toMatchObject({
+    expect(await onlyRow(samplesOf(6, 1, 2), { sampled: true })).toMatchObject({
       n: 3,
       p5: 1.1,
       p25: 1.5,
@@ -125,9 +127,9 @@ describe('the numbers of a row', () => {
     });
   });
 
-  it('for four values: 1, 2, 3, 4', () => {
+  it('for four values: 1, 2, 3, 4', async () => {
     // Squared differences from 2.5 add up to 5, so the variance is 5 / 3.
-    const row = onlyRow(samplesOf(4, 2, 1, 3), { sampled: true });
+    const row = await onlyRow(samplesOf(4, 2, 1, 3), { sampled: true });
     expect(row).toMatchObject({
       n: 4,
       p5: 1.15,
@@ -143,37 +145,41 @@ describe('the numbers of a row', () => {
     expect(row.standardError).toBeCloseTo(0.645497224368, 11);
   });
 
-  it('have a standard error only for a sampled scan', () => {
+  it('have a standard error only for a sampled scan', async () => {
     // The variance of 1 and 4 is 2 × 1.5² = 4.5.
-    expect(onlyRow(samplesOf(1, 4))).not.toHaveProperty('standardError');
-    expect(onlyRow(samplesOf(1, 4)).sd).toBeCloseTo(2.12132034356, 11);
+    expect(await onlyRow(samplesOf(1, 4))).not.toHaveProperty('standardError');
+    expect((await onlyRow(samplesOf(1, 4))).sd).toBeCloseTo(2.12132034356, 11);
   });
 
-  it('have a spread of zero for equal values, which is not a missing one', () => {
-    expect(onlyRow(samplesOf(5, 5, 5), { sampled: true })).toMatchObject({
+  it('have a spread of zero for equal values, which is not a missing one', async () => {
+    expect(await onlyRow(samplesOf(5, 5, 5), { sampled: true })).toMatchObject({
       sd: 0,
       standardError: 0,
     });
   });
 
-  it('leave out no outlier', () => {
-    expect(onlyRow(samplesOf(0.2, 0.24, 0.26, 11))).toMatchObject({ n: 4, median: 0.25, max: 11 });
+  it('leave out no outlier', async () => {
+    expect(await onlyRow(samplesOf(0.2, 0.24, 0.26, 11))).toMatchObject({
+      n: 4,
+      median: 0.25,
+      max: 11,
+    });
   });
 
-  it('use zeros and negative numbers, and count the zeros', () => {
-    expect(onlyRow(samplesOf(0, 4, 0))).toMatchObject({
+  it('use zeros and negative numbers, and count the zeros', async () => {
+    expect(await onlyRow(samplesOf(0, 4, 0))).toMatchObject({
       n: 3,
       nZero: 2,
       median: 0,
       min: 0,
       max: 4,
     });
-    expect(onlyRow(samplesOf(-3, 0, 1))).toMatchObject({ nZero: 1, median: 0, min: -3 });
+    expect(await onlyRow(samplesOf(-3, 0, 1))).toMatchObject({ nZero: 1, median: 0, min: -3 });
   });
 
-  it('don\u2019t change with the order of the analyses', () => {
+  it('don\u2019t change with the order of the analyses', async () => {
     const analyses = samplesOf(3.1, 9.7, 1.2, 4.4, 0.3);
-    expect(rows(analyses.toReversed())).toEqual(rows(analyses));
+    expect(await rows(analyses.toReversed())).toEqual(await rows(analyses));
   });
 });
 
@@ -199,9 +205,9 @@ describe('one value for each sample', () => {
     analysed('b1', 'B', [measurement('MgO', 4)], { paper: 3 }),
   ];
 
-  it('is the median of its values', () => {
+  it('is the median of its values', async () => {
     // Sample A is 2 and sample B is 4.
-    expect(onlyRow(analyses)).toMatchObject({
+    expect(await onlyRow(analyses)).toMatchObject({
       per: 'sample',
       n: 2,
       median: 3,
@@ -213,9 +219,9 @@ describe('one value for each sample', () => {
     });
   });
 
-  it('is not made when every analysis is asked for', () => {
+  it('is not made when every analysis is asked for', async () => {
     // 1, 2, 4, 9.
-    expect(onlyRow(analyses, { per: 'analysis' })).toMatchObject({
+    expect(await onlyRow(analyses, { per: 'analysis' })).toMatchObject({
       per: 'analysis',
       n: 4,
       median: 3,
@@ -226,27 +232,31 @@ describe('one value for each sample', () => {
     });
   });
 
-  it('is made from the unequal repeats of one analysis too', () => {
+  it('is made from the unequal repeats of one analysis too', async () => {
     const repeats = [
       analysed('a1', 'A', [measurement('MgO', 1), measurement('MgO', 3)]),
       analysed('a2', 'A', [measurement('MgO', 8)]),
     ];
-    expect(onlyRow(repeats)).toMatchObject({ n: 1, median: 3, nAnalyses: 2 });
-    expect(onlyRow(repeats, { per: 'analysis' })).toMatchObject({ n: 3, median: 3, nAnalyses: 2 });
+    expect(await onlyRow(repeats)).toMatchObject({ n: 1, median: 3, nAnalyses: 2 });
+    expect(await onlyRow(repeats, { per: 'analysis' })).toMatchObject({
+      n: 3,
+      median: 3,
+      nAnalyses: 2,
+    });
   });
 
-  it('counts zeros among the values, before the median', () => {
+  it('counts zeros among the values, before the median', async () => {
     const withZeros = [
       analysed('a1', 'A', [measurement('MgO', 0)]),
       analysed('a2', 'A', [measurement('MgO', 0)]),
       analysed('a3', 'A', [measurement('MgO', 5)]),
     ];
-    expect(onlyRow(withZeros)).toMatchObject({ n: 1, median: 0, nZero: 2 });
+    expect(await onlyRow(withZeros)).toMatchObject({ n: 1, median: 0, nZero: 2 });
   });
 });
 
 describe('rows that are never pooled', () => {
-  it('are one for each substance', () => {
+  it('are one for each substance', async () => {
     const mixed = [
       analysed('a', 'A', [measurement('MgO', 8)]),
       analysed('b', 'A', [measurement('MgO', 48)], { substance: 'OLIVINE' }),
@@ -254,7 +264,8 @@ describe('rows that are never pooled', () => {
       analysed('d', 'A', [measurement('MgO', 7)], { substance: 'GLASS inclusion in OL' }),
       analysed('e', 'A', [measurement('MgO', 6)], { substance: 'GLASS inclusion in PLAG' }),
     ];
-    expect(rows(mixed).map(({ median: middle, n, substance }) => [substance, n, middle])).toEqual([
+    const found = await rows(mixed);
+    expect(found.map(({ median: middle, n, substance }) => [substance, n, middle])).toEqual([
       ['GLASS inclusion in OL', 1, 7],
       ['GLASS inclusion in PLAG', 1, 6],
       ['OLIVINE', 1, 48],
@@ -263,11 +274,11 @@ describe('rows that are never pooled', () => {
     ]);
   });
 
-  it('are one for each unit', () => {
+  it('are one for each unit', async () => {
     const units = ['per mil', 'vs SMOW', 'unitless', 'per mil'].map((unit, index) =>
       analysed(`a${index}`, `s${index}`, [measurement('DELTA_O18', 5 + index, { unit })]),
     );
-    const found = rows(units, { variables: ['DELTA_O18'] });
+    const found = await rows(units, { variables: ['DELTA_O18'] });
     expect(found.map(({ median: middle, n, unit }) => [unit, n, middle])).toEqual([
       ['per mil', 2, 6.5],
       ['unitless', 1, 7],
@@ -275,17 +286,17 @@ describe('rows that are never pooled', () => {
     ]);
   });
 
-  it('are one for each database', () => {
+  it('are one for each database', async () => {
     const [one, other] = samplesOf(1, 3);
     if (!one || !other) throw new Error('Two analyses.');
-    const both = rows([one, { ...other, database: 'astromat' }]);
+    const both = await rows([one, { ...other, database: 'astromat' }]);
     expect(both.map(({ database, median: middle }) => [database, middle])).toEqual([
       ['astromat', 3],
       ['petdb', 1],
     ]);
   });
 
-  it('are one for each form of iron', () => {
+  it('are one for each form of iron', async () => {
     const forms = ['FeO', 'FeOT', 'Fe2O3', 'Fe2O3T', 'Fe', 'FeTOT'];
     const irons = [
       analysed(
@@ -294,7 +305,7 @@ describe('rows that are never pooled', () => {
         forms.map((code, index) => measurement(code, index + 1)),
       ),
     ];
-    const found = rows(irons, { variables: forms });
+    const found = await rows(irons, { variables: forms });
     expect(found.map(({ median: middle, variable }) => [variable, middle])).toEqual(
       forms.map((code, index) => [code, index + 1]),
     );
@@ -302,13 +313,13 @@ describe('rows that are never pooled', () => {
 });
 
 describe('the order of rows', () => {
-  it('is that of the variables, then the row with more numbers', () => {
+  it('is that of the variables, then the row with more numbers', async () => {
     const analyses = [
       analysed('a', 'A', [measurement('MgO', 8), measurement('SiO2', 50)]),
       analysed('b', 'B', [measurement('MgO', 47)], { substance: 'OLIVINE' }),
       analysed('c', 'C', [measurement('MgO', 48)], { substance: 'OLIVINE' }),
     ];
-    const found = rows(analyses, { variables: ['SiO2', 'MgO', 'TiO2'] });
+    const found = await rows(analyses, { variables: ['SiO2', 'MgO', 'TiO2'] });
     // Nobody measured TiO2, so it has no row.
     expect(found.map(({ substance, variable }) => [variable, substance])).toEqual([
       ['SiO2', 'rock'],
@@ -317,22 +328,22 @@ describe('the order of rows', () => {
     ]);
   });
 
-  it('is empty for no analyses, and for none with the variable', () => {
-    expect(rows([])).toEqual([]);
-    expect(rows(samplesOf(1), { variables: ['SiO2'] })).toEqual([]);
+  it('is empty for no analyses, and for none with the variable', async () => {
+    expect(await rows([])).toEqual([]);
+    expect(await rows(samplesOf(1), { variables: ['SiO2'] })).toEqual([]);
   });
 });
 
 describe('values that are not used', () => {
-  it('are those set aside', () => {
+  it('are those set aside', async () => {
     const unread: Measurement = {
       ...measurement('MgO', 0, { reportedValue: '54,56' }),
       problem: 'ambiguous_comma',
       value: null,
     };
     const analyses = [...samplesOf(1, 3), analysed('x', 'X', [unread])];
-    expect(onlyRow(analyses)).toMatchObject({ n: 2, median: 2, nAnalyses: 2, nZero: 0 });
-    expect(rows([analysed('x', 'X', [unread])])).toEqual([]);
+    expect(await onlyRow(analyses)).toMatchObject({ n: 2, median: 2, nAnalyses: 2, nZero: 0 });
+    expect(await rows([analysed('x', 'X', [unread])])).toEqual([]);
   });
 });
 
@@ -359,57 +370,59 @@ describe('reprints', () => {
     }),
   ];
 
-  it('count once with their original', () => {
-    expect(onlyRow(analyses)).toMatchObject({
+  it('count once with their original', async () => {
+    expect(await onlyRow(analyses)).toMatchObject({
       n: 2,
       median: 9,
       nAnalyses: 2,
       nPublications: 2,
       nReprinted: 1,
     });
-    expect(onlyRow(analyses, { per: 'analysis' })).toMatchObject({ n: 2, nReprinted: 1 });
+    expect(await onlyRow(analyses, { per: 'analysis' })).toMatchObject({ n: 2, nReprinted: 1 });
   });
 
-  it('are left out with a misprint too', () => {
-    expect(onlyRow(analyses, { variables: ['K2O'] })).toMatchObject({
+  it('are left out with a misprint too', async () => {
+    expect(await onlyRow(analyses, { variables: ['K2O'] })).toMatchObject({
       n: 1,
       median: 0.03,
       nReprinted: 1,
     });
   });
 
-  it('add the variables their original lacks, from the paper that prints them', () => {
-    const { groups, row } = withGroups((of) => String(of.publication?.year), ['Rb']);
+  it('add the variables their original lacks, from the paper that prints them', async () => {
+    const { groups, row } = await withGroups((of) => String(of.publication?.year), ['Rb']);
     expect(row).toMatchObject({ n: 2, median: 0.8, nAnalyses: 2, nPublications: 2, nReprinted: 0 });
     // The original of 1972 has no rubidium, so nothing is of that year.
     expect(groups).toEqual([['1973', 0.8]]);
   });
 
-  it('add a paper to the count only for what they add', () => {
+  it('add a paper to the count only for what they add', async () => {
     // Another analysis from the paper of the reprint, 109.
     const other = analysed('d', 'C', [measurement('Rb', 2, { unit: 'ppm' })], {
       paper: 109,
       year: 1973,
     });
-    const rubidium = onlyRow([...analyses.slice(0, 2), other], { variables: ['Rb'] });
+    const rubidium = await onlyRow([...analyses.slice(0, 2), other], { variables: ['Rb'] });
     expect(rubidium).toMatchObject({ n: 2, nAnalyses: 2, nPublications: 1 });
     // Its magnesium repeats the original's, which is from paper 90.
-    expect(onlyRow(analyses.slice(0, 2))).toMatchObject({ nAnalyses: 1, nPublications: 1 });
+    expect(await onlyRow(analyses.slice(0, 2))).toMatchObject({ nAnalyses: 1, nPublications: 1 });
   });
 
-  it('add them with the method and the laboratory of the reprint', () => {
-    expect(withGroups((_of, value) => value.method ?? null, ['Rb']).groups).toEqual([
+  it('add them with the method and the laboratory of the reprint', async () => {
+    const byMethod = await withGroups((_of, value) => value.method ?? null, ['Rb']);
+    expect(byMethod.groups).toEqual([
       [null, 1],
       ['IDMS', 0.6],
     ]);
-    expect(withGroups((_of, value) => value.laboratory ?? null, ['Rb']).groups).toEqual([
+    const byLaboratory = await withGroups((_of, value) => value.laboratory ?? null, ['Rb']);
+    expect(byLaboratory.groups).toEqual([
       [null, 1],
       ['LAB B', 0.6],
     ]);
   });
 
-  it('are counted in the groups of the value they repeat', () => {
-    const byYear = rows(analyses, {
+  it('are counted in the groups of the value they repeat', async () => {
+    const byYear = await rows(analyses, {
       grouping: { groupsOf: (of) => [String(of.publication?.year)] },
     });
     expect(byYear.map(({ group, nReprinted }) => [group, nReprinted])).toEqual([
@@ -418,21 +431,19 @@ describe('reprints', () => {
     ]);
   });
 
-  it('need their original in the set', () => {
-    expect(() => rows(analyses.slice(1))).toThrow(/b repeats a/);
+  it('need their original in the set', async () => {
+    await expect(rows(analyses.slice(1))).rejects.toThrow(/b repeats a/);
   });
 
-  function withGroups(
+  async function withGroups(
     groupOf: (of: ReducedAnalysis, value: Measurement) => string | null,
     variables: readonly string[],
   ) {
     const grouping: Grouping = { groupsOf: (of, value) => [groupOf(of, value)] };
+    const found = await rows(analyses, { variables, grouping });
     return {
-      row: onlyRow(analyses, { variables }),
-      groups: rows(analyses, { variables, grouping }).map(({ group, median: middle }) => [
-        group,
-        middle,
-      ]),
+      row: await onlyRow(analyses, { variables }),
+      groups: found.map(({ group, median: middle }) => [group, middle]),
     };
   }
 });
@@ -549,18 +560,18 @@ describe('groups', () => {
         ['1999', 1, 8],
       ],
     ],
-  ])('by %s', (field, expected) => {
+  ])('by %s', async (field, expected) => {
     const groupsOf = FIELDS[field];
     if (!groupsOf) throw new Error(`No field ${field}.`);
-    const found = rows(analyses, { grouping: { groupsOf } });
+    const found = await rows(analyses, { grouping: { groupsOf } });
     expect(found.map(({ group, median: middle, n }) => [group, n, middle])).toEqual(expected);
   });
 
-  it('have no field in a row when nothing was grouped', () => {
-    expect(onlyRow(analyses)).not.toHaveProperty('group');
+  it('have no field in a row when nothing was grouped', async () => {
+    expect(await onlyRow(analyses)).not.toHaveProperty('group');
   });
 
-  it('hold a sample measured by two methods in both, with a value in each', () => {
+  it('hold a sample measured by two methods in both, with a value in each', async () => {
     const twice = [
       analysed('a', 'A', [measurement('MgO', 8, { method: 'XRF' })]),
       analysed('b', 'A', [
@@ -568,56 +579,56 @@ describe('groups', () => {
         measurement('MgO', 11, { method: 'EMP' }),
       ]),
     ];
-    const found = rows(twice, { grouping: { groupsOf: FIELDS.method ?? (() => []) } });
+    const found = await rows(twice, { grouping: { groupsOf: FIELDS.method ?? (() => []) } });
     expect(found.map(({ group, median: middle, n }) => [group, n, middle])).toEqual([
       ['EMP', 1, 10],
       ['XRF', 1, 8],
     ]);
-    expect(onlyRow(twice)).toMatchObject({ n: 1, median: 9 });
+    expect(await onlyRow(twice)).toMatchObject({ n: 1, median: 9 });
   });
 
-  it('come in the order given, whatever their size', () => {
+  it('come in the order given, whatever their size', async () => {
     const grouping: Grouping = {
       groupsOf: ({ sample }) => [sample.key === 'petdb:A' ? 'CM chondrite' : 'CI chondrite'],
       order: ['CM chondrite', 'CI chondrite'],
     };
-    expect(rows(analyses, { grouping }).map(({ group }) => group)).toEqual([
+    expect((await rows(analyses, { grouping })).map(({ group }) => group)).toEqual([
       'CM chondrite',
       'CI chondrite',
     ]);
   });
 
-  it('that a caller gave have no row without values, and leave out what none of them holds', () => {
+  it('that a caller gave have no row without values, and leave out what none of them holds', async () => {
     const grouping: Grouping = {
       groupsOf: ({ sample }) => (sample.key === 'petdb:A' ? ['basalt'] : []),
       order: ['komatiite', 'basalt'],
     };
-    const found = rows(analyses, { grouping });
+    const found = await rows(analyses, { grouping });
     expect(found.map(({ group, n }) => [group, n])).toEqual([['basalt', 1]]);
   });
 
-  it('that overlap each hold the analysis once', () => {
+  it('that overlap each hold the analysis once', async () => {
     const grouping: Grouping = {
       // A term given twice over, and one inside the other.
       groupsOf: ({ sample }) =>
         sample.key === 'petdb:A' ? ['basalt', 'mafic', 'mafic'] : ['mafic'],
       order: ['mafic', 'basalt'],
     };
-    const found = rows(analyses, { grouping, per: 'analysis' });
+    const found = await rows(analyses, { grouping, per: 'analysis' });
     expect(found.map(({ group, n, nAnalyses }) => [group, n, nAnalyses])).toEqual([
       ['mafic', 3, 3],
       ['basalt', 1, 1],
     ]);
   });
 
-  it('are ordered within each variable', () => {
+  it('are ordered within each variable', async () => {
     const uneven = [
       analysed('a', 'A', [measurement('MgO', 1), measurement('SiO2', 50)], { year: 1990 }),
       analysed('b', 'B', [measurement('MgO', 2)], { year: 1980 }),
       analysed('c', 'C', [measurement('MgO', 3)], { year: 1980 }),
       analysed('d', 'D', [measurement('SiO2', 51)], { year: 1990 }),
     ];
-    const found = rows(uneven, {
+    const found = await rows(uneven, {
       variables: ['MgO', 'SiO2'],
       grouping: { groupsOf: FIELDS.year ?? (() => []) },
     });
@@ -628,11 +639,11 @@ describe('groups', () => {
     ]);
   });
 
-  it('tell a group named "null" from the records without the field', () => {
+  it('tell a group named "null" from the records without the field', async () => {
     const grouping: Grouping = {
       groupsOf: ({ sample }) => [sample.key === 'petdb:A' ? 'null' : null],
     };
-    expect(rows(analyses, { grouping }).map(({ group, n }) => [group, n])).toEqual([
+    expect((await rows(analyses, { grouping })).map(({ group, n }) => [group, n])).toEqual([
       [null, 2],
       ['null', 1],
     ]);
@@ -640,7 +651,7 @@ describe('groups', () => {
 });
 
 describe('the methods of a row', () => {
-  it('are counted by analysis, most first', () => {
+  it('are counted by analysis, most first', async () => {
     const analyses = [
       analysed('a', 'A', [
         measurement('MgO', 1, { method: 'EMP' }),
@@ -650,7 +661,7 @@ describe('the methods of a row', () => {
       analysed('c', 'C', [measurement('MgO', 1, { method: 'XRF' })]),
       analysed('d', 'D', [measurement('MgO', 1)]),
     ];
-    expect(onlyRow(analyses).methods).toEqual([
+    expect((await onlyRow(analyses)).methods).toEqual([
       { code: 'XRF', analyses: 2 },
       { code: 'EMP', analyses: 1 },
     ]);
@@ -672,22 +683,24 @@ describe('analyses without a sample ID', () => {
     analysed('e', 'E', [measurement('MgO', 6)]),
   ];
 
-  it('are merged by paper and name, and counted for the notice', () => {
+  it('are merged by paper and name, and counted for the notice', async () => {
     // 2, 8, 10, and 6.
-    expect(onlyRow(analyses)).toMatchObject({ n: 4, nSamples: 4, nAnalyses: 5, median: 7 });
-    expect(describeAnalyses(analyses, ['MgO']).withoutSampleId).toBe(4);
+    expect(await onlyRow(analyses)).toMatchObject({ n: 4, nSamples: 4, nAnalyses: 5, median: 7 });
+    const facts = await describeAnalyses(attributeValues(analyses, ['MgO']), ['MgO']);
+    expect(facts.withoutSampleId).toBe(4);
   });
 });
 
 describe('what the notices report', () => {
-  const facts = (analyses: readonly ReducedAnalysis[], variable = 'MgO') => {
-    const { variables, ...whole } = describeAnalyses(analyses, [variable]);
+  const facts = async (analyses: readonly ReducedAnalysis[], variable = 'MgO') => {
+    const values = attributeValues(analyses, [variable]);
+    const { variables, ...whole } = await describeAnalyses(values, [variable]);
     const [only] = variables;
     if (!only) throw new Error('One variable gives one set of facts.');
     return { ...whole, ...only };
   };
 
-  it('counts averages among the analyses used', () => {
+  it('counts averages among the analyses used', async () => {
     const analyses = [
       analysed('a', 'A', [measurement('MgO', 1)], { isAverage: true }),
       analysed('b', 'A', [measurement('MgO', 1, { repeatsAnalysis: 'a' })], {
@@ -698,11 +711,11 @@ describe('what the notices report', () => {
       analysed('c', 'C', [measurement('MgO', 1)], { isAverage: false }),
       analysed('d', 'D', [measurement('SiO2', 1)], { isAverage: true }),
     ];
-    expect(facts(analyses)).toMatchObject({ averages: 1, reprinted: 1 });
-    expect(onlyRow(analyses).nAverages).toBe(1);
+    expect(await facts(analyses)).toMatchObject({ averages: 1, reprinted: 1 });
+    expect((await onlyRow(analyses)).nAverages).toBe(1);
   });
 
-  it('counts calculated values, and none that a reprint repeats', () => {
+  it('counts calculated values, and none that a reprint repeats', async () => {
     const calculated = { method: 'CALC' };
     const analyses = [
       analysed('a', 'A', [measurement('MgO', 16.15, calculated)]),
@@ -713,11 +726,11 @@ describe('what the notices report', () => {
       analysed('c', 'C', [measurement('MgO', 11, { method: 'XRF' }), measurement('MgO', 12)]),
       analysed('d', 'D', [measurement('CO2', 1, calculated)]),
     ];
-    expect(facts(analyses).calculated).toBe(1);
-    expect(facts(analyses, 'CO2').calculated).toBe(1);
+    expect((await facts(analyses)).calculated).toBe(1);
+    expect((await facts(analyses, 'CO2')).calculated).toBe(1);
   });
 
-  it('counts analyses that hold several values, not equal ones', () => {
+  it('counts analyses that hold several values, not equal ones', async () => {
     const analyses = [
       analysed('a', 'A', [measurement('MgO', 1), measurement('MgO', 2)]),
       analysed('b', 'B', [measurement('MgO', 1), measurement('MgO', 1)]),
@@ -725,27 +738,27 @@ describe('what the notices report', () => {
       // Two units can't be compared, so nothing says that they differ.
       analysed('d', 'D', [measurement('MgO', 1), measurement('MgO', 2, { unit: 'mol%' })]),
     ];
-    expect(facts(analyses).unequalRepeats).toBe(1);
+    expect((await facts(analyses)).unequalRepeats).toBe(1);
   });
 
-  it('counts mass fractions above the whole, in either unit', () => {
+  it('counts mass fractions above the whole, in either unit', async () => {
     const analyses = samplesOf(99, 100, 100.1);
-    expect(facts(analyses).aboveWhole).toBe(1);
+    expect((await facts(analyses)).aboveWhole).toBe(1);
     const nickel = [999_999, 1_000_000, 1_000_001].map((value, index) =>
       analysed(`n${index}`, `s${index}`, [measurement('Ni', value, { unit: 'ppm' })]),
     );
-    expect(facts(nickel, 'Ni').aboveWhole).toBe(1);
+    expect((await facts(nickel, 'Ni')).aboveWhole).toBe(1);
     // An age is no share of anything.
     const age = [analysed('a', 'A', [measurement('AGE', 4_560, { unit: 'Ma' })])];
-    expect(facts(age, 'AGE').aboveWhole).toBe(0);
+    expect((await facts(age, 'AGE')).aboveWhole).toBe(0);
   });
 
-  it('gives the zeros, and the units by number of values', () => {
+  it('gives the zeros, and the units by number of values', async () => {
     const analyses = [
       ...samplesOf(0, 0, 5),
       analysed('x', 'X', [measurement('MgO', 3, { unit: 'mol%' })]),
     ];
-    expect(facts(analyses)).toMatchObject({ zeros: 2, units: ['wt%', 'mol%'] });
+    expect(await facts(analyses)).toMatchObject({ zeros: 2, units: ['wt%', 'mol%'] });
   });
 
   describe('values far from the rest that were recorded in another unit', () => {
@@ -764,13 +777,13 @@ describe('what the notices report', () => {
         ),
       );
 
-    it('are counted by unit, with the unit most values have', () => {
+    it('are counted by unit, with the unit most values have', async () => {
       // 0.57 wt% of K2O filed as 0.57 ppm, as in GARCIA, 1993, beside values filed as wt%.
       const analyses = [
         ...recorded('wt%', [0.49, 0.5, 0.52]),
         ...recorded('ppm', [0.000057, 0.00006]),
       ];
-      expect(facts(analyses, 'K2O').unlikelyUnits).toEqual([
+      expect((await facts(analyses, 'K2O')).unlikelyUnits).toEqual([
         {
           comparedWith: { count: 3, unit: 'wt%' },
           count: 2,
@@ -781,65 +794,66 @@ describe('what the notices report', () => {
       ]);
     });
 
-    it('are also those that come out larger', () => {
+    it('are also those that come out larger', async () => {
       const analyses = [
         ...recorded('ppm', [0.08, 0.09, 0.1], { code: 'S', unit: 'ppm' }),
         ...recorded('wt%', [900, 1_000], { code: 'S', unit: 'ppm' }),
       ];
-      expect(facts(analyses, 'S').unlikelyUnits).toMatchObject([
+      expect((await facts(analyses, 'S')).unlikelyUnits).toMatchObject([
         { comparedWith: { count: 3, unit: 'ppm' }, count: 2, isLarger: true, unit: 'wt%' },
       ]);
     });
 
-    it('differ by more than 1,000 times in the median, not in one value', () => {
-      const ratio = (value: number) =>
-        facts([...recorded('wt%', [1, 1, 1]), ...recorded('ppm', [value])], 'K2O').unlikelyUnits
-          .length;
-      expect(ratio(0.001)).toBe(0);
-      expect(ratio(0.000999)).toBe(1);
+    it('differ by more than 1,000 times in the median, not in one value', async () => {
+      const ratio = async (value: number) => {
+        const analyses = [...recorded('wt%', [1, 1, 1]), ...recorded('ppm', [value])];
+        return (await facts(analyses, 'K2O')).unlikelyUnits.length;
+      };
+      expect(await ratio(0.001)).toBe(0);
+      expect(await ratio(0.000999)).toBe(1);
       const oneOff = [...recorded('wt%', [1, 1, 1]), ...recorded('ppm', [0.00001, 1, 1])];
-      expect(facts(oneOff, 'K2O').unlikelyUnits).toEqual([]);
+      expect((await facts(oneOff, 'K2O')).unlikelyUnits).toEqual([]);
     });
 
-    it('are compared by the size of the unit, whatever it is called', () => {
+    it('are compared by the size of the unit, whatever it is called', async () => {
       const analyses = [
         ...recorded('ppb', [0.5, 0.5], { code: 'Ir', unit: 'ppm' }),
         ...recorded('ng/g', [0.0001], { code: 'Ir', unit: 'ppm' }),
       ];
-      expect(facts(analyses, 'Ir').unlikelyUnits).toEqual([]);
+      expect((await facts(analyses, 'Ir')).unlikelyUnits).toEqual([]);
       const micro = [
         ...recorded('wt%', [1, 1, 1, 1]),
         ...recorded('ppm', [0.0001, 0.0001]),
         ...recorded('\u00b5g/g', [0.0001]),
       ];
-      expect(facts(micro, 'K2O').unlikelyUnits).toMatchObject([
+      expect((await facts(micro, 'K2O')).unlikelyUnits).toMatchObject([
         { count: 3, unit: 'ppm or \u00b5g/g' },
       ]);
     });
 
-    it('are compared within one substance', () => {
+    it('are compared within one substance', async () => {
       const analyses = [
         ...recorded('wt%', [10, 10], { substance: 'FELDSPAR' }),
         ...recorded('ppm', [0.001], { substance: 'OLIVINE' }),
       ];
-      expect(facts(analyses, 'K2O').unlikelyUnits).toEqual([]);
+      expect((await facts(analyses, 'K2O')).unlikelyUnits).toEqual([]);
     });
 
-    it('leave out zeros, ages, and units with no size', () => {
+    it('leave out zeros, ages, and units with no size', async () => {
       const zeros = [...recorded('wt%', [1, 1]), ...recorded('ppm', [0, 0])];
-      expect(facts(zeros, 'K2O').unlikelyUnits).toEqual([]);
+      expect((await facts(zeros, 'K2O')).unlikelyUnits).toEqual([]);
       const ages = [
         ...recorded('Ma', [100, 120], { code: 'AGE', unit: 'Ma' }),
         ...recorded('ka', [0.01], { code: 'AGE', unit: 'Ma' }),
       ];
-      expect(facts(ages, 'AGE').unlikelyUnits).toEqual([]);
+      expect((await facts(ages, 'AGE')).unlikelyUnits).toEqual([]);
       const moles = [...recorded('wt%', [1, 1]), ...recorded('mol%', [0.0001], { unit: 'mol%' })];
-      expect(facts(moles, 'K2O').unlikelyUnits).toEqual([]);
+      expect((await facts(moles, 'K2O')).unlikelyUnits).toEqual([]);
     });
   });
 
-  it('has an entry for a variable without values', () => {
-    expect(facts([], 'MgO')).toEqual({
+  it('has an entry for a variable without values', async () => {
+    expect(await facts([], 'MgO')).toEqual({
       aboveWhole: 0,
       averages: 0,
       calculated: 0,

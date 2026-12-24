@@ -75,7 +75,7 @@ const RECOVERIES = {
   canvas_not_found:
     'Omit canvas_id to start a new canvas, or pass one an earlier rockchem_build_sample_table call returned.',
   canvas_capacity_exhausted:
-    'Pass the canvas_id of an earlier rockchem_build_sample_table call, or try again later.',
+    'Try again in a few minutes, when canvases that are no longer used make room, or pass the canvas_id of an earlier rockchem_build_sample_table call.',
 } as const satisfies CanvasCall['recoveries'];
 
 const rowLimit = countLimit({ name: 'limit', counts: 'Rows to return', default: 10, cap: 200 });
@@ -357,7 +357,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
         expires_at: z
           .string()
           .describe(
-            'When the canvas and its tables are deleted, ISO 8601. Using the canvas extends it.',
+            'When the canvas and its tables expire, ISO 8601. Using the canvas extends it. A busy server can drop a canvas sooner, after 10 minutes without use.',
           ),
         rows_table: z.string().describe('Table with every row and a column for each variable.'),
         measurements_table: z
@@ -464,7 +464,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     {
       reason: 'canvas_capacity_exhausted',
       code: JsonRpcErrorCode.RateLimited,
-      when: 'The server holds as many canvases as it can, so no new one can be made',
+      when: 'The server holds as many canvases or rows as it can, and all were used in the last few minutes',
       retryable: true,
       recovery: RECOVERIES.canvas_capacity_exhausted,
       thrownBy: 'service',
@@ -497,13 +497,15 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     const { readAt, status } = scanned;
 
     const variables = query.variables.map(({ id }) => id);
-    const table = buildRows(scanned.analyses, { per, requireAll, variables: query.variables });
+    const all = attributeValues(scanned.analyses, variables);
+    const table = await buildRows(all, { per, requireAll, variables: query.variables }, ctx.signal);
     const analyses = requireAll ? analysesBehind(table, per, scanned.analyses) : scanned.analyses;
     const { rows } = table;
     const page = rows.slice(offset, offset + limit.value);
     const nextOffset = offset + limit.value;
 
-    const { counted } = attributeValues(analyses, variables);
+    const values = requireAll ? attributeValues(analyses, variables) : all;
+    const { counted } = values;
     const resolved = toResolved(query);
     const scan = [toScan(status)];
     const citation = [
@@ -532,7 +534,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
 
     const found = new Set(table.samplesPerVariable.map(({ variable }) => variable));
     const missing = variables.filter((variable) => !found.has(variable));
-    const facts = describeAnalyses(analyses, variables);
+    const facts = await describeAnalyses(values, variables, ctx.signal);
     const inSeveralUnits = facts.variables
       .filter(({ units }) => units.length > 1)
       .map(({ variable }) => variable);

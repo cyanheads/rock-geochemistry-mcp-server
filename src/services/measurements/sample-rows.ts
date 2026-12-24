@@ -1,6 +1,7 @@
 /**
- * @fileoverview Puts variables side by side, one row per sample or per analysis. Pure. Values set
- * aside are left out, and so are values that repeat an earlier analysis.
+ * @fileoverview Puts variables side by side, one row per sample or per analysis. Values set aside are
+ * left out, and so are values that repeat an earlier analysis. The result depends on the input alone. A
+ * long computation takes turns with other work.
  * @module services/measurements/sample-rows
  */
 
@@ -13,9 +14,10 @@ import type {
   ReducedAnalysis,
   ResolvedVariable,
 } from '../types.js';
-import { type AttributedValue, attributeValues } from './counted-values.js';
-import { compareText, countEach, distinct, rankByCount } from './order.js';
+import type { AttributedValue, AttributedValues } from './counted-values.js';
+import { compareText, countEach, distinct, getOrAdd, rankByCount } from './order.js';
 import { median } from './statistics.js';
+import { createTurns, type Turns } from './turns.js';
 
 /** A variable that was asked for, and what else answers the same input. */
 type TableVariable = Pick<ResolvedVariable, 'alternatives' | 'id'>;
@@ -103,23 +105,24 @@ function mostCommon(texts: readonly (string | undefined)[]): string | undefined 
   return rankByCount(countEach(texts))[0]?.[0];
 }
 
-function samplesOf(values: readonly AttributedValue[]): Set<string> {
-  return new Set(values.map(({ analysis }) => analysis.sample.key));
-}
-
 /** The columns that hold values, by variable as given, then the unit most samples have. */
-function toColumns(
+async function toColumns(
   values: readonly AttributedValue[],
   variables: readonly string[],
-): ValueColumn[] {
-  const byVariable = Map.groupBy(values, ({ measurement }) => measurement.variable);
+  turns: Turns,
+): Promise<ValueColumn[]> {
+  /** Keys of the samples by variable and unit. */
+  const samples = new Map<string, Map<string, Set<string>>>();
+  for (const { analysis, measurement } of values) {
+    const byUnit = getOrAdd(samples, measurement.variable, () => new Map());
+    getOrAdd(byUnit, measurement.unit, () => new Set()).add(analysis.sample.key);
+    if (turns.isOver()) await turns.next();
+  }
   return variables.flatMap((variable) => {
-    const byUnit = Map.groupBy(
-      byVariable.get(variable) ?? [],
-      ({ measurement }) => measurement.unit,
+    const counts = [...(samples.get(variable) ?? [])].map(
+      ([unit, own]) => [unit, own.size] as const,
     );
-    const counts = [...byUnit].map(([unit, inUnit]) => [unit, samplesOf(inUnit).size] as const);
-    return rankByCount(counts).map(([unit, samples]) => ({ variable, unit, samples }));
+    return rankByCount(counts).map(([unit, count]) => ({ variable, unit, samples: count }));
   });
 }
 
@@ -127,12 +130,15 @@ function toRowValues(
   values: readonly AttributedValue[],
   columns: readonly ValueColumn[],
 ): RowValue[] {
+  /** Numbers by variable and unit. */
+  const inRow = new Map<string, Map<string, number[]>>();
+  for (const { measurement } of values) {
+    const byUnit = getOrAdd(inRow, measurement.variable, () => new Map());
+    getOrAdd(byUnit, measurement.unit, () => []).push(measurement.value);
+  }
   return columns.flatMap(({ unit, variable }) => {
-    const numbers = values
-      .map(({ measurement }) => measurement)
-      .filter((measurement) => measurement.variable === variable && measurement.unit === unit)
-      .map(({ value }) => value);
-    if (numbers.length === 0) return [];
+    const numbers = inRow.get(variable)?.get(unit);
+    if (!numbers) return [];
     return [
       {
         variable,
@@ -222,38 +228,68 @@ function countAnswered(
   ).length;
 }
 
+/** The values of one row. */
+type RowSource = [AttributedValue, ...AttributedValue[]];
+
+/** Adds a value to the row with this key, which its first value starts. */
+function addToRow<K>(rows: Map<K, RowSource>, key: K, value: AttributedValue): void {
+  const row = rows.get(key);
+  if (row) row.push(value);
+  else rows.set(key, [value]);
+}
+
+/** What building a row costs besides its values, in steps. */
+const STEPS_PER_ROW = 10;
+
 /**
  * Builds the table. A sample row merges a sample's analyses of one substance; its values are medians
  * and can come from different papers. An analysis row keeps values measured together. A reprint has no
  * row of its own: the variables only it holds join its original's row.
  *
+ * @param values - Of the variables in `options`.
  * @param options - `variables` in the order wanted. `requireAll` keeps the rows where each has a value
  * of its own or of an alternative.
+ * @throws The signal's reason once the call is cancelled.
  */
-export function buildSampleTable(
-  analyses: readonly ReducedAnalysis[],
+export async function buildSampleTable(
+  { counted }: AttributedValues,
   options: {
     readonly per: PerUnit;
     readonly requireAll: boolean;
     readonly variables: readonly TableVariable[];
   },
-): SampleTable {
+  signal?: AbortSignal,
+): Promise<SampleTable> {
   const { per, requireAll, variables } = options;
+  const turns = createTurns(signal);
   const ids = variables.map(({ id }) => id);
-  const { counted } = attributeValues(analyses, ids);
-  const columns = toColumns(counted, ids);
-  const bySample = Map.groupBy(counted, ({ analysis }) =>
-    JSON.stringify([analysis.sample.key, analysis.substance]),
-  );
-  const byRow =
-    per === 'sample' ? bySample : Map.groupBy(counted, ({ analysis }) => analysis.analysisId);
+  const columns = await toColumns(counted, ids, turns);
+  /** By sample key, then substance. */
+  const bySample = new Map<string, Map<string, RowSource>>();
+  const byAnalysis = new Map<ReducedAnalysis, RowSource>();
+  for (const value of counted) {
+    const { sample, substance } = value.analysis;
+    addToRow(
+      getOrAdd(bySample, sample.key, () => new Map()),
+      substance,
+      value,
+    );
+    if (per === 'analysis') addToRow(byAnalysis, value.analysis, value);
+    if (turns.isOver()) await turns.next();
+  }
 
-  const rows = [...byRow.values()]
-    .map((values) => {
-      const row = toRow(values as [AttributedValue, ...AttributedValue[]], columns, per);
-      return { row, present: countAnswered(variables, row.values) };
-    })
-    .filter(({ present }) => !requireAll || present === variables.length)
+  const found: { present: number; row: SampleRow }[] = [];
+  const sources =
+    per === 'analysis'
+      ? byAnalysis.values()
+      : bySample.values().flatMap((bySubstance) => bySubstance.values());
+  for (const values of sources) {
+    const row = toRow(values, columns, per);
+    const present = countAnswered(variables, row.values);
+    if (!requireAll || present === variables.length) found.push({ present, row });
+    if (turns.isOver(STEPS_PER_ROW + values.length)) await turns.next();
+  }
+  const rows = found
     .sort(
       (a, b) =>
         b.present - a.present ||
@@ -264,15 +300,25 @@ export function buildSampleTable(
           : 0),
     )
     .map(({ row }) => row);
-  const withAll = [...bySample.values()].filter((values) => {
-    const measurements = values.map(({ measurement }) => measurement);
-    return countAnswered(variables, measurements) === variables.length;
-  });
+
+  let samplesWithAll = 0;
+  let totalMeasurements = 0;
+  for (const bySubstance of bySample.values()) {
+    const hasAll = bySubstance.values().some((values) => {
+      const measurements = values.map(({ measurement }) => measurement);
+      return countAnswered(variables, measurements) === variables.length;
+    });
+    if (hasAll) samplesWithAll += 1;
+    if (turns.isOver(STEPS_PER_ROW)) await turns.next();
+  }
+  for (const { values } of rows) {
+    for (const { n } of values) totalMeasurements += n;
+  }
   return {
     rows,
     samplesPerVariable: columns,
-    samplesWithAll: samplesOf(withAll.flat()).size,
-    totalMeasurements: rows.flatMap(({ values }) => values).reduce((total, { n }) => total + n, 0),
-    totalSamples: samplesOf(counted).size,
+    samplesWithAll,
+    totalMeasurements,
+    totalSamples: bySample.size,
   };
 }

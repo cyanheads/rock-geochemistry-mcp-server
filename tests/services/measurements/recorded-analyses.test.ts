@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { finishScan, reduceRecord } from '@/services/earthchem/analysis-reduction.js';
 import { analysisRecordSchema } from '@/services/earthchem/earthchem-schemas.js';
+import { attributeValues } from '@/services/measurements/counted-values.js';
 import { buildSampleTable } from '@/services/measurements/sample-rows.js';
 import { describeAnalyses, summarize } from '@/services/measurements/statistics.js';
 import { catalogVariables } from '@/services/vocabulary/variable-catalog.js';
@@ -20,7 +21,7 @@ const records = recorded('astromat-search-apollo-15555-whole-rock').data.map((en
   analysisRecordSchema.parse(entry),
 );
 
-function scan(...inputs: string[]) {
+async function scan(...inputs: string[]) {
   const { variables } = resolveVariables(inputs, vocabulary);
   const reduced = records.map((record) => reduceRecord(record, 'astromat', nameOf));
   return finishScan(reduced, variables, nameOf);
@@ -37,8 +38,8 @@ const REPRINTS = [
 ];
 
 describe('Apollo 15 sample 15555', () => {
-  it('has three reprints among 26 analyses', () => {
-    const analyses = scan('MgO');
+  it('has three reprints among 26 analyses', async () => {
+    const analyses = await scan('MgO');
     expect(analyses).toHaveLength(26);
     expect(
       analyses.flatMap(({ analysisId, repeatsAnalysis }) =>
@@ -47,30 +48,36 @@ describe('Apollo 15 sample 15555', () => {
     ).toEqual(REPRINTS);
   });
 
-  it('has a median of 11.3 wt% MgO over the other 23', () => {
-    const analyses = scan('MgO');
+  it('has a median of 11.3 wt% MgO over the other 23', async () => {
+    const values = attributeValues(await scan('MgO'), ['MgO']);
     const options = { sampled: false, variables: ['MgO'] } as const;
     const numbers = { median: 11.3, unit: 'wt%', nAnalyses: 23, nReprinted: 3, nSamples: 1 };
-    expect(summarize(analyses, { ...options, per: 'analysis' })).toMatchObject([
+    expect(await summarize(values, { ...options, per: 'analysis' })).toMatchObject([
       { ...numbers, n: 23, min: 10.96, max: 16.15 },
     ]);
-    expect(summarize(analyses, { ...options, per: 'sample' })).toMatchObject([
+    expect(await summarize(values, { ...options, per: 'sample' })).toMatchObject([
       { ...numbers, n: 1 },
     ]);
-    expect(describeAnalyses(analyses, ['MgO'])).toMatchObject({ reprinted: 3, withoutSampleId: 0 });
+    expect(await describeAnalyses(values, ['MgO'])).toMatchObject({
+      reprinted: 3,
+      withoutSampleId: 0,
+    });
   });
 
-  it('leaves out the misprinted copper of a reprint', () => {
-    const values = scan('Cu').flatMap(({ measurements }) => measurements);
+  it('leaves out the misprinted copper of a reprint', async () => {
+    const analyses = await scan('Cu');
+    const values = analyses.flatMap(({ measurements }) => measurements);
     expect(values.filter(({ value }) => value === 0.13)).toMatchObject([
       { repeatsAnalysis: '52931-226-R-8' },
     ]);
-    const [copper] = summarize(scan('Cu'), { per: 'analysis', sampled: false, variables: ['Cu'] });
+    const options = { per: 'analysis', sampled: false, variables: ['Cu'] } as const;
+    const [copper] = await summarize(attributeValues(analyses, ['Cu']), options);
     expect(copper?.min).toBeGreaterThan(0.13);
   });
 
-  it('gives an original the elements that only its reprint has', () => {
-    const { rows } = buildSampleTable(scan('MgO', 'Ga'), {
+  it('gives an original the elements that only its reprint has', async () => {
+    const analyses = await scan('MgO', 'Ga');
+    const { rows } = await buildSampleTable(attributeValues(analyses, ['MgO', 'Ga']), {
       per: 'analysis',
       requireAll: false,
       variables: [{ id: 'MgO' }, { id: 'Ga' }],

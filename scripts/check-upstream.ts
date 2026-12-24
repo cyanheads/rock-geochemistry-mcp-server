@@ -34,6 +34,7 @@ import {
   type SearchFilters,
 } from '../src/services/earthchem/earthchem-parameters.js';
 import { distanceKm, planSearch } from '../src/services/earthchem/query-planner.js';
+import { attributeValues } from '../src/services/measurements/counted-values.js';
 import { countEach } from '../src/services/measurements/order.js';
 import { summarize } from '../src/services/measurements/statistics.js';
 import { nodeName, nodePath } from '../src/services/resolved-query.js';
@@ -445,7 +446,9 @@ async function checkScans(): Promise<void> {
         .map(({ publication, repeatsAnalysis }) => `${publication?.code} of ${repeatsAnalysis}`)
         .join('; '),
     );
-    const [row] = summarize(analyses, { per: 'analysis', sampled: false, variables: ['MgO'] });
+    const variables = ['MgO'];
+    const values = attributeValues(analyses, variables);
+    const [row] = await summarize(values, { per: 'analysis', sampled: false, variables });
     report(
       row !== undefined && row.median > 11 && row.median < 11.6,
       'median, 11.3 wt% on 2026-12-23',

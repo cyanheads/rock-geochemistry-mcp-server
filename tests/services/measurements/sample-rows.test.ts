@@ -32,14 +32,15 @@ function analysed(
 
 const VARIABLES = ['MgO', 'Sr87_Sr86', 'E_Nd'].map((code) => variable(code));
 
-function table(
+async function table(
   analyses: readonly ReducedAnalysis[],
-  options: Partial<Parameters<typeof buildSampleTable>[1]> = {},
-): SampleTable {
-  return buildSampleTable(analyses, {
+  { variables = VARIABLES, ...options }: Partial<Parameters<typeof buildSampleTable>[1]> = {},
+): Promise<SampleTable> {
+  const ids = variables.map(({ id }) => id);
+  return buildSampleTable(attributeValues(analyses, ids), {
     per: 'sample',
     requireAll: false,
-    variables: VARIABLES,
+    variables,
     ...options,
   });
 }
@@ -55,8 +56,8 @@ const neodymium = (value: number, overrides = {}) =>
   measurement('E_Nd', value, { unit: 'unitless', ...overrides });
 
 describe('a row for each sample', () => {
-  it('joins the medians of separate analyses', () => {
-    const { rows, totalMeasurements } = table([
+  it('joins the medians of separate analyses', async () => {
+    const { rows, totalMeasurements } = await table([
       analysed('a', 'A', [mgo(7), mgo(8)]),
       analysed('b', 'A', [mgo(12)]),
       analysed('c', 'A', [strontium(0.703)], { publication: { citationNumber: 2, code: 'P2' } }),
@@ -76,8 +77,8 @@ describe('a row for each sample', () => {
     expect(totalMeasurements).toBe(4);
   });
 
-  it('keeps substances apart', () => {
-    const { rows, totalSamples } = table([
+  it('keeps substances apart', async () => {
+    const { rows, totalSamples } = await table([
       analysed('a', 'A', [mgo(8)]),
       analysed('b', 'A', [mgo(48)], { substance: 'OLIVINE' }),
     ]);
@@ -85,9 +86,9 @@ describe('a row for each sample', () => {
     expect(totalSamples).toBe(1);
   });
 
-  it('has the name most analyses use, and every place and setting', () => {
+  it('has the name most analyses use, and every place and setting', async () => {
     const place = (name: string) => ({ name, type: 'RIFT' });
-    const { rows } = table([
+    const { rows } = await table([
       analysed('a', 'A', [mgo(1)], { sample: { name: '15555,950', features: [place('X')] } }),
       analysed('b', 'A', [mgo(2)], {
         sample: { name: '15555', features: [place('X'), place('Y')], tectonicSettings: ['S'] },
@@ -103,14 +104,14 @@ describe('a row for each sample', () => {
     });
   });
 
-  it('leaves a variable without a value out, and never makes it zero', () => {
-    expect(valuesOf(table([analysed('a', 'A', [mgo(0)])]))).toEqual([{ MgO: 0 }]);
+  it('leaves a variable without a value out, and never makes it zero', async () => {
+    expect(valuesOf(await table([analysed('a', 'A', [mgo(0)])]))).toEqual([{ MgO: 0 }]);
   });
 });
 
 describe('a row for each analysis', () => {
-  it('keeps what was measured together, with the median of unequal repeats', () => {
-    const { rows } = table(
+  it('keeps what was measured together, with the median of unequal repeats', async () => {
+    const { rows } = await table(
       [
         analysed('b', 'A', [mgo(7, { laboratory: 'L1', method: 'EMP' }), mgo(9)], {
           comment: 'bomb digestion',
@@ -152,23 +153,23 @@ describe('a reprint', () => {
     ),
   ];
 
-  it.each(['sample', 'analysis'] as const)('adds what its original lacks, per %s', (per) => {
-    const { rows, totalMeasurements } = table(analyses, { per });
+  it.each(['sample', 'analysis'] as const)('adds what its original lacks, per %s', async (per) => {
+    const { rows, totalMeasurements } = await table(analyses, { per });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ nAnalyses: 1, methods: ['XRF', 'TIMS'] });
-    expect(valuesOf(table(analyses, { per }))).toEqual([{ MgO: 11, Sr87_Sr86: 0.699 }]);
+    expect(valuesOf(await table(analyses, { per }))).toEqual([{ MgO: 11, Sr87_Sr86: 0.699 }]);
     expect(rows[0]?.values.map(({ n }) => n)).toEqual([1, 1]);
     expect(totalMeasurements).toBe(2);
   });
 
-  it('counts as a paper of the sample for what it adds, and not for what it repeats', () => {
-    expect(table(analyses).rows[0]).toMatchObject({ nAnalyses: 1, nPublications: 2 });
-    const magnesium = table(analyses, { variables: [variable('MgO')] });
+  it('counts as a paper of the sample for what it adds, and not for what it repeats', async () => {
+    expect((await table(analyses)).rows[0]).toMatchObject({ nAnalyses: 1, nPublications: 2 });
+    const magnesium = await table(analyses, { variables: [variable('MgO')] });
     expect(magnesium.rows[0]).toMatchObject({ nAnalyses: 1, nPublications: 1 });
   });
 
-  it('gives its value to the analysis of the original', () => {
-    const [row] = table(analyses, { per: 'analysis' }).rows;
+  it('gives its value to the analysis of the original', async () => {
+    const [row] = (await table(analyses, { per: 'analysis' })).rows;
     expect(row).toMatchObject({ analysisId: 'a', publication: { citationNumber: 1 } });
     const { counted, repeated } = attributeValues(analyses, ['MgO', 'Sr87_Sr86']);
     expect(
@@ -191,21 +192,25 @@ describe('the table', () => {
     analysed('f', 'A', [mgo(3)]),
   ];
 
-  it('orders rows by variables present, then sample, substance, and analysis', () => {
-    expect(table(analyses).rows.map(({ sampleKey, substance }) => [sampleKey, substance])).toEqual([
+  it('orders rows by variables present, then sample, substance, and analysis', async () => {
+    expect(
+      (await table(analyses)).rows.map(({ sampleKey, substance }) => [sampleKey, substance]),
+    ).toEqual([
       ['petdb:B', 'rock'],
       ['petdb:C', 'rock'],
       ['petdb:A', 'OLIVINE'],
       ['petdb:A', 'rock'],
     ]);
-    const ids = (order: readonly ReducedAnalysis[]) =>
-      table(order, { per: 'analysis' }).rows.map((row) => row.per === 'analysis' && row.analysisId);
-    expect(ids(analyses)).toEqual(['a', 'b', 'd', 'e', 'f', 'c']);
-    expect(ids(analyses.toReversed())).toEqual(ids(analyses));
+    const ids = async (order: readonly ReducedAnalysis[]) => {
+      const { rows } = await table(order, { per: 'analysis' });
+      return rows.map((row) => row.per === 'analysis' && row.analysisId);
+    };
+    expect(await ids(analyses)).toEqual(['a', 'b', 'd', 'e', 'f', 'c']);
+    expect(await ids(analyses.toReversed())).toEqual(await ids(analyses));
   });
 
-  it('counts samples by variable, and those with every variable', () => {
-    expect(table(analyses)).toMatchObject({
+  it('counts samples by variable, and those with every variable', async () => {
+    expect(await table(analyses)).toMatchObject({
       samplesPerVariable: [
         { variable: 'MgO', unit: 'wt%', samples: 3 },
         { variable: 'Sr87_Sr86', unit: 'unitless', samples: 2 },
@@ -217,18 +222,18 @@ describe('the table', () => {
     });
   });
 
-  it('keeps only whole rows when every variable is required, and says how many samples have them', () => {
-    const perSample = table(analyses, { requireAll: true });
+  it('keeps only whole rows when every variable is required, and says how many samples have them', async () => {
+    const perSample = await table(analyses, { requireAll: true });
     expect(perSample.rows.map(({ sampleKey }) => sampleKey)).toEqual(['petdb:B', 'petdb:C']);
     expect(perSample).toMatchObject({ samplesWithAll: 2, totalSamples: 3, totalMeasurements: 6 });
     // Sample B has all three, in two analyses.
-    const perAnalysis = table(analyses, { per: 'analysis', requireAll: true });
+    const perAnalysis = await table(analyses, { per: 'analysis', requireAll: true });
     expect(perAnalysis.rows).toHaveLength(1);
     expect(perAnalysis).toMatchObject({ samplesWithAll: 2, totalMeasurements: 3 });
   });
 
-  it('gives a second unit a column of its own, and counts the variable once', () => {
-    const { rows, samplesPerVariable } = table(
+  it('gives a second unit a column of its own, and counts the variable once', async () => {
+    const { rows, samplesPerVariable } = await table(
       [
         analysed('a', 'A', [mgo(1), mgo(2, { unit: 'mol%' })]),
         analysed('b', 'B', [mgo(3), strontium(0.7)]),
@@ -239,10 +244,10 @@ describe('the table', () => {
     expect(rows.map(({ sampleKey }) => sampleKey)).toEqual(['petdb:B', 'petdb:A']);
   });
 
-  it('is empty without values, those set aside included', () => {
+  it('is empty without values, those set aside included', async () => {
     const unread: Measurement = { ...mgo(0), problem: 'not_a_number', value: null };
     for (const nothing of [[], [analysed('a', 'A', [unread])]]) {
-      expect(table(nothing)).toEqual({
+      expect(await table(nothing)).toEqual({
         rows: [],
         samplesPerVariable: [],
         samplesWithAll: 0,

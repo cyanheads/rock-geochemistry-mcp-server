@@ -1,12 +1,14 @@
 /**
- * @fileoverview Statistics over reduced analyses, and the facts about them that notices report.
- * Pure. Every function leaves out values set aside and measurements that repeat an earlier analysis.
+ * @fileoverview Statistics over the attributed values of a set of analyses, and the facts about them
+ * that notices report. Values set aside and measurements that repeat an earlier analysis are left out.
+ * The results depend on the input alone. A long computation takes turns with other work.
  * @module services/measurements/statistics
  */
 
 import type { DatabaseId, Measurement, PerUnit, ReducedAnalysis } from '../types.js';
-import { type AttributedValue, attributeValues } from './counted-values.js';
-import { compareText, countEach, rankByCount } from './order.js';
+import type { AttributedValue, AttributedValues } from './counted-values.js';
+import { compareText, countEach, getOrAdd, rankByCount } from './order.js';
+import { createTurns, type Turns } from './turns.js';
 import { ppmPerUnit, roundNoise } from './values.js';
 
 /** How to split rows beyond variable, database, substance, and unit. */
@@ -74,91 +76,76 @@ export interface StatisticRow {
   readonly variable: string;
 }
 
-/** The values that make one row. */
-interface Cell {
-  readonly analyses: Map<string, ReducedAnalysis>;
+/** The values that make one row, before anything is computed from them. */
+export interface Cell {
   readonly database: DatabaseId;
   /** Undefined without a grouping. */
   readonly group: string | null | undefined;
-  /** IDs of the analyses by method code. */
-  readonly methods: Map<string, Set<string>>;
-  readonly publications: Set<number>;
-  /** IDs of the reprints left out. */
-  readonly reprinted: Set<string>;
+  /** Reprints left out. Absent when there are none. */
+  readonly reprinted?: ReadonlySet<ReducedAnalysis>;
   readonly substance: string;
   readonly unit: string;
-  /** By sample key. */
-  readonly values: Map<string, number[]>;
+  readonly values: readonly AttributedValue[];
   readonly variable: string;
 }
 
-/** The entry of a map, made on first use. */
-function getOrAdd<K, V>(map: Map<K, V>, key: K, make: () => V): V {
-  let entry = map.get(key);
-  if (entry === undefined) {
-    entry = make();
-    map.set(key, entry);
-  }
-  return entry;
+/** A cell that values are still added to. */
+interface OpenCell extends Cell {
+  reprinted?: Set<ReducedAnalysis>;
+  readonly values: AttributedValue[];
 }
 
-function addToCell(cell: Cell, { analysis, measurement, recordedIn }: AttributedValue): void {
-  const { analysisId, sample } = analysis;
-  getOrAdd(cell.values, sample.key, () => []).push(measurement.value);
-  cell.analyses.set(analysisId, analysis);
-  if (recordedIn.publication) cell.publications.add(recordedIn.publication.citationNumber);
-  if (measurement.method !== undefined) {
-    getOrAdd(cell.methods, measurement.method, () => new Set()).add(analysisId);
-  }
-}
+const newMap = () => new Map();
+const newSet = () => new Set<never>();
 
-/** One analysis's variable in one unit, which is what a reprint repeats. */
-function occurrenceKey({ analysis, measurement }: AttributedValue): string {
-  return JSON.stringify([analysis.analysisId, measurement.variable, measurement.unit]);
-}
+/** The one group of a value when there is no grouping. */
+const UNGROUPED = [undefined] as const;
 
-function toCells(
-  analyses: readonly ReducedAnalysis[],
-  { grouping, variables }: StatisticsOptions,
-): Cell[] {
-  const { counted, repeated } = attributeValues(analyses, variables);
-  const cells = new Map<string, Cell>();
-  const cellsByOccurrence = new Map<string, Set<Cell>>();
+/** Sorts values into cells. Returns the cells of each variable in the order they were first seen. */
+async function toCells(
+  { counted, repeated }: AttributedValues,
+  grouping: Grouping | undefined,
+  turns: Turns,
+): Promise<ReadonlyMap<string, readonly Cell[]>> {
+  const cells = new Map<string, OpenCell[]>();
+  /** By variable, unit, substance, database, and last by group, of which there can be thousands. */
+  const index = new Map<
+    string,
+    Map<string, Map<string, Map<DatabaseId, Map<Cell['group'], OpenCell>>>>
+  >();
+  /** By analysis and variable, for the analyses that have reprints. */
+  const cellsOfOriginals = new Map<ReducedAnalysis, Map<string, Set<OpenCell>>>();
+  for (const { analysis } of repeated) getOrAdd(cellsOfOriginals, analysis, newMap);
   for (const value of counted) {
-    const { database, substance } = value.analysis;
-    const { unit, variable } = value.measurement;
-    const groups = grouping
-      ? new Set(grouping.groupsOf(value.recordedIn, value.measurement))
-      : [undefined];
-    for (const group of groups) {
-      const key = JSON.stringify([variable, database, substance, unit, group]);
-      const cell = getOrAdd(
-        cells,
-        key,
-        (): Cell => ({
-          analyses: new Map(),
-          database,
-          group,
-          methods: new Map(),
-          publications: new Set(),
-          reprinted: new Set(),
-          substance,
-          unit,
-          values: new Map(),
-          variable,
-        }),
-      );
-      addToCell(cell, value);
-      getOrAdd(cellsByOccurrence, occurrenceKey(value), () => new Set()).add(cell);
+    const { analysis, measurement, recordedIn } = value;
+    const { database, substance } = analysis;
+    const { unit, variable } = measurement;
+    const byUnit = getOrAdd(index, variable, newMap);
+    const byDatabase = getOrAdd(getOrAdd(byUnit, unit, newMap), substance, newMap);
+    const byGroup = getOrAdd(byDatabase, database, newMap);
+    const ofOriginal = cellsOfOriginals.get(analysis);
+    const groups = grouping?.groupsOf(recordedIn, measurement) ?? UNGROUPED;
+    for (const group of groups.length > 1 ? new Set(groups) : groups) {
+      const cell = getOrAdd(byGroup, group, (): OpenCell => {
+        const added = { database, group, substance, unit, values: [], variable };
+        getOrAdd(cells, variable, () => []).push(added);
+        return added;
+      });
+      cell.values.push(value);
+      if (ofOriginal) getOrAdd(ofOriginal, variable, newSet).add(cell);
     }
+    if (turns.isOver()) await turns.next();
   }
   // A reprint is counted wherever the value it repeats is, so in its original's groups.
-  for (const value of repeated) {
-    for (const cell of cellsByOccurrence.get(occurrenceKey(value)) ?? []) {
-      cell.reprinted.add(value.recordedIn.analysisId);
+  for (const { analysis, measurement, recordedIn } of repeated) {
+    for (const cell of cellsOfOriginals.get(analysis)?.get(measurement.variable) ?? []) {
+      if (cell.unit !== measurement.unit) continue;
+      cell.reprinted ??= new Set();
+      cell.reprinted.add(recordedIn);
     }
+    if (turns.isOver()) await turns.next();
   }
-  return [...cells.values()];
+  return cells;
 }
 
 /** Type 7: the order statistic at `(n - 1) * p`, interpolated between its neighbours. */
@@ -192,9 +179,20 @@ function describeNumbers(numbers: readonly number[]) {
 }
 
 function toRow(cell: Cell, { per, sampled }: StatisticsOptions): StatisticRow {
-  const { analyses, database, group, methods, publications, reprinted, substance, unit, variable } =
-    cell;
-  const bySample = [...cell.values.values()];
+  const { database, group, reprinted, substance, unit, variable } = cell;
+  const analyses = new Set<ReducedAnalysis>();
+  const methods = new Map<string, Set<ReducedAnalysis>>();
+  const publications = new Set<number>();
+  const valuesBySample = new Map<string, number[]>();
+  for (const { analysis, measurement, recordedIn } of cell.values) {
+    analyses.add(analysis);
+    if (measurement.method !== undefined) {
+      getOrAdd(methods, measurement.method, () => new Set()).add(analysis);
+    }
+    if (recordedIn.publication) publications.add(recordedIn.publication.citationNumber);
+    getOrAdd(valuesBySample, analysis.sample.key, () => []).push(measurement.value);
+  }
+  const bySample = [...valuesBySample.values()];
   const values = bySample.flat();
   const numbers = describeNumbers(per === 'sample' ? bySample.map(median) : values);
   const { n, sd } = numbers;
@@ -210,57 +208,114 @@ function toRow(cell: Cell, { per, sampled }: StatisticsOptions): StatisticRow {
     nSamples: bySample.length,
     nAnalyses: analyses.size,
     nPublications: publications.size,
-    nReprinted: reprinted.size,
-    nAverages: [...analyses.values()].filter(({ isAverage }) => isAverage === true).length,
+    nReprinted: reprinted?.size ?? 0,
+    nAverages: [...analyses].filter(({ isAverage }) => isAverage === true).length,
     nZero: values.filter((value) => value === 0).length,
-    methods: rankByCount(methods.entries().map(([code, ids]) => [code, ids.size] as const)).map(
+    methods: rankByCount(methods.entries().map(([code, by]) => [code, by.size] as const)).map(
       ([code, count]) => ({ code, analyses: count }),
     ),
   };
 }
 
-/** Orders the groups of one variable: as given, else by samples. Groups that weren't given go last. */
-function groupComparison(cells: readonly Cell[], order: readonly string[] = []) {
-  const samples = new Map<string, Set<string>>();
-  const keyOf = ({ group, variable }: Cell) => JSON.stringify([variable, group]);
-  for (const cell of cells) {
-    const keys = getOrAdd(samples, keyOf(cell), () => new Set());
-    for (const sample of cell.values.keys()) keys.add(sample);
+function countSamples(cells: readonly Cell[]): number {
+  const samples = new Set<string>();
+  for (const { values } of cells) {
+    for (const { analysis } of values) samples.add(analysis.sample.key);
   }
-  const position = new Map(order.map((group, index) => [group, index]));
-  const positionOf = ({ group }: Cell) => position.get(group ?? '') ?? order.length;
-  const samplesIn = (cell: Cell) => samples.get(keyOf(cell))?.size ?? 0;
-  return (a: Cell, b: Cell) =>
-    positionOf(a) - positionOf(b) ||
-    samplesIn(b) - samplesIn(a) ||
-    compareText(a.group ?? '', b.group ?? '');
+  return samples.size;
 }
 
 /**
- * Computes every row, ordered by variable as given, then group, then substance and unit by `n`.
- * `per: 'sample'` takes the median of each sample's values first; a sample in two groups has a value
- * in each.
+ * Orders the cells of one variable: groups as given, else by samples, then substance and unit by `n`.
+ * Groups that weren't given go last.
  */
-export function summarize(
-  analyses: readonly ReducedAnalysis[],
-  options: StatisticsOptions,
-): StatisticRow[] {
-  const cells = toCells(analyses, options);
-  const variableIndex = new Map(options.variables.map((variable, index) => [variable, index]));
-  const indexOf = ({ variable }: Cell) => variableIndex.get(variable) ?? 0;
-  const compareGroups = groupComparison(cells, options.grouping?.order);
-  return cells
-    .map((cell) => ({ cell, row: toRow(cell, options) }))
+async function inOrder(
+  cells: readonly Cell[],
+  { grouping, per }: StatisticsOptions,
+  turns: Turns,
+): Promise<Cell[]> {
+  const order = grouping?.order ?? [];
+  const positions = new Map(order.map((group, index) => [group, index]));
+  const byGroup = Map.groupBy(cells, ({ group }) => group);
+  const samplesIn = new Map<Cell['group'], number>();
+  for (const [group, own] of byGroup) {
+    // Alone, a group has no other to come before.
+    if (byGroup.size > 1) samplesIn.set(group, countSamples(own));
+    if (turns.isOver(own.length)) await turns.next();
+  }
+  const ranked: { cell: Cell; n: number; position: number; samples: number }[] = [];
+  for (const cell of cells) {
+    ranked.push({
+      cell,
+      n: per === 'sample' ? countSamples([cell]) : cell.values.length,
+      position: positions.get(cell.group ?? '') ?? order.length,
+      samples: samplesIn.get(cell.group) ?? 0,
+    });
+    if (turns.isOver(cell.values.length)) await turns.next();
+  }
+  return ranked
     .sort(
       (a, b) =>
-        indexOf(a.cell) - indexOf(b.cell) ||
-        compareGroups(a.cell, b.cell) ||
-        b.row.n - a.row.n ||
-        compareText(a.row.database, b.row.database) ||
-        compareText(a.row.substance, b.row.substance) ||
-        compareText(a.row.unit, b.row.unit),
+        a.position - b.position ||
+        b.samples - a.samples ||
+        compareText(a.cell.group ?? '', b.cell.group ?? '') ||
+        b.n - a.n ||
+        compareText(a.cell.database, b.cell.database) ||
+        compareText(a.cell.substance, b.cell.substance) ||
+        compareText(a.cell.unit, b.cell.unit),
     )
-    .map(({ row }) => row);
+    .map(({ cell }) => cell);
+}
+
+/**
+ * Sorts values into the cells of the rows, in the order of the rows: by variable as given, then group,
+ * then substance and unit by `n`. Grouped by sample, a scan has hundreds of thousands, so compute only
+ * the rows that are wanted from them, with {@link toRows}.
+ *
+ * @throws The signal's reason once the call is cancelled.
+ */
+export async function arrangeCells(
+  values: AttributedValues,
+  options: StatisticsOptions,
+  signal?: AbortSignal,
+): Promise<Cell[]> {
+  const turns = createTurns(signal);
+  const cells = await toCells(values, options.grouping, turns);
+  const arranged: Cell[][] = [];
+  for (const variable of options.variables) {
+    arranged.push(await inOrder(cells.get(variable) ?? [], options, turns));
+  }
+  return arranged.flat();
+}
+
+/**
+ * Computes the rows of some cells. `per: 'sample'` takes the median of each sample's values first; a
+ * sample in two groups has a value in each.
+ *
+ * @param options - Those the cells were arranged with.
+ * @throws The signal's reason once the call is cancelled.
+ */
+export async function toRows(
+  cells: readonly Cell[],
+  options: StatisticsOptions,
+  signal?: AbortSignal,
+): Promise<StatisticRow[]> {
+  const turns = createTurns(signal);
+  const rows: StatisticRow[] = [];
+  for (const cell of cells) {
+    rows.push(toRow(cell, options));
+    if (turns.isOver(cell.values.length)) await turns.next();
+  }
+  return rows;
+}
+
+/** Computes every row, in the order of {@link arrangeCells}. */
+export async function summarize(
+  values: AttributedValues,
+  options: StatisticsOptions,
+  signal?: AbortSignal,
+): Promise<StatisticRow[]> {
+  return toRows(await arrangeCells(values, options, signal), options, signal);
 }
 
 /**
@@ -332,7 +387,10 @@ function findUnlikelyUnits(values: readonly AttributedValue[]): UnlikelyUnit[] {
       : [];
   });
   return [...Map.groupBy(sized, ({ substance }) => substance)].flatMap(([substance, own]) => {
-    const [usual, ...others] = [...Map.groupBy(own, ({ size }) => size).values()]
+    const bySize = Map.groupBy(own, ({ size }) => size);
+    // One size alone has no other to be compared with.
+    if (bySize.size === 1) return [];
+    const [usual, ...others] = [...bySize.values()]
       .map((group) => ({
         count: group.length,
         median: median(group.map(({ value }) => value)),
@@ -354,12 +412,19 @@ function findUnlikelyUnits(values: readonly AttributedValue[]): UnlikelyUnit[] {
 
 function describeVariable(variable: string, values: readonly AttributedValue[]): VariableFacts {
   const units = countEach(values.map(({ measurement }) => measurement.unit));
-  const byRecord = new Map<string, Set<number>>();
-  for (const { measurement, recordedIn } of values) {
-    const { unit, value } = measurement;
-    getOrAdd(byRecord, JSON.stringify([recordedIn.analysisId, unit]), () => new Set()).add(value);
+  // The values of one record stand together. One that stands alone has nothing to differ from.
+  const repeats = values.filter(
+    ({ recordedIn }, index) =>
+      recordedIn === values[index - 1]?.recordedIn || recordedIn === values[index + 1]?.recordedIn,
+  );
+  const byRecord = new Map<ReducedAnalysis, Map<string, Set<number>>>();
+  for (const { measurement, recordedIn } of repeats) {
+    const byUnit = getOrAdd(byRecord, recordedIn, newMap);
+    getOrAdd(byUnit, measurement.unit, () => new Set()).add(measurement.value);
   }
-  const withSeveral = [...byRecord].filter(([, different]) => different.size > 1);
+  const withSeveral = [...byRecord.values()]
+    .flatMap((byUnit) => [...byUnit.values()])
+    .filter((different) => different.size > 1);
   return {
     variable,
     aboveWhole: values.filter(
@@ -373,20 +438,30 @@ function describeVariable(variable: string, values: readonly AttributedValue[]):
   };
 }
 
-/** Counts what the notices report. */
-export function describeAnalyses(
-  analyses: readonly ReducedAnalysis[],
+/**
+ * Counts what the notices report.
+ *
+ * @param variables - Those to give facts about. The other counts are over all the values.
+ * @throws The signal's reason once the call is cancelled.
+ */
+export async function describeAnalyses(
+  { counted, repeated }: AttributedValues,
   variables: readonly string[],
-): AnalysisFacts {
-  const { counted, repeated } = attributeValues(analyses, variables);
+  signal?: AbortSignal,
+): Promise<AnalysisFacts> {
+  const turns = createTurns(signal);
   const used = [...new Set(counted.map(({ analysis }) => analysis))];
   const byVariable = Map.groupBy(counted, ({ measurement }) => measurement.variable);
+  const facts: VariableFacts[] = [];
+  for (const variable of variables) {
+    const own = byVariable.get(variable) ?? [];
+    facts.push(describeVariable(variable, own));
+    if (turns.isOver(own.length)) await turns.next();
+  }
   return {
     averages: used.filter(({ isAverage }) => isAverage === true).length,
     reprinted: new Set(repeated.map(({ recordedIn }) => recordedIn)).size,
-    variables: variables.map((variable) =>
-      describeVariable(variable, byVariable.get(variable) ?? []),
-    ),
+    variables: facts,
     withoutSampleId: used.filter(({ sample }) => sample.keyedBy !== 'id').length,
   };
 }

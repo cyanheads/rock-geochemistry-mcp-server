@@ -57,6 +57,10 @@ export function unwrapRing(ring: readonly Position[]): UnwrappedRing {
 }
 
 function isOnEdge([x, y]: Position, [x1, y1]: Position, [x2, y2]: Position): boolean {
+  // A point this far outside the edge's own box is not on it. That settles nearly every edge.
+  const margin = 2 * ON_EDGE_DEG;
+  if (x < Math.min(x1, x2) - margin || x > Math.max(x1, x2) + margin) return false;
+  if (y < Math.min(y1, y2) - margin || y > Math.max(y1, y2) + margin) return false;
   const [dx, dy] = [x2 - x1, y2 - y1];
   const squaredLength = dx * dx + dy * dy;
   const along = squaredLength === 0 ? 0 : ((x - x1) * dx + (y - y1) * dy) / squaredLength;
@@ -83,10 +87,24 @@ function longitudeRange(points: readonly Position[]) {
   return { west: Math.min(...longitudes), east: Math.max(...longitudes) };
 }
 
+/** A ring unwrapped, and its westernmost and easternmost longitudes. */
+type RingShape = Pick<UnwrappedRing, 'points'> & ReturnType<typeof longitudeRange>;
+
+const shapes = new WeakMap<readonly Position[], RingShape>();
+
+/** The shape of a ring. Built once for each, since a call asks one ring about thousands of points. */
+function shapeOf(ring: readonly Position[]): RingShape {
+  const known = shapes.get(ring);
+  if (known) return known;
+  const { points } = unwrapRing(ring);
+  const shape = { points, ...longitudeRange(points) };
+  shapes.set(ring, shape);
+  return shape;
+}
+
 /** Whether a point is in a polygon, edges included, by the even-odd rule. */
 export function isInPolygon([longitude, latitude]: Position, ring: readonly Position[]): boolean {
-  const { points } = unwrapRing(ring);
-  const { east, west } = longitudeRange(points);
+  const { east, points, west } = shapeOf(ring);
   // The point is tried at each turn where the unwrapped ring could hold it.
   let turn = Math.ceil((west - ON_EDGE_DEG - longitude) / 360);
   for (; longitude + 360 * turn <= east + ON_EDGE_DEG; turn++) {

@@ -7,6 +7,7 @@
  * @module tests/helpers/fake-network
  */
 
+import { setImmediate } from 'node:timers/promises';
 import { createMockContext, type MockContextLogger } from '@cyanheads/mcp-ts-core/testing';
 import { vi } from 'vitest';
 import type { Call } from '@/services/types.js';
@@ -154,9 +155,16 @@ export function watch<T>(start: () => Promise<T>): {
   return { outcome, settled: () => isSettled };
 }
 
-/** Starts something and advances the clock until nothing is left to wait for. */
+/**
+ * Starts something and advances the clock until it has ended and nothing is left to wait for. A long
+ * computation takes real turns of the event loop, and can wait for the clock again after one.
+ */
 export async function finish<T>(start: () => Promise<T>): Promise<Outcome<T>> {
-  const { outcome } = watch(start);
+  const { outcome, settled } = watch(start);
   await vi.runAllTimersAsync();
+  while (!settled()) {
+    await setImmediate();
+    await vi.runAllTimersAsync();
+  }
   return outcome;
 }

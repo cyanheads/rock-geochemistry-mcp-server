@@ -7,6 +7,7 @@
 import type { RecordedValue } from '../earthchem/earthchem-schemas.js';
 import type { Measurement, NumberProblem } from '../types.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
+import { getOrAdd } from './order.js';
 
 /** Reported text as a number, or why it has none. */
 type NumberReading =
@@ -201,13 +202,21 @@ export function readMeasurements(
  * after conversion become the first of them. Different values are all kept. Values set aside are
  * kept as they are.
  */
-export function mergeEqualRepeats(measurements: readonly Measurement[]): Measurement[] {
-  const seen = new Set<string>();
+export function mergeEqualRepeats<T extends Pick<Measurement, 'unit' | 'value' | 'variable'>>(
+  measurements: readonly T[],
+): readonly T[] {
+  // Most analyses hold every variable once, and then there is nothing to compare.
+  if (new Set(measurements.map(({ variable }) => variable)).size === measurements.length) {
+    return measurements;
+  }
+  /** Values by variable and unit. */
+  const seen = new Map<string, Map<string, Set<number>>>();
   return measurements.filter(({ unit, value, variable }) => {
     if (value === null) return true;
-    const key = JSON.stringify([variable, unit, value]);
-    if (seen.has(key)) return false;
-    seen.add(key);
+    const byUnit = getOrAdd(seen, variable, () => new Map());
+    const values = getOrAdd(byUnit, unit, () => new Set());
+    if (values.has(value)) return false;
+    values.add(value);
     return true;
   });
 }
