@@ -1,0 +1,42 @@
+{
+  "name": "rock-geochemistry-mcp-server",
+  "version": "0.1.0",
+  "description": "Look up the measured chemistry of rocks, minerals, and meteorites from GEOROC, PetDB, and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/rock-geochemistry-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/rock-geochemistry-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
+    "geochemistry",
+    "geology",
+    "petrology",
+    "geoscience",
+    "georoc",
+    "petdb",
+    "astromat",
+    "isotopes",
+    "meteorites"
+  ],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "rock-geochemistry-mcp-server",
+    "shortDescription": "Measured chemistry of rocks, minerals, and meteorites, with statistics and source papers.",
+    "longDescription": "Read-only access to the measured chemistry of rocks, minerals, and meteorites compiled by GEOROC, PetDB, and Astromat: look up analyses, summarize them with statistics, pull sample tables, and trace values to the papers that reported them.",
+    "developerName": "cyanheads",
+    "category": "science",
+    "capabilities": ["Read"],
+    "websiteURL": "https://github.com/cyanheads/rock-geochemistry-mcp-server#readme",
+    "defaultPrompt": []
+  }
+}

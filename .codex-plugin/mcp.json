@@ -1,0 +1,9 @@
+{
+  "rock-geochemistry-mcp-server": {
+    "command": "npx",
+    "args": ["-y", "@cyanheads/rock-geochemistry-mcp-server"],
+    "env": {
+      "MCP_TRANSPORT_TYPE": "stdio"
+    }
+  }
+}

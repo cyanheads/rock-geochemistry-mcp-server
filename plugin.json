@@ -1,0 +1,32 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rock-geochemistry-mcp-server",
+  "version": "0.1.0",
+  "description": "Look up the measured chemistry of rocks, minerals, and meteorites from GEOROC, PetDB, and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/rock-geochemistry-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/rock-geochemistry-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
+    "geochemistry",
+    "geology",
+    "petrology",
+    "geoscience",
+    "georoc",
+    "petdb",
+    "astromat",
+    "isotopes",
+    "meteorites"
+  ]
+}
