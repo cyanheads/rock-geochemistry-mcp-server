@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "rock-geochemistry-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"

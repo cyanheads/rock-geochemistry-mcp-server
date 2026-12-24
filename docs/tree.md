@@ -1,6 +1,6 @@
 # rock-geochemistry-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 11:47:20
+Generated on: 2026-12-24 12:38:41
 
 ```text
 rock-geochemistry-mcp-server/
@@ -24,6 +24,7 @@ rock-geochemistry-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -412,6 +413,7 @@ rock-geochemistry-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CITATION.cff
 ├── CLAUDE.md
 ├── devcheck.config.json
