@@ -612,6 +612,92 @@ describe('a build that does not finish', () => {
   }
 });
 
+describe('room for a new canvas', () => {
+  const MINUTE = 60_000;
+  /** One build of REQUEST stages two rows and four measurements. */
+  const BUILD = 6;
+
+  function holding(mostCanvases: number, mostRows: number): void {
+    bridge = createCanvasBridge(engine.canvas, ABSOLUTE_CAP_MS, {
+      canvases: { keptMs: 10 * MINUTE, mostCanvases, mostRows },
+    });
+  }
+  const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * MINUTE);
+  const refusalOf = async (canvasId: string) =>
+    (await failureOf(bridge.describe(canvasId, undefined, makeCall()))).data?.reason;
+
+  it.each([
+    ['canvases', 2, 1_000],
+    ['rows', 100, 2 * BUILD],
+  ])(
+    'comes from the canvas unused for longest when the %s are at their limit',
+    async (_what, canvases, rows) => {
+      holding(canvases, rows);
+      const first = await stage();
+      const second = await stage();
+      later(5);
+      await select(first.canvasId, `SELECT 1 FROM ${first.rowsTable}`);
+      later(10);
+      const third = await stage();
+      await expect(refusalOf(second.canvasId)).resolves.toBe('canvas_not_found');
+      for (const { canvasId } of [first, third]) {
+        await expect(bridge.describe(canvasId, undefined, makeCall())).resolves.toMatchObject({
+          tables: [{}, {}],
+        });
+      }
+    },
+  );
+
+  it('takes the provenance of a dropped canvas with it', async () => {
+    holding(1, 1_000);
+    const first = await stage();
+    await expect(state.list()).resolves.toMatchObject({ items: [{}] });
+    later(10);
+    const second = await stage();
+    const { items } = await state.list();
+    expect(items.map(({ key }) => key)).toEqual([expect.stringContaining(second.canvasId)]);
+    expect(items[0]?.key).not.toContain(first.canvasId);
+  });
+
+  it('is refused while every canvas was used in the last ten minutes', async () => {
+    holding(1, 1_000);
+    const first = await stage();
+    later(9);
+    const refused = await failureOf(stage());
+    expect(refused).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      message: 'This server holds as many staged tables as it can right now.',
+      data: {
+        reason: 'canvas_capacity_exhausted',
+        retryable: true,
+        recovery: { hint: RECOVERIES.canvas_capacity_exhausted },
+      },
+    });
+    // The canvas that is there still takes tables.
+    await expect(stage({ canvasId: first.canvasId })).resolves.toBeDefined();
+  });
+
+  it('goes to one of two builds that start together', async () => {
+    holding(1, 1_000);
+    const [one, other] = await Promise.allSettled([stage(), stage()]);
+    expect([one.status, other.status]).toEqual(['fulfilled', 'rejected']);
+  });
+
+  it('comes back when a build fails, a table is dropped, or a canvas expires', async () => {
+    holding(1, BUILD);
+    const call = makeCall();
+    vi.spyOn(call.ctx.state, 'set').mockRejectedValueOnce(new Error('Storage is down.'));
+    await expect(bridge.stage(REQUEST, call)).rejects.toThrow('Storage is down.');
+    const first = await stage();
+    await bridge.drop(first.canvasId, first.measurementsTable, makeCall());
+    await bridge.drop(first.canvasId, first.rowsTable, makeCall());
+    await expect(stage({ canvasId: first.canvasId })).resolves.toBeDefined();
+    vi.setSystemTime(START.getTime() + TTL_MS + 1);
+    await expect(refusalOf(first.canvasId)).resolves.toBe('canvas_not_found');
+    await expect(stage()).resolves.toBeDefined();
+  });
+});
+
 describe('without a workspace', () => {
   it.each([
     ['the canvas is off', () => undefined],

@@ -47,6 +47,7 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
       .string()
       .trim()
       .min(1)
+      .max(20_000)
       .describe(
         'One SELECT. In a measurements table, WHERE value IS NOT NULL AND repeats_analysis IS NULL keeps the values that the statistics use.',
       ),
@@ -134,8 +135,41 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
     {
       reason: 'denied_function',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The SQL calls a function that reads files or engine settings, or runs SQL from a string',
-      recovery: 'Send one read-only SELECT over the tables rockchem_dataframe_describe lists.',
+      when: 'The SQL calls a function that is not available here, such as one that reads files or engine settings or runs SQL from a string',
+      recovery:
+        'Leave out the function the message names, or use what it suggests, and query only the tables rockchem_dataframe_describe lists.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'query_too_complex',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The SELECT multiplies its own columns, aliases, or subqueries beyond what one query may',
+      recovery:
+        'Use each column and alias fewer times in one expression, or aggregate with GROUP BY before combining values.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'result_too_large',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The result holds more than 4 MB or 500 columns',
+      recovery:
+        'Name only the columns you need, lower limit, or aggregate with GROUP BY. To read all rows, page with ORDER BY, LIMIT, and OFFSET in the SQL.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'query_timeout',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The SELECT ran for 30 seconds without finishing',
+      recovery:
+        'Filter with WHERE before joining, and join on a key such as sample_key, so that fewer rows are combined.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'sql_busy',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'Other queries, on this canvas or on others, held every turn too long',
+      retryable: true,
+      recovery: 'Repeat the same rockchem_dataframe_query call in a few seconds.',
       thrownBy: 'service',
     },
     {

@@ -9,6 +9,7 @@ import { JsonRpcErrorCode, validationError } from '@cyanheads/mcp-ts-core/errors
 import { createMockContext, runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dataframeQuery } from '@/mcp-server/tools/definitions/dataframe-query.tool.js';
+import { SQL_LIMITS } from '@/services/canvas/caller-sql.js';
 import {
   getCanvasBridge,
   initCanvasBridge,
@@ -260,6 +261,8 @@ describe('SQL as people write it', () => {
 const FIX =
   'Fix the names or syntax the message points to; rockchem_dataframe_describe lists every table and column.';
 const ONE_SELECT = 'Send one read-only SELECT over the tables rockchem_dataframe_describe lists.';
+const OTHER_FUNCTION =
+  'Leave out the function the message names, or use what it suggests, and query only the tables rockchem_dataframe_describe lists.';
 
 describe('failures of the canvas', () => {
   type Result = Awaited<ReturnType<typeof run>>;
@@ -402,6 +405,83 @@ it('stops when the caller goes away', async () => {
   });
 });
 
+describe('the limits of one query', () => {
+  const { ServiceUnavailable, Timeout, ValidationError } = JsonRpcErrorCode;
+
+  it('return 2,000 whole rows of a measurements table', async () => {
+    const { row_count, rows } = await answer(
+      `SELECT m.* FROM ${staged.measurementsTable} m, range(2000)`,
+      2_000,
+    );
+    expect(row_count).toBe(2_000);
+    expect(rows.at(-1)).toEqual(rows[0]);
+  });
+
+  it.each([
+    [
+      'a result over 4 MB',
+      `SELECT repeat('x', 1000) || repeat('y', 1000) AS v FROM range(3000)`,
+      'result_too_large',
+      'These 2,000 rows hold 4,002,000 bytes, and one call returns at most 4,000,000.',
+      'Name only the columns you need, lower limit, or aggregate with GROUP BY. To read all rows, page with ORDER BY, LIMIT, and OFFSET in the SQL.',
+    ],
+    [
+      'a function that is not available',
+      "SELECT lpad('x', 5000, 'y')",
+      'denied_function',
+      'lpad() takes a length written as a plain number here, at most 1000.',
+      OTHER_FUNCTION,
+    ],
+    [
+      'a SELECT that multiplies its own columns',
+      `SELECT 1 AS a0, ${Array.from({ length: 16 }, (_, i) => `a${i} + a${i} AS a${i + 1}`).join(', ')}`,
+      'query_too_complex',
+      'This SELECT uses its own aliases, or *, so often that it comes to more than 20000 expressions.',
+      'Use each column and alias fewer times in one expression, or aggregate with GROUP BY before combining values.',
+    ],
+  ])('refuse %s, with what to do instead', async (_what, sql, reason, message, hint) => {
+    const result = await run(sql, { limit: 2_000 });
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({
+      error: { code: ValidationError, message, data: { reason, recovery: { hint } } },
+    });
+    const text = readBack(textOf(result));
+    expect(text).toContain(message);
+    expect(text).toContain(hint);
+  });
+
+  it('refuse SQL of more than 20,000 characters', async () => {
+    const padded = (length: number) => `SELECT 1 AS a --${'x'.repeat(length - 16)}`;
+    expect((await run(padded(20_000))).isError).toBeFalsy();
+    const result = await run(padded(20_001));
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toMatch(/sql/);
+  });
+
+  it.each([
+    [
+      'the time is up',
+      { runMs: 50 },
+      { code: Timeout, reason: 'query_timeout' },
+      /still running after/,
+      /Filter with WHERE before joining/,
+    ],
+    [
+      'as many run as may',
+      { mostRunning: 0, mostWaiting: 0 },
+      { code: ServiceUnavailable, reason: 'sql_busy' },
+      /No turn came free/,
+      /in a few seconds/,
+    ],
+  ])('say so when %s', async (_when, limits, { code, reason }, message, hint) => {
+    initCanvasBridge(engine.canvas, ABSOLUTE_CAP_MS, { sql: { ...SQL_LIMITS, ...limits } });
+    const result = await run('SELECT count(*) FROM range(100000000000000) AS t(i) WHERE i % 7 = 3');
+    expect(result.structuredContent).toMatchObject({ error: { code, data: { reason } } });
+    expect(textOf(result)).toMatch(message);
+    expect(textOf(result)).toMatch(hint);
+  });
+});
+
 it('is declared as the design says', () => {
   expect(dataframeQuery.annotations).toMatchObject({
     readOnlyHint: true,
@@ -411,17 +491,21 @@ it('is declared as the design says', () => {
   const declared = Object.fromEntries(
     (dataframeQuery.errors ?? []).map(({ code, reason, recovery }) => [reason, { code, recovery }]),
   );
-  const { NotFound, ServiceUnavailable, ValidationError } = JsonRpcErrorCode;
+  const { NotFound, ServiceUnavailable, Timeout, ValidationError } = JsonRpcErrorCode;
   expect(declared).toEqual({
     canvas_not_found: { code: NotFound, recovery: expect.any(String) },
     canvas_unavailable: { code: ServiceUnavailable, recovery: expect.any(String) },
-    denied_function: { code: ValidationError, recovery: ONE_SELECT },
+    denied_function: { code: ValidationError, recovery: OTHER_FUNCTION },
     denied_function_in_plan: { code: ValidationError, recovery: ONE_SELECT },
     invalid_sql: { code: ValidationError, recovery: FIX },
     missing_table: { code: NotFound, recovery: expect.any(String) },
     multi_statement: { code: ValidationError, recovery: ONE_SELECT },
     non_select_statement: { code: ValidationError, recovery: ONE_SELECT },
     plan_operator_not_allowed: { code: ValidationError, recovery: ONE_SELECT },
+    query_timeout: { code: Timeout, recovery: expect.stringMatching(/WHERE/) },
+    query_too_complex: { code: ValidationError, recovery: expect.stringMatching(/GROUP BY/) },
+    result_too_large: { code: ValidationError, recovery: expect.stringMatching(/columns/) },
+    sql_busy: { code: ServiceUnavailable, recovery: expect.stringMatching(/seconds/) },
     sql_execution_error: { code: ValidationError, recovery: FIX },
     sql_parse_error: { code: ValidationError, recovery: FIX },
     sql_read_only: { code: ValidationError, recovery: ONE_SELECT },

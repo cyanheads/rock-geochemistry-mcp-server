@@ -69,7 +69,7 @@ export const dataframeDescribe = tool('rockchem_dataframe_describe', {
     expires_at: z
       .string()
       .describe(
-        'When the canvas and its tables are deleted, ISO 8601. Using the canvas extends it.',
+        'When the canvas and its tables expire, ISO 8601. Using the canvas extends it. A busy server can drop a canvas sooner, after 10 minutes without use.',
       ),
   }),
 
