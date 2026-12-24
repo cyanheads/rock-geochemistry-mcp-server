@@ -109,7 +109,7 @@ describe('a damaged cursor is refused', () => {
     ['a sign', `-${CURSOR}`],
     [
       'the digest of another position',
-      encodeCursor({ query: 0 }, QUERY).replace('..', `.${AFTER}.`),
+      encodeCursor({ query: 0 }, QUERY).replaceAll('..', `.${AFTER}.`),
     ],
     ['only an ID', AFTER],
     ['a number', '2'],

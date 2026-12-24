@@ -1021,7 +1021,7 @@ describe('an answer with everything in it', () => {
     expect(paper).toMatchObject({
       code: 'O*NEIL* | CO, 1979',
       // A few titles on record are broken over two lines. They come as one.
-      title: MARKDOWN.replace('\n', ' '),
+      title: MARKDOWN.replaceAll('\n', ' '),
       journal: 'J | *PETROL*',
       volume: '_7_',
       pages: '1-*2*',
