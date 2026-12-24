@@ -94,20 +94,87 @@ export function plainWords(name: string): string[] {
   return letterRuns(name).map(singular);
 }
 
-/** Fewest single-character insertions, deletions, and replacements that turn one text into the other. */
-export function editDistance(from: string, to: string): number {
+/**
+ * Fewest single-character insertions, deletions, and replacements that turn one text into the other.
+ *
+ * @param limit - Where the distance is this or more, the comparison ends early, and the result is some
+ * number from the limit up to the distance.
+ */
+export function editDistance(from: string, to: string, limit = Number.POSITIVE_INFINITY): number {
+  const letters = [...from];
+  const lengthDifference = Math.abs(letters.length - to.length);
+  if (lengthDifference >= limit) return lengthDifference;
+  const row = Uint32Array.from({ length: to.length + 1 }, (_, column) => column);
   let distance = to.length;
-  let row = Array.from({ length: to.length + 1 }, (_, column) => column);
-  for (const [index, letter] of [...from].entries()) {
+  for (const [index, letter] of letters.entries()) {
+    // A letter that takes two code units is like none of the other text's single ones.
+    const code = letter.length === 1 ? letter.charCodeAt(0) : -1;
     let diagonal = index;
     distance = index + 1;
-    row = row.map((above, column) => {
-      if (column === 0) return distance;
-      const replaced = diagonal + (letter === to.charAt(column - 1) ? 0 : 1);
+    row[0] = distance;
+    let lowest = distance;
+    for (let column = 1; column <= to.length; column++) {
+      const above = row[column] as number;
+      const replaced = code === to.charCodeAt(column - 1) ? diagonal : diagonal + 1;
       distance = Math.min(above + 1, distance + 1, replaced);
+      row[column] = distance;
       diagonal = above;
-      return distance;
-    });
+      lowest = Math.min(lowest, distance);
+    }
+    // No later row holds less than the lowest number of this one.
+    if (lowest >= limit) return lowest;
   }
   return distance;
+}
+
+/**
+ * Makes a quick lower bound of {@link editDistance} from one text: every letter of the longer one that
+ * has no counterpart in the other, wherever it stands, costs a change.
+ */
+function fewestChangesFrom(from: string): (to: string) => number {
+  const letters = [...from];
+  const counts = new Map<string, number>();
+  for (const letter of letters) counts.set(letter, (counts.get(letter) ?? 0) + 1);
+  return (to) => {
+    const left = new Map(counts);
+    let shared = 0;
+    for (const letter of to) {
+      const count = left.get(letter) ?? 0;
+      if (count === 0) continue;
+      left.set(letter, count - 1);
+      shared += 1;
+    }
+    return Math.max(letters.length, to.length) - shared;
+  };
+}
+
+/**
+ * The candidates closest to a text by {@link editDistance}, each by the closest of its forms. Of two
+ * that are equally close, the earlier one comes first.
+ */
+export function closest<T>(
+  wanted: string,
+  candidates: Iterable<T>,
+  formsOf: (candidate: T) => readonly string[],
+  count: number,
+): T[] {
+  const fewestChanges = fewestChangesFrom(wanted);
+  const best: { readonly candidate: T; readonly distance: number }[] = [];
+  for (const candidate of candidates) {
+    // Once there are enough, only one closer than the last of them gets in.
+    let limit = best[count - 1]?.distance ?? Number.POSITIVE_INFINITY;
+    let isCloser = false;
+    for (const form of formsOf(candidate)) {
+      if (fewestChanges(form) >= limit) continue;
+      const distance = editDistance(wanted, form, limit);
+      if (distance >= limit) continue;
+      limit = distance;
+      isCloser = true;
+    }
+    if (!isCloser) continue;
+    const place = best.findLastIndex(({ distance }) => distance <= limit) + 1;
+    best.splice(place, 0, { candidate, distance: limit });
+    best.length = Math.min(best.length, count);
+  }
+  return best.map(({ candidate }) => candidate);
 }

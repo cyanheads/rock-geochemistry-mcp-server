@@ -56,10 +56,39 @@ export function tableOf<T>(columns: readonly Column<T>[], rows: readonly T[]): s
 
 /**
  * An ID or a cursor, for copying into later calls. A code span, because escaping would put a backslash
- * into one that has a mark at its edge. None holds a backtick. Empty when absent.
+ * into one that has a mark at its edge. Empty when absent.
+ *
+ * The fence is longer than any run of backticks in the ID. A code span can't hold a line break, nor a
+ * pipe that reads the same inside a table and outside one, so an ID with either is escaped text in
+ * `<code>`.
  */
 export function idSpan(id: string | undefined): string {
-  return id === undefined ? '' : `\`${id}\``;
+  if (id === undefined) return '';
+  if (/[|\r\n]/.test(id)) {
+    const written = id.split(/([\r\n])/).map((part, index) =>
+      // Every second part is the line break itself.
+      index % 2 === 1 ? `&#${part.charCodeAt(0)};` : escapeMarkdownInline(part),
+    );
+    return `<code>${written.join('')}</code>`;
+  }
+  const longestRun = Math.max(0, ...(id.match(/`+/g) ?? []).map(({ length }) => length));
+  const fence = '`'.repeat(longestRun + 1);
+  // Markdown drops one space from each end when both have one.
+  const pad = /^`|`$|^ .* $/.test(id) ? ' ' : '';
+  return `${fence}${pad}${id}${pad}${fence}`;
+}
+
+/** An address from a record, shown in full. Only a web address becomes a link. */
+export function addressLink(url: string): string {
+  return URL.canParse(url) && /^https?:/i.test(url) ? markdownLink(url, url) : text(url);
+}
+
+/** Recorded text as a quotation, with the mark on every line of it. */
+export function quote(value: string): string {
+  return text(value)
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n');
 }
 
 /** A DOI as a link to its resolver. */

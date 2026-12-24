@@ -5,11 +5,12 @@
 
 /**
  * The characters a reader sees: escapes undone, numeric references decoded, `<br>` and hard breaks as
- * line breaks. Emphasis, links, and tables stay as written, because the renderers write those.
+ * line breaks, inside a quotation too. Emphasis, links, and tables stay as written, because the
+ * renderers write those.
  */
 export function readBack(markdown: string): string {
   return markdown.replace(
-    /<br>|\\([!-/:-@[-`{-~\n])|&#(\d+);/g,
+    /<br>|\\\n> |\\([!-/:-@[-`{-~\n])|&#(\d+);/g,
     (_all, escaped?: string, code?: string) =>
       escaped ?? (code === undefined ? '\n' : String.fromCodePoint(Number(code))),
   );

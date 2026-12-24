@@ -104,8 +104,11 @@ const MAX_SCANNED_SAMPLES = 5;
 
 const LISTING_TTL_MS = 3_600_000;
 
-/** Samples kept over all cached listings. */
-const MAX_CACHED_SAMPLES = 200_000;
+/** Rows kept over all cached listings, one for each sample and each paper. */
+const MAX_CACHED_ROWS = 200_000;
+
+/** Characters of a key that take about the space of one row. */
+const KEY_CHARACTERS_PER_ROW = 400;
 
 /** The coverage of a source that returned as many entries as it was asked for. */
 function atLimit(limit: number): SampleListing['coverage'] {
@@ -146,9 +149,12 @@ type Located =
 /** Creates an empty cache of listings. One serves every database, so that its bound is the server's. */
 export function createListingCache(): SharedCache<SampleListing> {
   return createSharedCache({
-    maxWeight: MAX_CACHED_SAMPLES,
+    maxWeight: MAX_CACHED_ROWS,
     ttlMs: LISTING_TTL_MS,
-    weigh: ({ samples }) => Math.max(1, samples.length),
+    weigh: ({ publications, samples }, key) => {
+      const rowsOfKey = Math.floor(key.length / KEY_CHARACTERS_PER_ROW);
+      return Math.max(1, samples.length + publications.length + rowsOfKey);
+    },
   });
 }
 

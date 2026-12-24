@@ -722,7 +722,10 @@ export interface DatabaseSource {
   /** Method notes of one paper, by `PublicationRef.citationId`. Empty when it has none. */
   methodNotes(citationId: string, call: Call): Promise<readonly MethodNote[]>;
 
-  /** Reads one page of analyses in the database's order. Reprints aren't marked. */
+  /**
+   * Reads one page of analyses in the database's order. Reprints aren't marked.
+   * @throws `invalid_cursor` for a position in a request that the query doesn't have
+   */
   page(query: ResolvedQuery, request: PageRequest, call: Call): Promise<AnalysisPage>;
 
   /** Every paper in the database. The first call in 24 hours takes about 15 seconds. */

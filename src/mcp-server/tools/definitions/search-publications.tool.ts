@@ -6,7 +6,6 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import { ifAvailable } from '../../../services/errors.js';
@@ -37,7 +36,13 @@ import {
   readFilters,
 } from '../shared/filters.js';
 import { emptyTexts, notices } from '../shared/notices.js';
-import { joinSections, renderResolved, renderSimilar, text } from '../shared/render.js';
+import {
+  addressLink,
+  joinSections,
+  renderResolved,
+  renderSimilar,
+  text,
+} from '../shared/render.js';
 import {
   blankAsUnset,
   databaseField,
@@ -287,7 +292,7 @@ function renderPublication(paper: PublicationOutput): string {
   const identifiers = [
     doi !== undefined && `DOI ${text(doi)}`,
     bibcode !== undefined && `bibcode ${text(bibcode)}`,
-    url !== undefined && markdownLink('link', url),
+    url !== undefined && addressLink(url),
   ].filter(Boolean);
   return [
     `## ${text(paper.title)}`,

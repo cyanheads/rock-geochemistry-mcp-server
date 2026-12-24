@@ -9,7 +9,7 @@ import { nodeName } from '../resolved-query.js';
 import type { VocabularyNode } from '../types.js';
 import {
   bareForm,
-  editDistance,
+  closest,
   exactForm,
   looseForm,
   plainText,
@@ -227,9 +227,5 @@ export function nearestNames(
     if (sharing) sharing.push(node);
     else byName.set(node.key, [node]);
   }
-  return [...byName.values()]
-    .map((nodes) => ({ distance: editDistance(wanted, nodes[0].bare), nodes }))
-    .toSorted((a, b) => a.distance - b.distance)
-    .slice(0, count)
-    .map(({ nodes }) => nodes);
+  return closest(wanted, byName.values(), ([{ bare }]) => [bare], count);
 }

@@ -184,6 +184,15 @@ export function invalidArea(field: 'bbox' | 'near' | 'polygon', why: string): Mc
   return validationError(why, { reason: 'invalid_area', field });
 }
 
+/** `invalid_cursor`: a cursor that leads to no page under the call's filters. */
+export function invalidCursor(): McpError {
+  return new McpError(
+    JsonRpcErrorCode.InvalidParams,
+    'This cursor does not fit these filters: they differ from those that produced it, or it was changed.',
+    { reason: 'invalid_cursor' },
+  );
+}
+
 /** Most variables one call may hold after groups such as `REE` are expanded. */
 export const MAX_VARIABLES = 40;
 

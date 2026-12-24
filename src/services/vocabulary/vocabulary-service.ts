@@ -117,7 +117,11 @@ const HOUR_MS = 3_600_000;
 /** Above the number of vocabularies a database has, so only age removes one. */
 const MAX_WHOLE_VOCABULARIES = 14;
 
-const MAX_SCOPED_VOCABULARIES = 250;
+/** Names kept over a database's vocabularies under filters. A name takes about 0.3 KB, as measured. */
+const MAX_SCOPED_NODES = 150_000;
+
+/** Characters of a key that take about the space of one name. */
+const KEY_CHARACTERS_PER_NODE = 300;
 
 const VOCABULARY_FIELDS: Readonly<Record<NamedFilter, VocabularyField>> = {
   authors: 'authors',
@@ -149,8 +153,9 @@ export function createVocabularyService(client: EarthchemClient): VocabularyServ
     ttlMs: 24 * HOUR_MS,
   });
   const scoped = createSharedCache<readonly VocabularyNode[]>({
-    maxWeight: MAX_SCOPED_VOCABULARIES,
+    maxWeight: MAX_SCOPED_NODES,
     ttlMs: HOUR_MS,
+    weigh: (nodes, key) => nodes.length + Math.ceil(key.length / KEY_CHARACTERS_PER_NODE),
   });
 
   function readNodes(

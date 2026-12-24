@@ -7,10 +7,11 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
+import { invalidCursor } from '../../../services/errors.js';
 import { countPublications } from '../../../services/publications/publication-index.js';
 import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import type { Measurement, ReducedAnalysis } from '../../../services/types.js';
-import { decodeCursor, encodeCursor } from '../shared/analysis-cursor.js';
+import { decodeCursor, encodeCursor, MAX_CURSOR_LENGTH } from '../shared/analysis-cursor.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
 import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit } from '../shared/count-limit.js';
@@ -28,6 +29,7 @@ import {
   doiLink,
   idSpan,
   joinSections,
+  quote,
   renderResolved,
   renderSimilar,
   tableOf,
@@ -282,7 +284,7 @@ function renderAnalysis(analysis: AnalysisOutput): string {
     sampleLine,
     materialLine,
     publicationLine,
-    comment && `> ${text(comment)}`,
+    comment && quote(comment),
     values.length > 0 ? tableOf(VALUE_COLUMNS, values) : 'No values are recorded.',
   ]);
 }
@@ -303,7 +305,8 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       'Only analyses with any of these, and only their values. Unset, every value of each analysis is shown.',
     ),
     limit: analysisLimit.schema,
-    cursor: blankAsUnset(z.string().optional()).describe(
+    // The length is checked where the cursor is read, so that a longer one fails as `invalid_cursor`.
+    cursor: blankAsUnset(z.string().meta({ maxLength: MAX_CURSOR_LENGTH }).optional()).describe(
       'next_cursor from the previous response, to continue. Keep the filters and variables as they were; limit can change.',
     ),
   }),
@@ -397,6 +400,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       when: 'The cursor was made under other filters or variables, or is not one this tool returned',
       recovery:
         'Repeat the call with the filters that produced this cursor, or omit cursor to start again.',
+      thrownBy: 'service',
     },
     {
       reason: 'upstream_busy',
@@ -420,12 +424,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
     const source = getDatabaseSource(input.database);
     const query = await source.resolve(filters, call);
     const position = cursor === undefined ? { query: 0 } : decodeCursor(cursor, query);
-    if (!position) {
-      throw ctx.fail(
-        'invalid_cursor',
-        'This cursor does not fit these filters: they differ from those that produced it, or it was changed.',
-      );
-    }
+    if (!position) throw invalidCursor();
     const page = await source.page(query, { limit: limit.value, position }, call);
     const { analyses, analysesRead, malformed, next } = page;
 

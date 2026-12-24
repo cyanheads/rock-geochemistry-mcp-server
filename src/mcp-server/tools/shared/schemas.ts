@@ -75,18 +75,26 @@ const MAX_NAME_LENGTH = 200;
 /** The longest title on record has 262 characters. */
 const MAX_TEXT_LENGTH = 500;
 
+/** Whether every surrogate has its other half, without which a text can't be sent. */
+const isWhole = (value: string) => value.isWellFormed();
+
+const NOT_WHOLE =
+  'This text holds half of a character, as when an emoji is cut in two. Send it without that character.';
+
 /**
  * A name to look up. It is compared with thousands of others, character by character and without a
  * pause, so a text no name could match is refused before that.
  */
 export const nameInput = z
   .string()
-  .max(MAX_NAME_LENGTH, `A name has at most ${MAX_NAME_LENGTH} characters.`);
+  .max(MAX_NAME_LENGTH, `A name has at most ${MAX_NAME_LENGTH} characters.`)
+  .refine(isWhole, NOT_WHOLE);
 
 /** Words of a title, or an address with a DOI in it. Limited for the same reason. */
 export const textInput = z
   .string()
-  .max(MAX_TEXT_LENGTH, `A text has at most ${MAX_TEXT_LENGTH} characters.`);
+  .max(MAX_TEXT_LENGTH, `A text has at most ${MAX_TEXT_LENGTH} characters.`)
+  .refine(isWhole, NOT_WHOLE);
 
 /** Most variables a caller may list. Groups such as `REE` expand after this. */
 const MAX_VARIABLE_INPUTS = 20;

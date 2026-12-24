@@ -72,6 +72,9 @@ const RETRY_DELAY_MS = 5_000;
 /** A 500 is left out: the same request gives it again. */
 const RETRIED_STATUSES: ReadonlySet<unknown> = new Set([408, 429, 502, 503, 504]);
 
+/** Longest reply that is read. The largest page of analyses is about 12 MB. */
+const MAX_REPLY_BYTES = 64_000_000;
+
 /** Share of a response's entries that may fail to parse before it counts as a changed API. */
 const MAX_MALFORMED_SHARE = 0.1;
 
@@ -240,7 +243,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
                 headers: { accept: 'application/json' },
                 signal,
               });
-              return response.text();
+              return readBody(response, `${what} from ${database}`);
             },
             { signal: attempt.signal, maxWaitMs: MAX_QUEUE_WAIT_MS },
           );
@@ -321,7 +324,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
     citationMethods(citationId, call) {
       const what = 'method notes';
       return get(
-        { what, path: `/citations/${encodeURIComponent(citationId)}/methods` },
+        { what, path: `/citations/${pathSegment(citationId, database)}/methods` },
         call,
         (body) => parseEntries(methodRowSchema, body.data, what, call).entries,
       );
@@ -373,7 +376,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
 
     sample(sampleId, call) {
       const what = 'a sample';
-      return get({ what, path: `/samples/${encodeURIComponent(sampleId)}` }, call, (body) => {
+      return get({ what, path: `/samples/${pathSegment(sampleId, database)}` }, call, (body) => {
         const [raw] = body.data;
         // An unassigned ID is answered with a success and no data.
         if (raw === undefined) return;
@@ -448,6 +451,37 @@ function requestSize(size: number): string {
     throw new Error(`A request reads 1 to ${MAX_REQUEST_SIZE} entries, not ${size}.`);
   }
   return String(size);
+}
+
+/**
+ * An ID as one segment of a path. `.` and `..` would name another path however they are encoded, and
+ * half a character has no encoding.
+ */
+function pathSegment(id: string, database: DatabaseId): string {
+  if (id === '.' || id === '..' || !id.isWellFormed()) {
+    throw changedUpstream(
+      `${database} gives an ID that can't be asked for: ${JSON.stringify(id)}.`,
+    );
+  }
+  return encodeURIComponent(id);
+}
+
+/** Reads a reply as text, up to {@link MAX_REPLY_BYTES}. @param what - What it holds, for the error. */
+async function readBody(response: Response, what: string): Promise<string> {
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let body = '';
+  for await (const piece of response.body ?? []) {
+    bytes += piece.byteLength;
+    // Leaving the loop also ends the transfer.
+    if (bytes > MAX_REPLY_BYTES) {
+      throw changedUpstream(
+        `The reply with ${what} is longer than ${MAX_REPLY_BYTES / 1e6} MB, the most that is read.`,
+      );
+    }
+    body += decoder.decode(piece, { stream: true });
+  }
+  return body + decoder.decode();
 }
 
 /** An answer this client can't read. Asking again gives the same one, so it isn't retried. */

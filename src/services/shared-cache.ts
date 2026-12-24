@@ -15,8 +15,11 @@ interface SharedCacheOptions<T> {
   readonly maxWeight: number;
   /** How long an entry is served, counted from the end of its load. */
   readonly ttlMs: number;
-  /** Weight of one value. Every entry weighs 1 without it. */
-  readonly weigh?: (value: T) => number;
+  /**
+   * Weight of one entry. Every entry weighs 1 without it. A key made from a caller's filters can be
+   * thousands of characters long, so count it too where the value can be small.
+   */
+  readonly weigh?: (value: T, key: string) => number;
 }
 
 /** A cache of loaded values. Values are shared, so callers must not change them in place. */
@@ -73,7 +76,7 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
   function store(key: string, value: T): void {
     const replaced = entries.get(key);
     if (replaced) remove(key, replaced);
-    const weight = weigh(value);
+    const weight = weigh(value, key);
     if (weight > maxWeight) return;
     entries.set(key, { value, weight, expiresAt: Date.now() + ttlMs });
     totalWeight += weight;

@@ -4,7 +4,7 @@
  */
 
 import { mostValuesFirst } from '../measurements/order.js';
-import { bareForm, editDistance, plainText } from './name-folding.js';
+import { bareForm, closest, plainText } from './name-folding.js';
 import { expandVariableAlias, namesList } from './variable-aliases.js';
 import type { CatalogVariable, VariableCatalog } from './variable-catalog.js';
 
@@ -101,16 +101,12 @@ export function nearestVariables(
 ): CatalogVariable[] {
   const code = GROUP_AND_CODE.exec(plainText(input))?.[2] ?? input;
   const wanted = bareForm(expandVariableAlias(code)?.[0] ?? code);
-  return catalog.variables
-    .toSorted(mostValuesFirst)
-    .map((variable) => {
-      const names = [variable.name, ...(variable.label ? [variable.label] : [])];
-      const distances = names.map((name) => editDistance(wanted, bareForm(name)));
-      return { distance: Math.min(...distances), variable };
-    })
-    .toSorted((one, other) => one.distance - other.distance)
-    .slice(0, count)
-    .map(({ variable }) => variable);
+  return closest(
+    wanted,
+    catalog.variables.toSorted(mostValuesFirst),
+    ({ label, name }) => [name, ...(label ? [label] : [])].map(bareForm),
+    count,
+  );
 }
 
 /**

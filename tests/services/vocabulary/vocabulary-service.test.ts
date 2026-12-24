@@ -184,21 +184,33 @@ describe('a vocabulary under filters', () => {
     expect(value).toEqual([]);
   });
 
-  it('makes room at 250 for the next, the one used longest ago first', async () => {
+  it('makes room by its names, 150,000 in all, the one used longest ago first', async () => {
+    const names = Object.fromEntries(Array.from({ length: 5_000 }, (_, index) => [`N${index}`, 1]));
+    const network = installFakeNetwork();
+    network.otherwise(() => counts(names));
+    const service = serviceFor('petdb');
+    const read = (year: number) =>
+      finish(() => service.nodes('authors', [inYear(year)], makeCall()));
+    for (let year = 1; year <= 29; year++) await read(year);
+    await read(1);
+    expect(network.requests).toHaveLength(29);
+    // Year 1 was used again, so year 2 goes.
+    await read(30);
+    await read(1);
+    expect(network.requests).toHaveLength(30);
+    await read(2);
+    expect(network.requests).toHaveLength(31);
+  });
+
+  it('keeps many short ones', async () => {
     const network = installFakeNetwork();
     network.otherwise(() => counts({ RIFT: 1 }));
     const service = serviceFor('petdb');
     const read = (year: number) =>
       finish(() => service.nodes('tectonicSettings', [inYear(year)], makeCall()));
-    for (let year = 1; year <= 250; year++) await read(year);
+    for (let year = 1; year <= 300; year++) await read(year);
     await read(1);
-    expect(network.requests).toHaveLength(250);
-    // Year 1 was used again, so year 2 goes.
-    await read(251);
-    await read(1);
-    expect(network.requests).toHaveLength(251);
-    await read(2);
-    expect(network.requests).toHaveLength(252);
+    expect(network.requests).toHaveLength(300);
   });
 });
 
