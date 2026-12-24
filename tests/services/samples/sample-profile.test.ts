@@ -133,6 +133,37 @@ describe('the parts of a profile', () => {
     expect(profileOf({ sampleId: 'made-up', sampleElevationMin: 0 }).elevationM).toEqual({
       min: 0,
     });
+    expect(profileOf({ sampleId: 'made-up', sampleElevationMax: 0 }).elevationM).toEqual({
+      max: 0,
+    });
+  });
+
+  it('orders inverted elevation bounds so min is never above max', () => {
+    // Live PetDB ALV-519-4-1 records sampleElevationMin: -2690, sampleElevationMax: -2705.
+    const alv = profileOf(recordedEntry('petdb-samples-profile-alv-519-4-1'));
+    expect(alv.elevationM).toEqual({ min: -2705, max: -2690 });
+
+    expect(
+      profileOf({ sampleId: 'made-up', sampleElevationMin: 500, sampleElevationMax: 100 })
+        .elevationM,
+    ).toEqual({ min: 100, max: 500 });
+
+    expect(
+      profileOf({ sampleId: 'made-up', sampleElevationMin: 0, sampleElevationMax: -10 }).elevationM,
+    ).toEqual({ min: -10, max: 0 });
+
+    expect(
+      profileOf({ sampleId: 'made-up', sampleElevationMin: -2757, sampleElevationMax: -2757 })
+        .elevationM,
+    ).toEqual({ min: -2757, max: -2757 });
+
+    // Single-ended bounds stay single-ended without fabricating or swapping keys.
+    expect(profileOf({ sampleId: 'made-up', sampleElevationMin: 155 }).elevationM).toEqual({
+      min: 155,
+    });
+    expect(profileOf({ sampleId: 'made-up', sampleElevationMax: -2500 }).elevationM).toEqual({
+      max: -2500,
+    });
   });
 
   it('do not take the parent of a PetDB sample for a name', () => {

@@ -44,7 +44,15 @@ function toClassifications({ sampleTaxons }: SampleRecord): SampleProfile['class
 
 /** The profile of a sample, without what the record leaves out. */
 export function toSampleProfile(record: SampleRecord, database: DatabaseId): SampleProfile {
-  const { sampleElevationMax: max, sampleElevationMin: min } = record;
+  const { sampleElevationMax: rawMax, sampleElevationMin: rawMin } = record;
+  const elevationM =
+    rawMin !== undefined && rawMax !== undefined
+      ? { min: Math.min(rawMin, rawMax), max: Math.max(rawMin, rawMax) }
+      : rawMin !== undefined
+        ? { min: rawMin }
+        : rawMax !== undefined
+          ? { max: rawMax }
+          : undefined;
   const comment = record.sampleComment?.trim();
   const expedition = withoutPlaceholder(record.sampleExpedition);
   const geologicAge = record.sampleGeologicAgeAge?.trim();
@@ -66,9 +74,7 @@ export function toSampleProfile(record: SampleRecord, database: DatabaseId): Sam
       ...(url !== undefined && { url }),
     })),
     ...record.sampleGeometry,
-    ...((max !== undefined || min !== undefined) && {
-      elevationM: { ...(min !== undefined && { min }), ...(max !== undefined && { max }) },
-    }),
+    ...(elevationM !== undefined && { elevationM }),
     ...(parent !== undefined && { parent }),
     ...(expedition !== undefined && { expedition }),
     ...(geologicAge !== undefined && { geologicAge }),
