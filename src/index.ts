@@ -35,8 +35,6 @@ const noDrop = {
 await createApp({
   name: 'rock-geochemistry-mcp-server',
   title: 'rock-geochemistry-mcp-server',
-  description:
-    'Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers.',
   instructions: buildInstructions({ canvas: hasCanvas() }),
   usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' },
   sessionMode: 'stateless',

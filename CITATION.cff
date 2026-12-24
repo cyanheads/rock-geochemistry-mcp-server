@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: rock-geochemistry-mcp-server
+abstract: "Model Context Protocol (MCP) server for the measured chemistry of rocks, minerals, and meteorites, read from PetDB and Astromat: statistics over filtered sets of analyses, tables with several variables per sample, individual analyses as published with units, methods, and laboratories, and the source papers behind the values."
+type: software
+authors:
+  - family-names: Hand
+    given-names: Casey
+    orcid: "https://orcid.org/0009-0009-3726-568X"
+repository-code: "https://github.com/cyanheads/rock-geochemistry-mcp-server"
+license: Apache-2.0
+keywords:
+  - mcp
+  - model-context-protocol
+  - geochemistry
+  - cosmochemistry
+  - petrology
+  - meteorites
+  - petdb
+  - astromat

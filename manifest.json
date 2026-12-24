@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "rock-geochemistry-mcp-server",
   "version": "0.1.0",
-  "description": "Look up the measured chemistry of rocks, minerals, and meteorites from GEOROC, PetDB, and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
+  "description": "Look up the measured chemistry of rocks, minerals, and meteorites from PetDB and Astromat, with statistics, sample tables, and source papers via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -21,7 +21,9 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "CANVAS_PROVIDER_TYPE": "none",
+        "NODE_ENV": "production",
+        "MCP_LOG_LEVEL": "${user_config.MCP_LOG_LEVEL}"
       }
     }
   },
@@ -30,5 +32,13 @@
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {}
+  "user_config": {
+    "MCP_LOG_LEVEL": {
+      "title": "Log Level",
+      "description": "Minimum log level for output (debug, info, warn, error).",
+      "type": "string",
+      "required": false,
+      "default": "info"
+    }
+  }
 }

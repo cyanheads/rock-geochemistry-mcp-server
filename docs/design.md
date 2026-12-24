@@ -29,7 +29,7 @@ The server puts one set of filters over published geochemistry databases.
 |:---------|:-------|:-------|:--------|
 | PetDB | Earth's rocks, minerals, and inclusions. Strongest on mid-ocean ridges, mantle xenoliths, and kimberlites; much that is published on volcanic arcs is missing. 772,804 analyses, 7.35 million values | live API | first |
 | Astromat | Lunar samples, meteorites, and asteroid returns. 9,157 samples, 2.59 million values | live API, same contract | first |
-| GEOROC | Volcanic arcs, continents, and ocean islands. About 40.8 million values | local copy of its published files | later wave, see [GEOROC](#georoc) |
+| GEOROC | Volcanic arcs, continents, and ocean islands. About 40.8 million values | local copy of its published files | planned, see [GEOROC](#georoc) |
 
 Counts were read from the two APIs' own totals on 2026-12-23. It is for geochemists, petrologists, volcanologists, economic geologists, planetary scientists, and anyone who needs a defensible number with its source.
 
@@ -708,7 +708,6 @@ One check reports and changes nothing: [units recorded wrongly](#units-recorded-
 | `samples/sample-service.ts` | Lookup, profiles, listings | samples tools, `samples` filter |
 | `measurements/` | Pure functions: number parsing, units, repeats, reprint marks, sample merging, statistics | scan (marks), summarize, table, get samples |
 | `canvas/canvas-bridge.ts` | Staging and table provenance | table and dataframe tools |
-| `georoc/` | Later wave | behind the seam |
 
 Pure functions take data and return data; only the client does I/O. A `DatabaseSource` interface sits between tools and databases:
 
@@ -799,7 +798,7 @@ From 460 sampled records dated 1965 to 2025, across both databases and PetDB's t
 | `CANVAS_PROVIDER_TYPE` | `duckdb` | `none` turns the SQL workspace off |
 | `ROCKCHEM_DATAFRAME_DROP_ENABLED` | `false` | Registers `rockchem_dataframe_drop` |
 
-The GEOROC wave adds two, [below](#the-seam). Transport, logging, and auth use the framework's variables.
+GEOROC would add two, [below](#the-seam). Transport, logging, and auth use the framework's variables.
 
 - **Canvas default.** The framework's own default is `none`. `server-config.ts` parses `CANVAS_PROVIDER_TYPE` with a default of `duckdb`, and `src/index.ts` writes the parsed value to `process.env` before it calls `createApp()`, after `parseEnvConfig` has loaded `.env`. The tool definitions and the instructions read the same parsed value, so registration, text, and provider agree.
 - **DuckDB** (`@duckdb/node-api`) is a direct dependency. The desktop bundle ships without its native part, so `manifest.json` sets `CANVAS_PROVIDER_TYPE` to `none` in `mcp_config.env`, and `rockchem_build_sample_table` returns rows inline there.
@@ -831,7 +830,7 @@ With the canvas off, "For several variables per sample" ends at rockchem_build_s
 
 ## GEOROC
 
-A later wave behind the seam. Its repository's API was offline for maintenance when this was written, so **no GEOROC code is written until one dataset record and one file have been downloaded without a key**. File facts below come from a 2022 file (Zimbabwe craton, 426 samples) kept as a test case by the open-source reader [`pygeoroc`](https://github.com/pofatu/pygeoroc). Everything marked *estimate* is to be measured then.
+Planned, and not in the server yet. The archive's API was offline for maintenance on 2026-12-23, so the file facts below come from a 2022 file (Zimbabwe craton, 426 samples) kept as a test case by the open-source reader [`pygeoroc`](https://github.com/pofatu/pygeoroc). Building it starts with downloading one dataset record and one file without a key and measuring everything marked *estimate*.
 
 ### Source
 
@@ -910,7 +909,7 @@ The directory is `ROCKCHEM_DATA_DIR`, by default the user's data directory (`~/L
 
 ### The seam
 
-Before the wave, nothing a client or user can read names GEOROC. The wave changes these places and no others outside `src/services/georoc/`:
+Until GEOROC is in, nothing a client or user can read names it. Adding it changes these places and no others outside `src/services/georoc/`:
 
 | Place | Before | After |
 |:------|:-------|:------|
@@ -926,51 +925,17 @@ Before the wave, nothing a client or user can read names GEOROC. The wave change
 | Config | — | `ROCKCHEM_GEOROC_ENABLED` (default `true`; `false` uses PetDB and Astromat only) and `ROCKCHEM_DATA_DIR` |
 | Tool descriptions | name no database | unchanged |
 | Guide skill | two databases | when the two Earth databases disagree, and how to count a paper once |
-| `package.json`, `manifest.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `Dockerfile`, README | must not name GEOROC; the scaffold's descriptions and keywords do and need editing for the first release | name it |
+| `package.json`, `manifest.json`, `plugin.json`, `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `Dockerfile`, README | name PetDB and Astromat | name all three |
 
-Adding the wave leaves PetDB and Astromat rows as they were. The new default adds rows, so it is a minor version.
+Adding GEOROC leaves PetDB and Astromat rows as they were. The new default adds rows, so it is a minor version.
 
 ---
 
-## Implementation Order
+## Checking the live APIs
 
-**Step 0: what every later step imports** (first, on its own).
+`scripts/check-upstream.ts` is run by hand, before a release or when results look wrong. It covers each parameter form in [What the client sends](#what-the-client-sends) with one value and with two, on both hosts, expecting the two-value count to match the parts; the size of each part of the publication index; the rule for boxes near the poles; and the live rows of the [rules table](#every-rule-that-drops-refuses-converts-or-sets-aside). It is a script and not a test because the test suite never calls the databases.
 
-- `src/services/types.ts`: `DatabaseSource` and every type it names, `ReducedAnalysis`, and `Measurement`.
-- `src/services/earthchem/earthchem-client.ts` with its response schemas, complete: [What the client sends](#what-the-client-sends), [Record shape](#record-shape). Three step 1 lanes call it.
-- `src/mcp-server/tools/shared/`, complete: `schemas.ts`, `filters.ts`, `count-limit.ts`, `citation.ts`, and `notices.ts` with every notice text in this document, so no later lane edits a shared file.
-- `src/config/server-config.ts`, `src/index.ts` with an empty tool list, `@duckdb/node-api` added, and the scaffold's example definitions and their tests removed.
-- The remaining service files, as exported signatures that throw.
-- Recorded responses in `tests/fixtures/earthchem/`: one for each route and database, and the Apollo 15555 whole-rock analyses for the reprint rule.
-- One load of the publication index from each database. Done: every part stays under 9,999 rows, and PetDB's own lists for 2020, 2024, and 2025 hold the same papers as the merged index.
-
-**Step 1: lanes on separate files, at the same time**
-
-| Lane | Files | Sections |
-|:-----|:------|:---------|
-| A. Queries and scans | `src/services/earthchem/query-planner.ts`, `scan-service.ts`, `earthchem-source.ts` (the `DatabaseSource` for both hosts) | [Scans](#scans), [Shared filters](#shared-filters), [Material](#material), areas |
-| B. Vocabulary | `src/services/vocabulary/*` | [Term resolution](#term-resolution), [Variable resolution](#variable-resolution) |
-| C. Measurements | `src/services/measurements/*` | [Reading values](#reading-values) |
-| D. Publications and samples | `src/services/publications/*`, `src/services/samples/*` | [Record shape](#record-shape), the two tools' details |
-| E. Canvas | `src/services/canvas/*`, `dataframe-describe.tool.ts`, `dataframe-query.tool.ts`, `dataframe-drop.tool.ts` | the dataframe tools, staged tables |
-
-Lanes meet only at step 0's signatures: A calls B's resolver and C's reprint marks, and D calls A's scan for Astromat listings.
-
-**Step 2: tools, at the same time once step 1 is in**
-
-| Lane | Files | Needs |
-|:-----|:------|:------|
-| F | `list-terms.tool.ts`, `search-publications.tool.ts` | B, D |
-| G | `summarize-values.tool.ts`, `build-sample-table.tool.ts` | A, B, C, E |
-| H | `search-analyses.tool.ts`, `search-samples.tool.ts`, `get-samples.tool.ts` | A, B, C, D |
-
-When all three are in, the tools are registered in `src/index.ts`, imported from their own files.
-
-**Step 3**: tests, written from this document and the recorded responses rather than from the code, starting with the [rules table](#every-rule-that-drops-refuses-converts-or-sets-aside).
-
-**Step 4**: a live contract check, `scripts/check-upstream.ts`, run by hand. It is a script because the scaffold's Vitest config runs every `*.test.ts` under `tests/`. It covers each parameter form in [What the client sends](#what-the-client-sends) with one value and with two, on both hosts, expecting the two-value count to match the parts; the East Pacific Rise MgO query; the size of each part of the publication index; and every live row in the rules table. Then field tests, the guide skill, README and metadata.
-
-**Step 5: GEOROC**, once a file has been downloaded: fixtures from it, then `src/services/georoc/*`, then [the seam](#the-seam).
+---
 
 ## Decisions Log
 
