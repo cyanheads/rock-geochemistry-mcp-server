@@ -2,9 +2,9 @@
 
 **Server:** rock-geochemistry-mcp-server
 **Version:** 0.1.2
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 Read-only lookup of the measured chemistry of rocks, minerals, and meteorites, read live from PetDB and Astromat. No API key. Full design: `docs/design.md`.
@@ -57,7 +57,7 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ## Patterns
 
-The server has tools only: no resources or prompts.
+The server registers tools and serves `skills/rock-geochemistry-guide/SKILL.md` as a resource. It has no prompts.
 
 ### Tool
 
@@ -139,7 +139,7 @@ async handler(input, ctx) {
 }
 ```
 
-Input conventions: a count uses `countLimit()` (no advertised maximum; a value over the cap is served at the cap with a notice); an optional input is wrapped in `blankAsUnset` or `blankItemsAsUnset`; shared filters come from `tools/shared/filters.ts`.
+Use `countLimit()` for counts. Describe the cap and serve larger counts at that cap with a notice by default. With `ROCKCHEM_CLAMP_LIMITS=false`, return `limit_above_cap`. Wrap optional inputs in `blankAsUnset` or `blankItemsAsUnset`. Shared filters live in `tools/shared/filters.ts`.
 
 ### Server config
 
@@ -150,6 +150,7 @@ const ServerConfigSchema = z.object({
     .enum(['duckdb', 'none'])
     .default('duckdb')
     .describe('SQL workspace for staged tables. none turns it off.'),
+  clampLimits: z.stringbool().default(true).describe('Serve counts above the maximum at the cap with a notice. Set false to reject them.'),
   dataframeDropEnabled: z
     .stringbool()
     .default(false)
@@ -161,6 +162,7 @@ let config: ServerConfig | undefined;
 export function getServerConfig(): ServerConfig {
   config ??= parseEnvConfig(ServerConfigSchema, {
     canvasProvider: 'CANVAS_PROVIDER_TYPE',
+    clampLimits: 'ROCKCHEM_CLAMP_LIMITS',
     dataframeDropEnabled: 'ROCKCHEM_DATAFRAME_DROP_ENABLED',
   });
   return config;
@@ -366,7 +368,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run check:upstream` | Check the live PetDB and Astromat APIs against what the client relies on (about 130 requests, five minutes) |
 | `bun run list-skills` | Print the skill registry |
 | `bun run tree` | Generate directory structure doc |
@@ -445,7 +447,7 @@ import { getDatabaseSource } from '../../../services/database-sources.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Regex/length constraints: declare them plainly on a `readOnlyHint: true` tool, where the framework reads a refused `''` as unset; on a tool that writes, wrap the field in the `blankAsUnset` helper from `add-tool`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, `ctx.state` for storage
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
