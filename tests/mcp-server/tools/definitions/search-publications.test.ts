@@ -170,7 +170,12 @@ describe('one paper', () => {
         },
       ],
       total: 1,
-      resolved: { database: 'petdb', material: 'any', filters: [], variables: [] },
+      resolved: {
+        database: 'petdb',
+        material: 'any',
+        filters: [{ filter: 'publication', input: '3602', terms: ['3602'] }],
+        variables: [],
+      },
       similar_not_included: [],
     });
     expect(notices).toEqual([]);
@@ -277,6 +282,63 @@ describe('words of the query', () => {
 
 describe('a DOI or a citation number', () => {
   const DOI = '10.1093/petrology/15.2.243';
+
+  it('echoes criteria on empty pages and reports one ignored DOI suffix for a shared paper', async () => {
+    const publication = 'https://doi.org/10.2973/dsdp.proc.37.140.1977/supplement/1';
+    const { data, notices, seen } = await search({
+      doi: publication,
+      journal: 'J Petrol',
+      query: 'wrongxyz',
+    });
+    expect(data.total).toBe(0);
+    expect(data.resolved.filters).toEqual([
+      { filter: 'publication', input: publication, terms: ['362', '501'] },
+      { filter: 'query', input: 'wrongxyz', terms: [] },
+      { filter: 'journal', input: 'J Petrol', terms: [] },
+    ]);
+    const notice = notices.filter((message) => message.includes('/supplement/1'));
+    expect(notice).toHaveLength(1);
+    expect(notice[0]).toContain(publication);
+    expect(notice[0]).toContain('used DOI 10.2973/dsdp.proc.37.140.1977');
+    expect(seen).toContain('query: wrongxyz');
+    expect(seen).toContain('journal: J Petrol');
+    expect(seen).toContain('362; 501');
+  });
+
+  it.each([
+    '/full',
+    '/abstract',
+    '/meta',
+    '/pdf',
+    '/epdf',
+    '/fulltext',
+    '/summary',
+    '/references',
+    '/figures/12',
+    '/tables/1',
+    '/full/html',
+    '.pdf',
+    ' [Table 2]',
+  ])('recognizes %s without a suffix warning', async (tail) => {
+    const { data, notices } = await search({ publication: DOI + tail });
+    expect(numbersOf(data)).toEqual([3602]);
+    expect(notices).toEqual([]);
+  });
+
+  it('echoes an unknown identifier and a recognized DOI past the last page', async () => {
+    for (const publication of ['999999', '10.1038/unknown']) {
+      const { data } = await search({ publication });
+      expect(data.resolved.filters).toEqual([
+        { filter: 'publication', input: publication, terms: [] },
+      ]);
+    }
+    const { data } = await search({ publication: DOI, query: 'picritic', offset: 1 });
+    expect(data.publications).toEqual([]);
+    expect(data.resolved.filters).toEqual([
+      { filter: 'publication', input: DOI, terms: ['3602'] },
+      { filter: 'query', input: 'picritic', terms: [] },
+    ]);
+  });
 
   it.each([
     ['bare', DOI],
@@ -783,9 +845,9 @@ describe('pages', () => {
     expect(numbersOf((await search({ year_from: 1900, offset: 15 })).data)).toEqual([4527]);
   });
 
-  it('hold at most 500 papers, and a larger limit says so', async () => {
+  it('hold at most 1,000 papers, and a larger limit says so', async () => {
     usePapers({
-      rows: Array.from({ length: 510 }, (_, index) => ({
+      rows: Array.from({ length: 1_010 }, (_, index) => ({
         citationId: `made-up-${index}`,
         citationNum: 10_000 + index,
         citationTitle: `MADE UP ${index}`,
@@ -793,11 +855,11 @@ describe('pages', () => {
         citationPublicationYear: 2_020,
       })),
     });
-    const over = await search({ year_from: 2_020, year_to: 2_020, limit: 501 });
-    expect(over.data).toMatchObject({ total: 510, next_offset: 500 });
-    expect(over.data.publications).toHaveLength(500);
-    expect(over.notices).toEqual(['limit was 501, above the maximum, so 500 was used.']);
-    const at = await search({ year_from: 2_020, year_to: 2_020, limit: 500, offset: '500' });
+    const over = await search({ year_from: 2_020, year_to: 2_020, limit: 1_001 });
+    expect(over.data).toMatchObject({ total: 1_010, next_offset: 1_000 });
+    expect(over.data.publications).toHaveLength(1_000);
+    expect(over.notices).toEqual(['limit was 1001, above the maximum, so 1000 was used.']);
+    const at = await search({ year_from: 2_020, year_to: 2_020, limit: 1_000, offset: '1000' });
     expect(at.data.publications).toHaveLength(10);
     expect(at.notices).toEqual([]);
   });
@@ -1063,6 +1125,7 @@ it('is declared as the design says', () => {
     doi: 'publication',
   });
   expect(searchPublications.errors?.map(({ code, reason }) => [reason, code])).toEqual([
+    ['limit_above_cap', ValidationError],
     ['no_filter', ValidationError],
     ['unknown_term', NotFound],
     ['ambiguous_term', ValidationError],
@@ -1072,6 +1135,7 @@ it('is declared as the design says', () => {
     ['too_many_variables', ValidationError],
     ['upstream_busy', RateLimited],
     ['upstream_unavailable', ServiceUnavailable],
+    ['unsearchable_input', ValidationError],
   ]);
 });
 

@@ -9,7 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { DATABASE_INFO } from '../../../services/database-info.js';
 import { getDatabaseSource, listDatabaseSources } from '../../../services/database-sources.js';
-import { ifAvailable } from '../../../services/errors.js';
+import { ifAvailable, isUnavailable } from '../../../services/errors.js';
 import { compareText } from '../../../services/measurements/order.js';
 import { withoutPlaceholder } from '../../../services/measurements/values.js';
 import { activeFilters, omitFilters } from '../../../services/resolved-query.js';
@@ -56,8 +56,9 @@ import {
   toResolved,
   toSimilar,
 } from '../shared/schemas.js';
+import { checkSearchInput, unsearchableInput } from '../shared/searchable-input.js';
 
-const termLimit = countLimit({ name: 'limit', counts: 'Names to return', default: 25, cap: 2_000 });
+const termLimit = countLimit({ name: 'limit', counts: 'Names to return', default: 25, cap: 9_999 });
 
 /**
  * Picks the listed names that answer a query: by its words, or because the filter reads the query as
@@ -255,7 +256,7 @@ export const listTerms = tool('rockchem_list_terms', {
       'What to list. Most are the names a filter of the same name accepts, and that filter does not limit its own list. materials lists the values of material, and publication_years the years for year_from and year_to. databases describes every database, whatever database says, and uses no other input.',
     ),
     query: blankAsUnset(nameInput.optional()).describe(
-      'Words that must all appear in the name, path, label, or variable group, in any order. A word of four letters or more also matches inside a longer word. Other ways to write a name that its filter accepts work too: "87Sr/86Sr", "cpx", "TIMS", "Jane Doe".',
+      'Words that must all appear in the name, path, label, or variable group, in any order. Include a letter or number. A word of four letters or more also matches inside a longer word. Other ways to write a name that its filter accepts work too: "87Sr/86Sr", "cpx", "TIMS", "Jane Doe". If the method code index is unavailable, matching names come with a notice. A query with no matching name then returns the lookup error.',
     ),
     ...scopeFilterFields,
     variables: optionalVariables(
@@ -267,13 +268,18 @@ export const listTerms = tool('rockchem_list_terms', {
   inputAliases: filterAliases,
 
   output: z.object({
+    field: z
+      .enum([...LISTED_TERM_FIELDS, 'databases'])
+      .describe('The vocabulary or database list returned.'),
     terms: z
       .array(termSchema)
       .describe(
         'Names by approx_values, largest first, or by year, newest first. Empty for field databases.',
       ),
     databases: z.array(databaseSchema).optional().describe('Only for field databases.'),
-    total: z.number().describe('Names in all, or databases for field databases.'),
+    total: z
+      .number()
+      .describe('Names found, or databases for field databases. Notices flag incomplete lists.'),
     resolved: resolvedSchema.optional().describe('What was listed: the database and the filters.'),
     similar_not_included: similarSchema.optional(),
     next_offset: z
@@ -288,6 +294,13 @@ export const listTerms = tool('rockchem_list_terms', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'unknown_term',
       code: JsonRpcErrorCode.NotFound,
@@ -359,22 +372,27 @@ export const listTerms = tool('rockchem_list_terms', {
         'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
+    unsearchableInput,
   ],
 
   async handler(input, ctx) {
     const call = startCall(ctx);
     const { field, offset, query: words } = input;
-    const { filters } = readFilters(input, { defaultMaterial: 'any', requireNarrowing: false });
+    const { filters } = readFilters(
+      field === 'databases' ? { ...input, samples: undefined } : input,
+      { defaultMaterial: 'any', requireNarrowing: false },
+    );
 
     if (field === 'databases') {
-      if (hasFilters(filters) || words !== undefined)
+      if (hasFilters(filters) || words !== undefined || input.samples !== undefined)
         ctx.enrich({ notices: [notices.databasesOnly] });
       const databases = await Promise.all(
         listDatabaseSources().map((source) => describeDatabase(source, call)),
       );
-      return { terms: [], databases, total: databases.length };
+      return { field, terms: [], databases, total: databases.length };
     }
 
+    checkSearchInput('query', words);
     const { notice, value: limit } = termLimit.apply(input.limit);
     const source = getDatabaseSource(input.database);
     source.requireTermField(field);
@@ -393,11 +411,18 @@ export const listTerms = tool('rockchem_list_terms', {
       .reduce((sum, { approxValues }) => sum + approxValues, 0);
     let codesByMethod: ReadonlyMap<string, readonly string[]> | undefined;
     if (field === 'methods' && words !== undefined) {
-      const pubIndex = await ifAvailable(source.publications(call), call);
-      if (pubIndex) {
+      try {
+        const pubIndex = await source.publications(call);
         codesByMethod = new Map(
           pubIndex.methods.map(({ codes, name }) => [exactForm(name), codes] as const),
         );
+      } catch (error) {
+        if (
+          call.ctx.signal.aborted ||
+          !isUnavailable(error) ||
+          answering(field, words, named).length === 0
+        )
+          throw error;
       }
     }
     const found = words === undefined ? named : answering(field, words, named, codesByMethod);
@@ -409,8 +434,15 @@ export const listTerms = tool('rockchem_list_terms', {
       ...(notice === undefined ? [] : [notice]),
       ...filterNotices(query, { materialDefaulted: false }),
       ...(unused.length > 0 ? [notices.ownFilterUnused({ field, filters: unused })] : []),
-      ...(listed.length === 0 ? [emptyTexts.noTermsForFilters] : []),
-      ...(listed.length > 0 && found.length === 0 && words !== undefined
+      ...notices.discardedEntries(call.discarded),
+      ...(field === 'methods' && words !== undefined && !codesByMethod
+        ? [notices.methodCodesUnavailable]
+        : []),
+      ...(call.discarded.size === 0 && listed.length === 0 ? [emptyTexts.noTermsForFilters] : []),
+      ...(call.discarded.size === 0 &&
+      listed.length > 0 &&
+      found.length === 0 &&
+      words !== undefined
         ? [
             emptyTexts.noTermsForQuery({ field, query: words }),
             ...(other === undefined ? [] : [emptyTexts.otherFilters({ query: words, ...other })]),
@@ -431,7 +463,10 @@ export const listTerms = tool('rockchem_list_terms', {
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
+    const resolved = toResolved(query);
+    if (words !== undefined) resolved.filters.push({ filter: 'query', input: words, terms: [] });
     return {
+      field,
       terms: page.map(({ approxValues, groups, label, path, term }) => ({
         term,
         ...(path !== undefined && { path }),
@@ -440,7 +475,7 @@ export const listTerms = tool('rockchem_list_terms', {
         ...(groups && { groups: [...groups] }),
       })),
       total: found.length,
-      resolved: toResolved(query),
+      resolved,
       similar_not_included: toSimilar(query.similar.filter(({ filter }) => !own.includes(filter))),
       ...(nextOffset < found.length && { next_offset: nextOffset }),
     };
@@ -453,6 +488,7 @@ export const listTerms = tool('rockchem_list_terms', {
       ...(next_offset === undefined ? [] : [`**next_offset:** ${next_offset}`]),
     ];
     const sections = [
+      `**Field:** ${result.field}`,
       resolved ? renderResolved(resolved) : '',
       counts.join(' | '),
       ...(databases ?? []).map(renderDatabase),

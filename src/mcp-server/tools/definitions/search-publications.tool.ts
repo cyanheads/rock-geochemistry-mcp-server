@@ -17,6 +17,7 @@ import {
 } from '../../../services/publications/publication-index.js';
 import { activeFilters, omitFilters } from '../../../services/resolved-query.js';
 import type {
+  Call,
   MethodNote,
   Publication,
   PublicationIndex,
@@ -63,8 +64,14 @@ import {
   toResolved,
   toSimilar,
 } from '../shared/schemas.js';
+import { checkSearchInput, unsearchableInput } from '../shared/searchable-input.js';
 
-const paperLimit = countLimit({ name: 'limit', counts: 'Papers to return', default: 10, cap: 500 });
+const paperLimit = countLimit({
+  name: 'limit',
+  counts: 'Papers to return',
+  default: 10,
+  cap: 1_000,
+});
 
 /** Papers of a page whose method notes are read. Each is a request to the database. */
 const MAX_PAPERS_WITH_NOTES = 5;
@@ -123,15 +130,6 @@ function journalTest(
   return papers.some(byWords)
     ? { isInitials: false, test: byWords }
     : { isInitials: true, test: testFor(true) };
-}
-
-/** Makes the test for one paper's DOI, which several papers can have, or its citation number. */
-function identityTest(asked: string, index: PublicationIndex): PaperTest {
-  const asNumber = readCitationNumber(asked);
-  const named = new Set(
-    asNumber === undefined ? findByDoi(asked, index)?.citationNumbers : [asNumber],
-  );
-  return ({ citationNumber }) => named.has(citationNumber);
 }
 
 function wordsTest(asked: string): PaperTest {
@@ -341,11 +339,11 @@ export const searchPublications = tool('rockchem_search_publications', {
 
   input: z.object({
     query: blankAsUnset(textInput.optional()).describe(
-      'Words that must all appear in the title, a dataset title, or the short citation "GOSS, 2010", in any order. A word of four letters or more also matches inside a longer word.',
+      'Words that must all appear in the title, a dataset title, or the short citation "GOSS, 2010", in any order. Include a letter or number. A word of four letters or more also matches inside a longer word.',
     ),
     publication: publicationInput,
     journal: blankAsUnset(nameInput.optional()).describe(
-      'Words that must all appear in the journal name, in full or abbreviated: "Journal of Petrology" or "J Petrol". Initials such as EPSL are tried when no name has the words.',
+      'Words that must all appear in the journal name, in full or abbreviated: "Journal of Petrology" or "J Petrol". Include a letter or number. Initials such as EPSL are tried when no name has the words.',
     ),
     ...publicationSearchFilterFields,
     variables: optionalVariables('Papers with values of any of these.'),
@@ -361,7 +359,7 @@ export const searchPublications = tool('rockchem_search_publications', {
     publications: z
       .array(publicationSchema)
       .describe('Papers by matching_values, largest first, else newest first.'),
-    total: z.number().describe('Papers in all.'),
+    total: z.number().describe('Papers found. Notices flag incomplete lists.'),
     resolved: resolvedSchema,
     similar_not_included: similarSchema,
     next_offset: z
@@ -380,6 +378,13 @@ export const searchPublications = tool('rockchem_search_publications', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
@@ -450,11 +455,15 @@ export const searchPublications = tool('rockchem_search_publications', {
         'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
+    unsearchableInput,
   ],
 
   async handler(input, ctx) {
     const call = startCall(ctx);
     const { include_methods: wantsNotes, journal, offset, publication, query: words } = input;
+    checkSearchInput('query', words);
+    checkSearchInput('journal', journal);
+    checkSearchInput('publication', publication);
     const { filters } = readFilters(
       { ...input, publication: undefined },
       { defaultMaterial: 'any', requireNarrowing: false },
@@ -474,12 +483,27 @@ export const searchPublications = tool('rockchem_search_publications', {
     const counts = titles && countByPaper(titles, index);
     const unlisted = titles?.filter(({ term }) => !index.byTitle.has(term)) ?? [];
 
+    const resolved = toResolved(query);
+    const number = publication === undefined ? undefined : readCitationNumber(publication);
+    const match =
+      publication !== undefined && number === undefined ? findByDoi(publication, index) : undefined;
+    const namedPapers = new Set(number === undefined ? match?.citationNumbers : [number]);
+    if (publication !== undefined) {
+      const terms = [...namedPapers].filter((id) => index.byCitationNumber.has(id)).map(String);
+      resolved.filters.push({ filter: 'publication', input: publication, terms });
+    }
+    if (words !== undefined) resolved.filters.push({ filter: 'query', input: words, terms: [] });
+    if (journal !== undefined)
+      resolved.filters.push({ filter: 'journal', input: journal, terms: [] });
+
     const papers = [...index.byCitationNumber.values()];
     const byJournal = journal === undefined ? undefined : journalTest(journal, papers);
 
     const tests: readonly PaperTest[] = [
       ...(words === undefined ? [] : [wordsTest(words)]),
-      ...(publication === undefined ? [] : [identityTest(publication, index)]),
+      ...(publication === undefined
+        ? []
+        : [({ citationNumber }: Publication) => namedPapers.has(citationNumber)]),
       ...(byJournal ? [byJournal.test] : []),
       ...(query.terms.authors ? [authorsTest(query.terms.authors)] : []),
       ...(query.years ? [yearsTest(query.years)] : []),
@@ -501,10 +525,13 @@ export const searchPublications = tool('rockchem_search_publications', {
     const [withNotes, later] = wantsNotes
       ? [page.slice(0, MAX_PAPERS_WITH_NOTES), page.slice(MAX_PAPERS_WITH_NOTES)]
       : [[], []];
-    await Promise.all(
+    const noteNotices = await Promise.all(
       withNotes.map(async ({ citationId, citationNumber }) => {
-        const read = await ifAvailable(source.methodNotes(citationId, call), call);
-        if (read) notes.set(citationNumber, read);
+        const paper: Call = { ...call, discarded: new Set() };
+        const read = await ifAvailable(source.methodNotes(citationId, paper), paper);
+        if (!read) return [];
+        notes.set(citationNumber, read);
+        return notices.discardedEntries(paper.discarded, citationNumber);
       }),
     );
     const numberOf = ({ citationNumber }: Publication) => String(citationNumber);
@@ -514,10 +541,15 @@ export const searchPublications = tool('rockchem_search_publications', {
     const said = [
       ...(notice === undefined ? [] : [notice]),
       ...filterNotices(query, { materialDefaulted: false }),
+      ...(publication !== undefined && match?.ignoredPath
+        ? [notices.doiPath(publication, match.doi, match.ignoredPath)]
+        : []),
       ...(found.length > 0 && journal !== undefined && byJournal?.isInitials
         ? [notices.journalInitials(journal)]
         : []),
-      ...(found.length === 0 ? [emptyTexts.noPublications] : []),
+      ...notices.discardedEntries(call.discarded),
+      ...noteNotices.flat(),
+      ...(call.discarded.size === 0 && found.length === 0 ? [emptyTexts.noPublications] : []),
       ...(found.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: found.length })]
         : []),
@@ -542,7 +574,7 @@ export const searchPublications = tool('rockchem_search_publications', {
         }),
       ),
       total: found.length,
-      resolved: toResolved(query),
+      resolved,
       similar_not_included: toSimilar(query.similar),
       ...(nextOffset < found.length && { next_offset: nextOffset }),
       ...(deferred.length > 0 && { methods_deferred: deferred }),

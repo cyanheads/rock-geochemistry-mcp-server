@@ -40,12 +40,13 @@ import {
   toResolved,
   toSimilar,
 } from '../shared/schemas.js';
+import { unsearchableInput } from '../shared/searchable-input.js';
 
 const sampleLimit = countLimit({
   name: 'limit',
   counts: 'Samples to return',
   default: 25,
-  cap: 2_000,
+  cap: 6_000,
 });
 
 const sampleSchema = z
@@ -128,7 +129,7 @@ export const searchSamples = tool('rockchem_search_samples', {
 
   input: z.object({
     name: blankAsUnset(nameInput.optional()).describe(
-      'Part of a sample name, in any case: "ALV-526", "Allende". It can stand alone or go with other filters.',
+      'Part of a sample name, in any case, such as "ALV-526" or "Allende". It can stand alone or go with other filters. PetDB tries spaces for hyphens and vice versa on a whole-name miss. Include text beyond wildcards, e.g. "W7029*A27".',
     ),
     ...sampleSearchFilterFields,
     variables: optionalVariables('Only samples with data for any of these.'),
@@ -146,7 +147,9 @@ export const searchSamples = tool('rockchem_search_samples', {
     total: z.number().describe('Samples found.'),
     total_is_exact: z
       .boolean()
-      .describe('False when more samples match than were found. A notice says why.'),
+      .describe(
+        'False when matching samples may be missing, including unreadable entries. A notice says why.',
+      ),
     resolved: resolvedSchema,
     similar_not_included: similarSchema,
     citation: z
@@ -166,6 +169,13 @@ export const searchSamples = tool('rockchem_search_samples', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
@@ -245,6 +255,7 @@ export const searchSamples = tool('rockchem_search_samples', {
         'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
+    unsearchableInput,
   ],
 
   async handler(input, ctx) {
@@ -266,7 +277,8 @@ export const searchSamples = tool('rockchem_search_samples', {
     const said = [
       ...(limit.notice === undefined ? [] : [limit.notice]),
       ...filterNotices(query, { materialDefaulted }),
-      ...(samples.length === 0 ? [emptyTexts.noSamples] : []),
+      ...notices.discardedEntries(call.discarded),
+      ...(call.discarded.size === 0 && samples.length === 0 ? [emptyTexts.noSamples] : []),
       ...(samples.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: samples.length })]
         : []),
@@ -280,7 +292,7 @@ export const searchSamples = tool('rockchem_search_samples', {
     return {
       samples: page.map(toSample),
       total: samples.length,
-      total_is_exact: listing.coverage.exact,
+      total_is_exact: listing.coverage.exact && call.discarded.size === 0,
       resolved: toResolved(query),
       similar_not_included: toSimilar(query.similar),
       citation: [

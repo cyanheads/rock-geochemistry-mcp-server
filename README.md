@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/rock-geochemistry-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/rock-geochemistry-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/rock-geochemistry-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.2-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/rock-geochemistry-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/rock-geochemistry-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/rock-geochemistry-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -75,12 +75,14 @@ The statistics, table, and search tools and `rockchem_list_terms` share these fi
 | `minerals` | Mineral grains: `olivine`, `garnet` |
 | `components` | Parts of a sample: `chondrule`, `CAI`, `matrix`; `astromat` only |
 | `samples` | Up to 50 sample names or IDs |
-| `publication` | One paper, by DOI or citation number |
+| `publication` | A citation number or DOI. A shared DOI selects all its papers. Check notices for unmatched path text. |
 | `authors`, `laboratories`, `expeditions` | Names, such as `APOLLO 15` |
 | `methods` | Analytical method names or codes: `TIMS`, `EMP`, `ELECTRON MICROPROBE`; on `astromat`, combine with another narrowing filter |
 | `year_from`, `year_to` | Publication years |
 
 `rockchem_summarize_values`, `rockchem_build_sample_table`, and `rockchem_search_analyses` need at least one filter besides `material` and the years. They read `rock` (whole rock and glass, and on `astromat` soil) unless `material`, `minerals`, or `components` is set.
+
+A measurement must match the selected laboratory and method together. Values measured elsewhere in the same analysis are excluded. Use a sample ID to distinguish namesakes. Include some of the name in a wildcard search, such as `W7029*A27`.
 
 ---
 
@@ -98,21 +100,23 @@ The statistics, table, and search tools and `rockchem_list_terms` share these fi
 - One row per sample and substance by default, each value a median that can join different papers. `per: "analysis"` keeps values measured together, such as one garnet grain
 - `require_all` keeps only complete rows. For a ratio such as `La/Sm`, request both variables and divide them row by row
 - Previews 10 rows (200 at most), paged by `offset`, and stages the full table and one row per measurement on a canvas (`canvas_id`) for SQL
+- The measurements table includes `method_note` where the source identifies the preparation or correction
 
 ---
 
 ### `rockchem_search_analyses` <sub>tool</sub>
 
-- Shared filters plus optional `variables`; 10 analyses by default, 100 at most, continued with `next_cursor`
+- Shared filters plus optional `variables`; 10 analyses by default, 350 at most, continued with `next_cursor`
 - Each value has its reported number and unit, method, and laboratory; each analysis has its sample, paper, and any recorded mineral or inclusion metadata (`spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, `mineral_size`)
 - An analysis that a later paper reprinted is listed under both papers
+- Set `include_method_notes: true` to look up each value’s `method_note_id` in the current page’s `method_notes`
 
 ---
 
 ### `rockchem_search_samples` <sub>tool</sub>
 
-- `name` (part of a sample name), a filter, or both; 25 samples by default, 2,000 at most, paged by `offset`; `near` sorts by `distance_km`
-- `total_is_exact: false` means more samples match than were found
+- `name` (part of a sample name), a filter, or both; 25 samples by default, 6,000 at most, paged by `offset`; `near` sorts by `distance_km`
+- `total_is_exact: false` means the listing may be incomplete. Notices distinguish source limits, unresolved namesakes and unreadable entries
 - A `petdb` filter search can leave out samples without coordinates. An `astromat` one that matches over 20,000 analyses fails as `too_broad`
 
 ---
@@ -122,13 +126,15 @@ The statistics, table, and search tools and `rockchem_list_terms` share these fi
 - `samples` takes up to 50 names or IDs; the first 5 are read and the rest come back in `deferred`
 - Returns names, classifications, location, identifiers, and one line per measured variable with its count, median, and range; 40 lines per sample by default, 500 at most, paged by `offset`
 - A name that several samples share returns up to 10 `candidates` to choose from by ID
+- Whole names and recorded aliases take priority. `Dar al Gani 67` finds `DaG 067`. PetDB also checks spaces in place of hyphens and vice versa.
 
 ---
 
 ### `rockchem_search_publications` <sub>tool</sub>
 
-- Search by `query` (words in a title or short citation), `publication` (DOI or citation number), `journal`, `authors`, years, or what was measured; 10 papers by default, 500 at most, paged by `offset`
+- Search by `query` (words in a title or short citation), `publication` (DOI or citation number), `journal`, `authors`, years, or what was measured; 10 papers by default, 1,000 at most, paged by `offset`
 - `include_methods` adds laboratory and method notes to the first 5 papers of a page
+- `resolved.filters` records title, journal and paper criteria even on an empty page
 - The first search of a database is slower, because it loads the list of papers, which is then kept for 24 hours
 
 ---
@@ -136,8 +142,9 @@ The statistics, table, and search tools and `rockchem_list_terms` share these fi
 ### `rockchem_list_terms` <sub>tool</sub>
 
 - `field` is `variables`, `sample_types`, `features`, `tectonic_settings`, `materials`, `minerals`, `components`, `expeditions`, `authors`, `laboratories`, `methods` (`petdb` only), `publication_years`, or `databases`
-- `query` narrows by words; 25 names by default, 2,000 at most, paged by `offset`, each with an approximate count of values
+- `query` narrows by words; 25 names by default, 9,999 at most, paged by `offset`, each with an approximate count of values
 - `field: "variables"` with filters shows what has been measured there; `field: "databases"` returns each database's coverage, gaps, totals, and citation
+- Check `field` and `resolved.filters` for the vocabulary and query. If method codes are unavailable, name matches carry a warning and an inconclusive miss returns the upstream error.
 
 ---
 
@@ -151,7 +158,7 @@ The statistics, table, and search tools and `rockchem_list_terms` share these fi
 ### `rockchem_dataframe_query` <sub>tool</sub>
 
 - `canvas_id` and one read-only DuckDB `SELECT`; 100 rows by default, 2,000 at most, with `truncated` set when more matched
-- A result holds at most 4 MB and 500 columns, and a query runs for at most 30 seconds
+- A query returns up to 500 columns and runs for at most 30 seconds. In the text table, *NULL* marks SQL `NULL` and a blank cell is an empty string.
 - `BIGINT`, `HUGEINT`, and `DECIMAL` results, `COUNT(*)` among them, come back as strings
 
 ---
@@ -172,12 +179,13 @@ PetDB- and Astromat-specific:
 - Past that, `petdb` answers from a sample of the matches, with `scan.status: "sampled"` and a `standard_error`. `astromat` fails as `too_broad`, because its first matches are not a fair sample
 - Requests to each database go out one a second, shared by every caller of the server, and a call has 50 seconds. One call with several variables beats several calls
 - Statistics, tables, analyses, and samples come with a `citation`: the database, access date, and query, plus up to 25 source papers and their total count where analyses were read. Both databases ask to be cited along with the papers' authors
+- Publication search finds candidate papers. For sources of individual records, page through `rockchem_search_analyses`. For counted values, group `rockchem_summarize_values` by `publication` and check scan coverage.
 
 Agent-friendly output:
 
 - Completeness is stated: `scan.status` (`complete`, `sampled`, or `empty`), `total_is_exact`, and `notices` that name what was defaulted, sampled, or left out
 - Statistics count a reprinted analysis once. `n_zero` counts zeros that may mean "not detected", and notices flag likely unit errors, calculated values, and recorded averages
-- Iron forms (`FeO`, `FeOT`, `Fe2O3`, `Fe2O3T`) are never converted or added together; `rockchem_summarize_values` lists the other forms on record in `iron_forms`
+- `rockchem_summarize_values` and `rockchem_build_sample_table` report approximate counts for other iron forms in `iron_forms`. An empty list means none were found. A notice explains when the count was unavailable. The tools keep Fe, FeTOT, FeO, FeOT, Fe2O3 and Fe2O3T separate.
 - A place, rock type, or variable that matches no name fails with the nearest names on record. An empty result names the filter to remove, or says that only the variables are missing, where that can be counted
 
 ## Getting started
@@ -217,6 +225,7 @@ The Claude Desktop bundle has no SQL workspace: page `rockchem_build_sample_tabl
 |:---|:---|:---|
 | `CANVAS_PROVIDER_TYPE` | SQL workspace: `duckdb`, or `none` to turn it off. | `duckdb` |
 | `ROCKCHEM_DATAFRAME_DROP_ENABLED` | Set `true` to expose `rockchem_dataframe_drop`, the only destructive tool. | `false` |
+| `ROCKCHEM_CLAMP_LIMITS` | Serve oversized `limit` and `max_analyses` at their caps with a notice. Set `false` to reject them with `limit_above_cap`. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_PORT` | HTTP server port. | `3010` |
 | `MCP_SESSION_MODE` | HTTP session mode: `stateless`, `stateful`, or `auto`. | `stateless` |
@@ -239,7 +248,7 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install:**
 

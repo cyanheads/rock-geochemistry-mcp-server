@@ -5,10 +5,9 @@
  */
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
-import { ifAvailable } from '../../../services/errors.js';
 import {
   type AttributedValue,
   attributeValues,
@@ -25,10 +24,8 @@ import {
 } from '../../../services/measurements/statistics.js';
 import { createTurns } from '../../../services/measurements/turns.js';
 import { countSources } from '../../../services/publications/publication-index.js';
-import { nodePath, omitFilters, PATH_SEPARATOR } from '../../../services/resolved-query.js';
+import { nodePath, PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import {
-  type Call,
-  type DatabaseSource,
   type Measurement,
   PER_UNITS,
   type PerUnit,
@@ -36,7 +33,6 @@ import {
   type ResolvedQuery,
   type ResolvedTerm,
   type ScanStatus,
-  type Term,
 } from '../../../services/types.js';
 import { exactForm } from '../../../services/vocabulary/name-folding.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
@@ -44,11 +40,11 @@ import { countLimit, offsetInput } from '../shared/count-limit.js';
 import { explainEmpty } from '../shared/empty-result.js';
 import {
   analysisFilterFields,
-  areaCountNotices,
   filterAliases,
   filterNotices,
   readFilters,
 } from '../shared/filters.js';
+import { ironFormsSchema, otherIronForms, renderIronForms } from '../shared/iron-forms.js';
 import { notices } from '../shared/notices.js';
 import {
   type Column,
@@ -76,6 +72,7 @@ import {
   toScan,
   toSimilar,
 } from '../shared/schemas.js';
+import { unsearchableInput } from '../shared/searchable-input.js';
 
 const rowLimit = countLimit({
   name: 'limit',
@@ -309,58 +306,6 @@ async function groupBy(
       orUnnamed([...new Set(recorded(analysis, measurement).map(({ key }) => nameOf(key)))]),
     ),
   };
-}
-
-/* ------------------------------------------------------------------ */
-/* Iron                                                                */
-/* ------------------------------------------------------------------ */
-
-const IRON_CODES = new Set(['FeO', 'FeOT', 'Fe2O3', 'Fe2O3T', 'Fe', 'FeTOT']);
-
-/**
- * Counts the forms of iron that weren't requested, under the same filters. It asks for one vocabulary.
- *
- * @returns `undefined` when the database couldn't answer.
- */
-async function countOtherIron(
-  source: DatabaseSource,
-  query: ResolvedQuery,
-  call: Call,
-): Promise<{ approx_values: number; variable: string }[] | undefined> {
-  const requested = new Set(query.variables.map(({ code }) => code));
-  let terms: readonly Term[] | undefined;
-  try {
-    terms = await ifAvailable(
-      source.terms('variables', omitFilters(query, ['variables']), call),
-      call,
-    );
-  } catch (error) {
-    if (
-      call.ctx.signal.aborted ||
-      !(error instanceof McpError && error.data?.reason === 'unsupported_filter')
-    ) {
-      throw error;
-    }
-    return;
-  }
-  return terms
-    ?.filter(({ term }) => IRON_CODES.has(term) && !requested.has(term))
-    .map(({ approxValues, term }) => ({ variable: term, approx_values: approxValues }))
-    .sort((a, b) => b.approx_values - a.approx_values);
-}
-
-/** @param forms - From {@link countOtherIron}. Empty when iron is recorded in no other form. */
-function ironNotices(
-  forms: readonly unknown[] | undefined,
-  query: Pick<ResolvedQuery, 'area'>,
-): string[] {
-  if (!forms) return [notices.ironUncounted];
-  if (forms.length === 0) return [];
-  return [
-    notices.ironForms,
-    // Named, because the counts in the statistics do keep to the area.
-    ...areaCountNotices(query).map((notice) => `iron_forms: ${notice}`),
-  ];
 }
 
 /* ------------------------------------------------------------------ */
@@ -626,19 +571,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     scan: z.array(scanSchema).describe('What was read, by database.'),
     resolved: resolvedSchema,
     similar_not_included: similarSchema,
-    iron_forms: z
-      .array(
-        z
-          .object({
-            variable: z.string().describe('Variable to request for this form.'),
-            approx_values: z.number().describe('Approximate number of values.'),
-          })
-          .describe('One form of iron.'),
-      )
-      .optional()
-      .describe(
-        'Forms of iron recorded under the same filters and not requested, when an iron variable was. Never convert or add them.',
-      ),
+    iron_forms: ironFormsSchema,
     citation: z.array(citationSchema).describe('What to cite, by database.'),
     next_offset: z
       .number()
@@ -652,6 +585,13 @@ export const summarizeValues = tool('rockchem_summarize_values', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit or max_analyses exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
@@ -731,6 +671,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
         'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
+    unsearchableInput,
   ],
 
   async handler(input, ctx) {
@@ -771,8 +712,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     const nextOffset = offset + limit.value;
     const page = await toRows(cells.slice(offset, nextOffset), options, signal);
 
-    const wantsIron = query.variables.some(({ code }) => IRON_CODES.has(code));
-    const ironForms = wantsIron ? await countOtherIron(source, query, call) : undefined;
+    const iron = await otherIronForms(source, query, call);
 
     const onPage = new Set(page.map(({ variable }) => variable));
     const facts = await describeAnalyses(
@@ -793,7 +733,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
             ...statisticNotices({ cells, facts, page, per, status, values: values.counted }),
           ]),
       ...valueNotices(status, facts),
-      ...(wantsIron ? ironNotices(ironForms, query) : []),
+      ...iron.notices,
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
@@ -803,7 +743,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       scan: [toScan(status)],
       resolved: toResolved(query),
       similar_not_included: toSimilar(query.similar),
-      ...(ironForms && { iron_forms: ironForms }),
+      ...(iron.forms && { iron_forms: iron.forms }),
       citation: [
         buildCitation({
           database: query.database,
@@ -820,9 +760,6 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     const { citation, iron_forms, next_offset, resolved, scan, similar_not_included } = result;
     const { statistics, total_rows } = result;
     const byVariable = Map.groupBy(statistics, ({ variable }) => variable);
-    const ironForms = iron_forms?.map(
-      ({ approx_values, variable }) => `- ${text(variable)} (about ${approx_values} values)`,
-    );
     const counts = [
       `**Statistic rows:** ${statistics.length} of ${total_rows}`,
       ...(next_offset === undefined ? [] : [`**next_offset:** ${next_offset}`]),
@@ -835,13 +772,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       ),
       renderScan(scan),
       renderSimilar(similar_not_included),
-      ...(ironForms
-        ? [
-            ['**Other forms of iron:**', ...(ironForms.length > 0 ? ironForms : ['none'])].join(
-              '\n',
-            ),
-          ]
-        : []),
+      renderIronForms(iron_forms),
       renderCitations(citation),
     ];
     return [{ type: 'text', text: joinSections(sections) }];

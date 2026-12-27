@@ -67,7 +67,7 @@ async function answer(sql: string, limit?: number): Promise<Answer> {
     structured.rows.map((row) =>
       structured.columns.map((column) => {
         const value = row[column];
-        if (value === null) return '';
+        if (value === null) return '*NULL*';
         return typeof value === 'object' ? JSON.stringify(value) : String(value);
       }),
     ),
@@ -116,6 +116,16 @@ afterEach(() => {
 afterAll(() => engine.close());
 
 describe('rows', () => {
+  it('distinguishes SQL NULL, empty text and both literal spellings', async () => {
+    const result = await run(
+      "SELECT NULL AS a, '' AS b, 'NULL' AS c, '*NULL*' AS d, 0 AS z, false AS f",
+    );
+    expect(result.structuredContent).toMatchObject({
+      rows: [{ a: null, b: '', c: 'NULL', d: '*NULL*', z: 0, f: false }],
+    });
+    expect(textOf(result)).toContain('| *NULL* |  | NULL | \\*NULL\\* | 0 | false |');
+  });
+
   it('come as numbers, text, and nulls, in the order asked for', async () => {
     const found = await answer(
       `SELECT name, MgO, La FROM ${staged.rowsTable} WHERE MgO < 2 ORDER BY MgO DESC`,
@@ -417,13 +427,26 @@ describe('the limits of one query', () => {
     expect(rows.at(-1)).toEqual(rows[0]);
   });
 
+  it('returns wide rows through the requested limit on both surfaces', async () => {
+    const result = await run(
+      "SELECT repeat('é', 1000) || repeat('y', 1000) AS v FROM range(3000)",
+      { limit: 2_000 },
+    );
+    const value = `${'é'.repeat(1000)}${'y'.repeat(1000)}`;
+    expect(result.structuredContent).toMatchObject({ row_count: 2_000, truncated: true });
+    const rows = (result.structuredContent as unknown as Answer).rows;
+    expect(rows).toHaveLength(2_000);
+    expect(rows.every((row) => row.v === value)).toBe(true);
+    expect(textOf(result).split(`| ${value} |`)).toHaveLength(2_001);
+  });
+
   it.each([
     [
-      'a result over 4 MB',
-      `SELECT repeat('x', 1000) || repeat('y', 1000) AS v FROM range(3000)`,
+      'more than 500 columns',
+      `SELECT ${Array.from({ length: 501 }, (_, i) => i).join(', ')}`,
       'result_too_large',
-      'These 2,000 rows hold 4,002,000 bytes, and one call returns at most 4,000,000.',
-      'Name only the columns you need, lower limit, or aggregate with GROUP BY. To read all rows, page with ORDER BY, LIMIT, and OFFSET in the SQL.',
+      'This SELECT returns more than 500 columns, the most that one call returns.',
+      'Select at most 500 columns. Name the columns you need instead of selecting every column.',
     ],
     [
       'a function that is not available',
@@ -500,6 +523,10 @@ it('is declared as the design says', () => {
   );
   const { NotFound, ServiceUnavailable, Timeout, ValidationError } = JsonRpcErrorCode;
   expect(declared).toEqual({
+    limit_above_cap: {
+      code: ValidationError,
+      recovery: 'Lower the requested count to the stated maximum or less.',
+    },
     canvas_not_found: { code: NotFound, recovery: expect.any(String) },
     canvas_unavailable: { code: ServiceUnavailable, recovery: expect.any(String) },
     denied_function: { code: ValidationError, recovery: OTHER_FUNCTION },

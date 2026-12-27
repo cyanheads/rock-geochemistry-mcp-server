@@ -107,6 +107,46 @@ const NINE_PARENTS = [
 ];
 
 describe('a name alone in PetDB', () => {
+  it('lists separator variants and puts a whole variant before typed fragments', async () => {
+    const { list } = setUp('petdb', {
+      lookup: [
+        lookupEntry('FR-01-03', 'part', 10),
+        lookupEntry('01 03', 'whole'),
+        lookupEntry('HLY0102-D36-16', 'long'),
+      ],
+    });
+    expect(ids(await list({ sampleName: '01-03' }))).toEqual(['whole', 'part']);
+    expect(ids(await list({ sampleName: 'D36 16' }))).toEqual(['long']);
+  });
+
+  it('orders a recorded Astromat alias before a primary partial', async () => {
+    const { list } = setUp('astromat', {
+      lookup: [
+        { name: 'DaG 670', sampleName: 'DAG670', sampleId: 'large', docCount: 88 },
+        { name: 'DaG 067', sampleName: 'DAR AL GANI 67', sampleId: 'small', docCount: 16 },
+      ],
+    });
+    expect(ids(await list({ sampleName: 'Dar al Gani 67' }))).toEqual(['small', 'large']);
+  });
+
+  it('checks numeric aliases even when a longer number appears in a primary name', async () => {
+    const { list } = setUp('astromat', {
+      lookup: [
+        { name: 'CE5CO400YJFMO0406', sampleName: '123', sampleId: 'alias', docCount: 1 },
+        { name: '12345', sampleName: '12345', sampleId: 'long', docCount: 2 },
+      ],
+      instead({ url, parameters }) {
+        if (url.pathname.endsWith('/samples/lookup') && parameters.q === '123') {
+          const data = [{ name: '12345', sampleName: '12345', sampleId: 'long', docCount: 2 }];
+          return json({ status: 'success', data });
+        }
+        return;
+      },
+    });
+    expect(ids(await list({ sampleName: '123' }))).toEqual(['alias', 'long']);
+    expect(ids(await list({ sampleName: '123', years: { from: 1900 } }))).toEqual([]);
+  });
+
   it('with 200 names is the lookup and the listing of all that can be sent', async () => {
     const { list, sent } = setUp('petdb', thirteenTwo());
     const listing = await list({ sampleName: '13-2' });
@@ -378,6 +418,7 @@ describe('a name with filters in PetDB', () => {
     expect(sent()).toEqual([
       ['/samples/lookup', { q: 'ALV-5' }],
       ['/samples/lookup', { q: 'ALV\u20135' }],
+      ['/samples/lookup', { q: 'ALV 5' }],
       ['/locations/samples', { ...parameters, sampleNames: ALV_NAMES }],
     ]);
   });
@@ -830,6 +871,21 @@ describe('a listing once read', () => {
 });
 
 describe('unsafe authors and PetDB comma laboratories in sample listings (#2)', () => {
+  it('counts only selected Astromat labs even without variables or methods', async () => {
+    const { list } = setUp('astromat', {
+      analyses: [
+        namedAnalysis('15555', 'a', 2, {
+          variables: [
+            { variable: 'MgO', variableGroup: 'MAJ', value: '11.3', laboratory: 'UNKNOWN' },
+            { variable: 'Re187_Os189', variableGroup: 'IR', value: '0.52', laboratory: 'DURHAM' },
+          ],
+        }),
+      ],
+    });
+    const { samples } = await list({ terms: { laboratories: [term('Durham', ['DURHAM'])] } });
+    expect(samples).toMatchObject([{ valueCount: 1 }]);
+  });
+
   it('routes PetDB comma authors via citation= on /locations/samples and short-circuits empty intersections', async () => {
     const { list, sent } = setUp('petdb', {
       locations: [locationEntry('HAUL-1', [{ id: 's1', name: 'S1', values: 12 }])],

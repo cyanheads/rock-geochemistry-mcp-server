@@ -7,7 +7,7 @@
 import { timeout } from '@cyanheads/mcp-ts-core/errors';
 import { remainingMs } from './call.js';
 import { ranOutOfTime } from './errors.js';
-import type { Call } from './types.js';
+import type { Call, Discarded } from './types.js';
 
 /** Limits of one cache. */
 interface SharedCacheOptions<T> {
@@ -36,15 +36,19 @@ export interface SharedCache<T> {
   get(key: string, call: Call, load: (call: Call) => Promise<T>): Promise<T>;
 }
 
-interface Entry<T> {
-  readonly expiresAt: number;
+interface Loaded<T> {
+  readonly discarded: ReadonlySet<Discarded>;
   readonly value: T;
+}
+
+interface Entry<T> extends Loaded<T> {
+  readonly expiresAt: number;
   readonly weight: number;
 }
 
 interface Load<T> {
   readonly controller: AbortController;
-  readonly promise: Promise<T>;
+  readonly promise: Promise<Loaded<T>>;
   waiting: number;
 }
 
@@ -73,12 +77,12 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
     return entry;
   }
 
-  function store(key: string, value: T): void {
+  function store(key: string, loaded: Loaded<T>): void {
     const replaced = entries.get(key);
     if (replaced) remove(key, replaced);
-    const weight = weigh(value, key);
+    const weight = weigh(loaded.value, key);
     if (weight > maxWeight) return;
-    entries.set(key, { value, weight, expiresAt: Date.now() + ttlMs });
+    entries.set(key, { ...loaded, weight, expiresAt: Date.now() + ttlMs });
     totalWeight += weight;
     for (const [oldestKey, oldest] of entries) {
       if (totalWeight <= maxWeight) return;
@@ -91,13 +95,17 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
     call: Call,
     controller: AbortController,
     load: (call: Call) => Promise<T>,
-  ): Promise<T> {
+  ): Promise<Loaded<T>> {
+    // Isolate this load from unrelated lookups by the caller who started it.
+    const discarded = new Set<Discarded>();
     const value = await load({
       ctx: { ...call.ctx, signal: controller.signal },
       deadline: call.deadline,
+      discarded,
     });
-    store(key, value);
-    return value;
+    const loaded = { value, discarded };
+    store(key, loaded);
+    return loaded;
   }
 
   function start(key: string, call: Call, load: (call: Call) => Promise<T>): Load<T> {
@@ -114,8 +122,13 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
   }
 
   /** @param limitMs - Longest wait. Left out for the caller whose clock the load itself runs on. */
-  function wait(key: string, shared: Load<T>, signal: AbortSignal, limitMs?: number): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
+  function wait(
+    key: string,
+    shared: Load<T>,
+    signal: AbortSignal,
+    limitMs?: number,
+  ): Promise<Loaded<T>> {
+    return new Promise<Loaded<T>>((resolve, reject) => {
       const leave = (reason: unknown) => {
         stopWaiting();
         shared.waiting -= 1;
@@ -146,13 +159,15 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
   async function get(key: string, call: Call, load: (call: Call) => Promise<T>): Promise<T> {
     const { signal } = call.ctx;
     signal.throwIfAborted();
-    const cached = read(key);
-    if (cached) return cached.value;
     const running = loads.get(key);
     try {
-      return running
-        ? await wait(key, running, signal, remainingMs(call))
-        : await wait(key, start(key, call, load), signal);
+      const loaded =
+        read(key) ??
+        (running
+          ? await wait(key, running, signal, remainingMs(call))
+          : await wait(key, start(key, call, load), signal));
+      for (const loss of loaded.discarded) call.discarded.add(loss);
+      return loaded.value;
     } catch (error) {
       // The load runs on the clock of the caller that started it. One that joined later has time left.
       if (running && ranOutOfTime(error) && !signal.aborted && remainingMs(call) > 0) {

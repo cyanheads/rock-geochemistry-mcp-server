@@ -16,8 +16,6 @@ import { checkStatement } from './sql-check.js';
 
 /** What one statement may take, and how many may run. */
 export interface SqlLimits {
-  /** Names and values in one result, as text. */
-  readonly mostBytes: number;
   readonly mostColumns: number;
   /**
    * Statements that run at once, each on another canvas. Each holds one of Node's four worker threads,
@@ -32,7 +30,6 @@ export interface SqlLimits {
 }
 
 export const SQL_LIMITS: SqlLimits = {
-  mostBytes: 4_000_000,
   mostColumns: 500,
   mostRunning: 2,
   mostWaiting: 8,
@@ -69,58 +66,11 @@ const parseSchema = z.object({ statements: z.array(z.unknown()).default([]) });
 
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
-/** A repeated name gets a number, as DuckDB's client keys its rows. */
-function rowKeys(columns: readonly string[]): string[] {
-  const seen = new Map<string, number>();
-  return columns.map((name) => {
-    const repeats = seen.get(name) ?? 0;
-    seen.set(name, repeats + 1);
-    return repeats === 0 ? name : `${name}:${repeats}`;
-  });
-}
-
-/**
- * The caller's SELECT with, on each row, the bytes up to its end. From the row that passes the limit
- * on, every value is NULL, so what is too large never leaves the engine. The SQL goes in as a text,
- * which it can't break out of, and its columns get names that can't clash.
- */
-function measuredSql(
-  sql: string,
-  limit: number,
-  names: readonly string[],
-  mostBytes: number,
-): string {
-  const columns = names.map((_name, index) => `c${index}`);
-  const nameBytes = names.reduce((sum, name) => sum + Buffer.byteLength(name), 0);
-  // A list, because planning a sum of hundreds of terms takes a second.
-  const valueBytes = columns.map((column) => `strlen(${column}::VARCHAR)`).join(', ');
-  return `
-    SELECT ${columns.map((column) => `CASE WHEN bytes <= ${mostBytes} THEN ${column} END AS ${column}`).join(', ')}, bytes
-    FROM (
-      SELECT *, sum(${nameBytes} + coalesce(list_sum([${valueBytes}]), 0)) OVER (ROWS UNBOUNDED PRECEDING) AS bytes
-      FROM (SELECT * FROM query(${quoted(sql)}) AS q(${columns.join(', ')}) LIMIT ${limit + 1})
-    )`;
-}
-
-/**
- * Cuts the line of SQL that DuckDB quotes under an error, where it is a line of the statement around
- * the caller's.
- */
-function inCallersWords(error: unknown): unknown {
-  if (!(error instanceof McpError)) return error;
-  const [message = ''] = error.message.split(/\s*\n+LINE \d+:/);
-  const { binderMessage: _quoted, ...data } = error.data ?? {};
-  return new McpError(error.code, message, data, {
-    cause: error,
-    ...(error.literals && { literals: error.literals }),
-  });
-}
-
 async function read(
   canvas: CanvasInstance,
   sql: string,
   limit: number,
-  { mostBytes, mostColumns }: SqlLimits,
+  { mostColumns }: SqlLimits,
   signal: AbortSignal,
 ): Promise<CanvasRows> {
   // DuckDB reads a text only up to this character.
@@ -138,7 +88,7 @@ async function read(
   }
   checkStatement(statements[0]);
 
-  const { rows: described, truncated: hasMoreColumns } = await canvas
+  const { truncated: hasMoreColumns } = await canvas
     .query(`DESCRIBE ${sql}`, { rowLimit: mostColumns, signal })
     .catch(async (error: unknown) => {
       // What fails here fails by itself too, and then the message quotes only the caller's SQL.
@@ -151,32 +101,11 @@ async function read(
       { reason: 'result_too_large' },
     );
   }
-  const names = described.map(({ column_name }) => String(column_name));
-
-  const measured = await canvas
-    .query(measuredSql(sql, limit, names, mostBytes), { rowLimit: limit + 1, signal })
-    .catch((error: unknown) => {
-      throw inCallersWords(error);
-    });
-  // One row more than wanted tells whether there are others. Its size doesn't count.
-  const rows = measured.rows.slice(0, limit);
-  const bytes = Number(rows.at(-1)?.bytes ?? 0);
-  if (bytes > mostBytes) {
-    const what = rows.length === 1 ? 'This row holds' : `These ${count(rows.length)} rows hold`;
-    throw validationError(
-      `${what} ${count(bytes)} bytes, and one call returns at most ${count(mostBytes)}.`,
-      { reason: 'result_too_large' },
-    );
-  }
-  const columns = rowKeys(names);
-  return {
-    columns,
-    rowCount: rows.length,
-    rows: rows.map((row) =>
-      Object.fromEntries(columns.map((column, index) => [column, row[`c${index}`]])),
-    ),
-    truncated: measured.rows.length > limit,
-  };
+  const { columns, rows, rowCount, truncated } = await canvas.query(sql, {
+    rowLimit: limit,
+    signal,
+  });
+  return { columns, rows, rowCount, truncated: truncated === true };
 }
 
 /* ------------------------------------------------------------------ */
@@ -229,11 +158,6 @@ function createTurns({ mostRunning, mostWaiting, waitMs }: SqlLimits) {
   };
 }
 
-/** Told by DuckDB's own words, because the canvas gives this failure no reason. */
-function isOutOfMemory(error: unknown): error is McpError {
-  return error instanceof McpError && error.message.startsWith('Out of Memory Error');
-}
-
 /**
  * Creates the function that runs every caller's SELECT, on any canvas.
  *
@@ -266,7 +190,7 @@ export function createCallerSql(limits: SqlLimits = SQL_LIMITS): RunCallerSql {
       return await Promise.race([reading, stopped]);
     } catch (error) {
       signal.throwIfAborted();
-      if (isOutOfMemory(error)) {
+      if (error instanceof McpError && error.data?.reason === 'query_out_of_memory') {
         throw validationError(
           'The query needs more memory than one query may take.',
           { reason: 'query_out_of_memory' },

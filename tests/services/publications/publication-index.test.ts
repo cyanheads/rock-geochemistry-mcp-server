@@ -606,6 +606,15 @@ describe('a DOI', () => {
     expect(value).toEqual([{ citationNumber: 4005, doi: '10.1029/1999gc000025', input }]);
   });
 
+  it('records only unexpected trailing path segments for a matched DOI', async () => {
+    const { service } = setUp('petdb');
+    const input = 'https://doi.org/10.1029/1999GC000025%2Fsupplement?view=1';
+    const { value } = await finish(() => service.resolve(input, makeCall()));
+    expect(value).toEqual([
+      { citationNumber: 4005, doi: '10.1029/1999gc000025', input, ignoredPath: '/supplement' },
+    ]);
+  });
+
   it('that no paper has is refused, whatever follows it', async () => {
     const { service } = setUp('petdb');
     for (const input of ['10.1029/9999GC999999/full', '10.1029/full', '10.1029/ 9999 3 May']) {

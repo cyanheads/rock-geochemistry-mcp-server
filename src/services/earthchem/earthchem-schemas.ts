@@ -117,6 +117,8 @@ export const totalsEnvelopeSchema = z.object({ data: databaseTotalsSchema, statu
 /* ------------------------------------------------------------------ */
 
 const recordedValueSchema = z.object({
+  /** Astromat records preparation on individual values. */
+  analysisActionDescription: optionalText,
   /** The API's conversion of `valueMeas`, in `displayUnit`. */
   displayUnit: optionalText,
   displayValue: optionalNumber,
@@ -142,6 +144,8 @@ export type RecordedValue = z.output<typeof recordedValueSchema>;
  * the analysis, whichever ones the request named.
  */
 export const analysisRecordSchema = z.object({
+  /** PetDB records preparation against this analysis's method and laboratory. */
+  analysisActionDescription: optionalText,
   analysisComment: optionalText,
   /** `Rock Analysis`, `Mineral Analysis`, `Inclusion Analysis`, `Component Analysis`. */
   analysisType: optionalText,
@@ -162,6 +166,8 @@ export const analysisRecordSchema = z.object({
   inclusionMineral: optionalText,
   inclusionSize: optionalText,
   inclusionType: optionalText,
+  laboratory: optionalText,
+  methodCode: optionalText,
   mineralName: optionalText,
   mineralSize: optionalText,
   numberOfReplicates: optionalText,

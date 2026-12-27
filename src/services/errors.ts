@@ -89,6 +89,7 @@ export function noFilter(): McpError {
  * @param nearest - Names by edit distance, closest first. Empty for `samples` and `publication`.
  */
 export function unknownTerm(details: {
+  readonly unread?: number | undefined;
   readonly areAllListed?: boolean;
   readonly database: DatabaseId;
   readonly field: FilterName;
@@ -97,7 +98,8 @@ export function unknownTerm(details: {
   readonly nearest?: readonly TermCandidate[];
 }): McpError {
   const { database, field, input, nearest = [] } = details;
-  const isWholeList = nearest.length > 0 && details.areAllListed === true;
+  const unread = details.unread ?? 0;
+  const isWholeList = unread === 0 && nearest.length > 0 && details.areAllListed === true;
   const hint =
     details.hint ??
     (isWholeList
@@ -106,8 +108,12 @@ export function unknownTerm(details: {
   const heading = isWholeList ? `All the names for ${field}` : 'Nearest names';
   const suggestion =
     nearest.length > 0 ? ` ${heading}: ${nearest.map(describeCandidate).join('; ')}.` : '';
+  const miss =
+    unread > 0
+      ? `No readable entry in ${database} matches "${input}" for ${field}. Could not read ${unread} ${unread === 1 ? 'entry' : 'entries'}.`
+      : `Nothing in ${database} matches "${input}" for ${field}.`;
   return notFound(
-    `Nothing in ${database} matches "${input}" for ${field}.${suggestion}`,
+    `${miss}${suggestion}`,
     {
       reason: 'unknown_term',
       field,
@@ -380,7 +386,11 @@ const UNAVAILABLE: ReadonlySet<number> = new Set([
 
 /** Whether a call's time ran out before anything was read. */
 export function isTimeout(error: unknown): boolean {
-  return error instanceof McpError && error.code === JsonRpcErrorCode.Timeout;
+  return (
+    error instanceof McpError &&
+    error.code === JsonRpcErrorCode.Timeout &&
+    error.data?.reason !== 'upstream_unavailable'
+  );
 }
 
 /** Whether a call's time ran out, before anything was read or in the middle of a scan. */

@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { startCall } from '../../../services/call.js';
 import { getDatabaseSource } from '../../../services/database-sources.js';
 import { invalidCursor } from '../../../services/errors.js';
+import { getOrAdd } from '../../../services/measurements/order.js';
 import { countPublications } from '../../../services/publications/publication-index.js';
 import { PATH_SEPARATOR } from '../../../services/resolved-query.js';
 import type { Measurement, ReducedAnalysis } from '../../../services/types.js';
@@ -51,12 +52,13 @@ import {
   toResolved,
   toSimilar,
 } from '../shared/schemas.js';
+import { unsearchableInput } from '../shared/searchable-input.js';
 
 const analysisLimit = countLimit({
   name: 'limit',
   counts: 'Analyses to return',
   default: 10,
-  cap: 100,
+  cap: 350,
 });
 
 /* ------------------------------------------------------------------ */
@@ -92,6 +94,12 @@ const valueSchema = z
       .optional()
       .describe('Method code, such as EMP or XRF. CALC marks a calculated value.'),
     laboratory: z.string().optional().describe('Laboratory that made the measurement.'),
+    method_note_id: z
+      .number()
+      .int()
+      .positive()
+      .optional()
+      .describe('ID in this page’s method_notes.'),
     problem: z
       .enum(['not_a_number', 'ambiguous_comma', 'disagrees_with_source'])
       .optional()
@@ -159,10 +167,13 @@ const analysisSchema = z
       .optional()
       .describe('Whether the analysis is an average. Absent when the record does not settle it.'),
     replicates: z.string().optional().describe('Number of replicates, as recorded.'),
-    comment: z.string().optional().describe('Comment on the analysis, as recorded.'),
+    comment: z
+      .string()
+      .optional()
+      .describe('Comment on the analysis, with database markup decoded.'),
     values: z
       .array(valueSchema)
-      .describe('Values as recorded: those of the variables given or, without any, all.'),
+      .describe('Recorded values matching the selected variables, methods and laboratories.'),
     publication: publicationRefSchema
       .omit({ doi: true })
       .extend({
@@ -177,9 +188,12 @@ const analysisSchema = z
 type AnalysisOutput = z.output<typeof analysisSchema>;
 type ValueOutput = z.output<typeof valueSchema>;
 
-function toValue(measurement: Measurement): ValueOutput {
+function toValue(measurement: Measurement, notes: Map<string, number> | undefined): ValueOutput {
   const { deviation, deviationType, laboratory, method, problem, reportedUnit, value } =
     measurement;
+  const note = measurement.methodNote;
+  const noteId =
+    notes && note !== undefined ? getOrAdd(notes, note, () => notes.size + 1) : undefined;
   return {
     variable: measurement.variable,
     group: measurement.group,
@@ -190,6 +204,7 @@ function toValue(measurement: Measurement): ValueOutput {
     ...(deviation !== undefined && { deviation }),
     ...(deviationType !== undefined && { deviation_type: deviationType }),
     ...(method !== undefined && { method }),
+    ...(noteId !== undefined && { method_note_id: noteId }),
     ...(laboratory !== undefined && { laboratory }),
     ...(problem !== undefined && { problem }),
   };
@@ -210,7 +225,10 @@ function toSubstance({ material }: ReducedAnalysis): Pick<AnalysisOutput, 'inclu
   return Object.keys(inclusion).length > 0 ? { inclusion } : {};
 }
 
-function toAnalysis(analysis: ReducedAnalysis): AnalysisOutput {
+function toAnalysis(
+  analysis: ReducedAnalysis,
+  notes: Map<string, number> | undefined,
+): AnalysisOutput {
   const {
     comment,
     grain,
@@ -250,7 +268,7 @@ function toAnalysis(analysis: ReducedAnalysis): AnalysisOutput {
     ...(isAverage !== undefined && { is_average: isAverage }),
     ...(replicates !== undefined && { replicates }),
     ...(comment !== undefined && { comment }),
-    values: analysis.measurements.map(toValue),
+    values: analysis.measurements.map((value) => toValue(value, notes)),
     ...(publication && {
       publication: {
         ...toPublication(publication),
@@ -275,6 +293,7 @@ const VALUE_COLUMNS: readonly Column<ValueOutput>[] = (
     'deviation',
     'deviation_type',
     'method',
+    'method_note_id',
     'laboratory',
     'problem',
   ] as const
@@ -344,14 +363,18 @@ function renderAnalysis(analysis: AnalysisOutput): string {
 /** `rockchem_search_analyses`. */
 export const searchAnalyses = tool('rockchem_search_analyses', {
   description:
-    'Read individual analyses as published: sample, material, every value with its reported number and unit, method, laboratory, and paper. Use it to check the evidence behind a statistic or to read the values of one paper or sample. It reads rock analyses unless material says otherwise, so set material to any for everything in a paper or on a sample.',
+    'Read individual analyses as published: sample, material, every value with its reported number and unit, method, laboratory, and paper. Use it to check the evidence behind a statistic or to read the values of one paper or sample. Set include_method_notes for preparation and correction details. It reads rock analyses unless material says otherwise, so set material to any for everything in a paper or on a sample.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
     ...analysisFilterFields,
     variables: optionalVariables(
-      'Only analyses with any of these, and only their values. Unset, every value of each analysis is shown.',
+      'Only analyses with any of these, and only their values. Unset, show every value that matches the other filters.',
     ),
+    include_method_notes: z
+      .boolean()
+      .default(false)
+      .describe('Include preparation and correction notes for the values on this page.'),
     limit: analysisLimit.schema,
     // The length is checked where the cursor is read, so that a longer one fails as `invalid_cursor`.
     cursor: blankAsUnset(z.string().meta({ maxLength: MAX_CURSOR_LENGTH }).optional()).describe(
@@ -365,6 +388,19 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       .array(analysisSchema)
       .describe(
         "Analyses in the database's order. An analysis that a later paper reprints is listed again under that paper and is not marked.",
+      ),
+    method_notes: z
+      .array(
+        z
+          .object({
+            id: z.number().int().positive().describe('Page-local ID referenced by method_note_id.'),
+            text: z.string().describe('Preparation or correction details, with markup decoded.'),
+          })
+          .describe('One preparation or correction note.'),
+      )
+      .optional()
+      .describe(
+        'Distinct notes when include_method_notes is true. Astromat records notes per value. PetDB gives record notes for values with the same method and laboratory assignment.',
       ),
     matching_approx: matchingApproxField.describe(
       "The database's own count of all matching analyses, which is approximate. It leaves out filtered_here.",
@@ -388,6 +424,13 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'no_filter',
       code: JsonRpcErrorCode.ValidationError,
@@ -475,6 +518,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
         'Try again in a few minutes, or switch database if the other one covers what you need (sample IDs and citation numbers differ between databases).',
       thrownBy: 'service',
     },
+    unsearchableInput,
   ],
 
   async handler(input, ctx) {
@@ -513,8 +557,11 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
+    const notes = input.include_method_notes ? new Map<string, number>() : undefined;
+    const rows = analyses.map((analysis) => toAnalysis(analysis, notes));
     return {
-      analyses: analyses.map(toAnalysis),
+      analyses: rows,
+      ...(notes && { method_notes: Array.from(notes, ([text, id]) => ({ id, text })) }),
       matching_approx: page.matchingApprox,
       analyses_read: analysesRead,
       filtered_here: [...page.filteredHere],
@@ -546,6 +593,10 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
       renderResolved(resolved),
       counts,
       ...analyses.map(renderAnalysis),
+      ...(result.method_notes?.map(
+        ({ id, text: note }) => `**Method note ${id}**\n\n${quote(note)}`,
+      ) ?? []),
+      result.method_notes?.length === 0 ? 'No method notes on this page.' : undefined,
       renderSimilar(similar_not_included),
       renderCitations(citation),
     ];

@@ -115,6 +115,16 @@ describe('values sent in another type', () => {
 describe('variables', () => {
   const twenty = Array.from({ length: 20 }, (_, index) => `X${index}`);
 
+  it('keeps separator-only inputs for resolution within existing limits', () => {
+    for (const schema of [requiredVariables, optionalVariables('Limits the values shown.')]) {
+      expect(schema.parse(',')).toEqual([',']);
+      expect(schema.parse([' ', ', , ', ',', ''])).toEqual([', ,', ',']);
+      expect(schema.parse(Array(20).fill(','))).toHaveLength(20);
+      expect(schema.safeParse(Array(21).fill(',')).success).toBe(false);
+      expect(schema.safeParse(','.repeat(201)).success).toBe(false);
+    }
+  });
+
   it('are read from one text, with or without commas', async () => {
     const Probe = tool('rockchem_probe', {
       description: 'Returns what it was given.',
@@ -125,6 +135,8 @@ describe('variables', () => {
     });
     for (const [sentAs, meant] of [
       ['MgO', ['MgO']],
+      [['MgO', ',', ' ', ', ,'], ['MgO']],
+      ['MgO,', ['MgO']],
       ['MgO, 87Sr/86Sr,', ['MgO', '87Sr/86Sr']],
       [
         ['MgO,TiO2', 'La'],

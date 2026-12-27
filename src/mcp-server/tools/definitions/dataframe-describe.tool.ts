@@ -56,7 +56,7 @@ const describedTable = z
 /** `rockchem_dataframe_describe`. */
 export const dataframeDescribe = tool('rockchem_dataframe_describe', {
   description:
-    'Describe the tables staged on a canvas by rockchem_build_sample_table: columns with units and missing counts, row counts, the filters used, whether the scan was complete, and the citation. Read this before writing SQL.',
+    'Describe the tables staged on a canvas by rockchem_build_sample_table: columns with units and missing counts, row counts, the filters used, whether the scan was complete, and the citation. In a measurements table, method_note holds preparation and correction notes. Read this before writing SQL.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   input: z.object({

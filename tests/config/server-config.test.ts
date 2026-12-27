@@ -16,16 +16,38 @@ beforeEach(() => {
   vi.resetModules();
   vi.stubEnv('CANVAS_PROVIDER_TYPE', undefined);
   vi.stubEnv('ROCKCHEM_DATAFRAME_DROP_ENABLED', undefined);
+  vi.stubEnv('ROCKCHEM_CLAMP_LIMITS', undefined);
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+describe('count limits', () => {
+  it.each([
+    ['true', true],
+    ['false', false],
+    ['0', false],
+    ['', true],
+  ])('reads %s as %s', async (raw, expected) => {
+    const { getServerConfig } = await configWith({ ROCKCHEM_CLAMP_LIMITS: raw });
+    expect(getServerConfig().clampLimits).toBe(expected);
+  });
+
+  it('names an invalid switch', async () => {
+    const { getServerConfig } = await configWith({ ROCKCHEM_CLAMP_LIMITS: 'maybe' });
+    expect(() => getServerConfig()).toThrow(/ROCKCHEM_CLAMP_LIMITS/);
+  });
+});
+
 describe('the SQL workspace', () => {
   it('is on unless it is turned off', async () => {
     const { getServerConfig, hasCanvas } = await configWith({});
-    expect(getServerConfig()).toEqual({ canvasProvider: 'duckdb', dataframeDropEnabled: false });
+    expect(getServerConfig()).toEqual({
+      canvasProvider: 'duckdb',
+      dataframeDropEnabled: false,
+      clampLimits: true,
+    });
     expect(hasCanvas()).toBe(true);
   });
 

@@ -232,6 +232,7 @@ const MEASUREMENT_COLUMNS: readonly StagedColumn<MeasurementSource>[] = [
   { name: 'deviation_type', type: 'VARCHAR', read: ({ measurement }) => measurement.deviationType },
   { name: 'is_average', type: 'BOOLEAN', read: ({ analysis }) => analysis.isAverage },
   { name: 'method', type: 'VARCHAR', read: ({ measurement }) => measurement.method },
+  { name: 'method_note', type: 'VARCHAR', read: ({ measurement }) => measurement.methodNote },
   { name: 'laboratory', type: 'VARCHAR', read: ({ measurement }) => measurement.laboratory },
   { name: 'comment', type: 'VARCHAR', read: ({ analysis }) => analysis.comment },
   {

@@ -28,11 +28,10 @@ import type { SearchFilters } from './earthchem-parameters.js';
 import {
   checkedFilters,
   firstCommaLaboratory,
-  matchesMethod,
-  methodFilterOf,
   passesChecks,
   planSearch,
   type QueryPlan,
+  valueFilterOf,
 } from './query-planner.js';
 
 /** Analyses of one database. */
@@ -88,8 +87,14 @@ const ANALYSIS_BYTES = 1_400;
 const VALUE_BYTES = 140;
 
 function estimateBytes({ analyses }: ScanResult, key: string): number {
-  const values = analyses.reduce((sum, { measurements }) => sum + measurements.length, 0);
-  return ANALYSIS_BYTES * (analyses.length + 1) + VALUE_BYTES * values + key.length;
+  let bytes = ANALYSIS_BYTES * (analyses.length + 1) + key.length;
+  for (const { measurements } of analyses) {
+    bytes += VALUE_BYTES * measurements.length;
+    for (const { methodNote } of measurements) {
+      if (methodNote) bytes += 2 * methodNote.length;
+    }
+  }
+  return bytes;
 }
 
 /** What ends a scan before everything that matches is read. */
@@ -182,7 +187,7 @@ export function createScanService(
       };
     }
     const { checks, filters } = plan;
-    const methodFilter = methodFilterOf(query);
+    const filter = valueFilterOf(query);
     const nameVariable = await vocabulary.variableNamer(call);
     const read = createPageReader(client, filters, call);
     const analyses: ReducedAnalysis[] = [];
@@ -192,10 +197,11 @@ export function createScanService(
     let next: PagePosition | undefined = position;
 
     while (next && analyses.length < limit) {
+      // Request one extra record to detect a next page. Switch to checked batches when
+      // per-value matching has discarded a record the upstream lab filter admitted.
       const size =
-        checks.length === 0
-          ? // One more than is wanted, which shows whether anything follows.
-            limit - analyses.length + 1
+        checks.length === 0 && (!filter || analysesRead === analyses.length)
+          ? limit - analyses.length + 1
           : Math.min(CHECKED_PAGE_SIZE, MAX_CHECKED_RECORDS - analysesRead);
       if (size <= 0) break;
       const results = await read({ ...next, size });
@@ -209,11 +215,8 @@ export function createScanService(
         used += 1;
         const analysis = reduceRecord(record, database, nameVariable);
         if (!passesChecks(analysis, checks)) continue;
-        let measurements = requestedValues(analysis.measurements, query.variables);
-        if (methodFilter) {
-          measurements = measurements.filter((value) => matchesMethod(value, methodFilter));
-          if (measurements.length === 0) continue;
-        }
+        const measurements = requestedValues(analysis.measurements, query.variables, filter);
+        if (filter && measurements.length === 0) continue;
         analyses.push({ ...analysis, measurements });
       }
       analysesRead += used;
@@ -318,7 +321,7 @@ export function createScanService(
       query.variables,
       nameVariable,
       call.ctx.signal,
-      methodFilterOf(query),
+      valueFilterOf(query),
     );
     const returned =
       measurements === 'none'

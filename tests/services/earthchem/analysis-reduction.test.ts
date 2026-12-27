@@ -41,6 +41,74 @@ const melt = () => entry('petdb-search-inclusion', '1fc2a82bd2d0e144003e127a3c1c
 const averaged = () => entry('astromat-search-apollo-15555-whole-rock', '52931-10998-R-27');
 
 describe('every field of a recorded analysis', () => {
+  it('decodes display comments once without changing raw average detection or sample names', () => {
+    const raw = {
+      batchId: 'A&amp;B',
+      sampleName: 'X&gt;Y',
+      analysisComment: 'Pooled &gt;1000 μm\r\n   p<2.2 &amp;gt; m&#101;an of 2',
+      variables: [],
+    };
+    const record = reduce(raw, 'astromat');
+    expect(record.analysisId).toBe('A&amp;B');
+    expect(record.sample.name).toBe('X&gt;Y');
+    expect(record.comment).toBe('Pooled >1000 μm\r\n   p<2.2 &gt; mean of 2');
+    expect(record.isAverage).toBeUndefined();
+  });
+
+  it('limits PetDB record notes to the same method and laboratory assignment', () => {
+    const raw = {
+      batchId: 'MHL',
+      laboratory: 'UNKNOWN',
+      methodCode: 'EMP',
+      analysisActionDescription: 'Corrected &gt; 3',
+      variables: [
+        { ...rawValue('MgO', 7.53), methodCode: 'EMP', laboratory: 'UNKNOWN' },
+        { ...rawValue('MgO', 7.08), methodCode: 'EMP', laboratory: 'MANCHESTER UNIVERSITY' },
+        { ...rawValue('MgO', 7.9), methodCode: 'SIMS' },
+      ],
+    };
+    const notes = (record: RawRecord) => reduce(record).measurements.map((m) => m.methodNote);
+    expect(notes(raw)).toEqual(['Corrected > 3', undefined, undefined]);
+    expect(notes({ ...raw, laboratory: 'MANCHESTER UNIVERSITY' })).toEqual([
+      undefined,
+      'Corrected > 3',
+      undefined,
+    ]);
+    expect(notes({ ...raw, methodCode: 'UNKNOWN', variables: [rawValue('MgO', 1)] })).toEqual([
+      undefined,
+    ]);
+  });
+
+  it('retains distinct notes of equal Astromat repeats without copying record notes', async () => {
+    const raw = {
+      batchId: 'one',
+      methodCode: 'EMP',
+      analysisActionDescription: 'record only',
+      variables: [
+        { ...rawValue('FeO', 16.2), methodCode: 'INAA', analysisActionDescription: 'a\\ b' },
+        { ...rawValue('FeO', 16.2), methodCode: 'EMP', analysisActionDescription: 'c &amp; d' },
+        { ...rawValue('FeO', 16.2), methodCode: 'EMP', analysisActionDescription: 'a b' },
+        { ...rawValue('FeO', 16.3), methodCode: 'EMP', analysisActionDescription: 'N/A' },
+        { ...rawValue('MgO', 8), methodCode: 'EMP' },
+      ],
+    };
+    const record = reduce(raw, 'astromat');
+    const [scan] = await finishScan([record], [], namers.astromat);
+    expect(scan?.measurements.map(({ methodNote }) => methodNote)).toEqual([
+      'a b | c & d',
+      undefined,
+      undefined,
+    ]);
+    expect(scan?.measurements[0]?.method).toBe('INAA');
+    expect(record.measurements.map(({ methodNote }) => methodNote)).toEqual([
+      'a b',
+      'c & d',
+      'a b',
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('on PetDB, of a melt inclusion', () => {
     const { measurements, ...rest } = reduce(melt());
     expect(rest).toEqual({
@@ -130,6 +198,7 @@ describe('every field of a recorded analysis', () => {
         laboratory,
         method,
         methodName,
+        methodNote: 'Thermo Scientific Neptune Plus',
       },
       {
         code: 'DELTA_Cr53',
@@ -144,6 +213,7 @@ describe('every field of a recorded analysis', () => {
         laboratory,
         method,
         methodName,
+        methodNote: 'Thermo Scientific Neptune Plus',
       },
       {
         code: 'Cr',
@@ -156,6 +226,7 @@ describe('every field of a recorded analysis', () => {
         laboratory,
         method,
         methodName,
+        methodNote: 'Thermo Scientific Neptune Plus',
       },
     ]);
   });
@@ -723,6 +794,23 @@ describe('reprints', () => {
 });
 
 describe('a finished scan', () => {
+  it('retains the first laboratory and method when equal repeats disagree about provenance', async () => {
+    const [first] = await finishScan(
+      printings([
+        { ...rawValue('FeO', 16.2), methodCode: 'INAA', laboratory: 'A' },
+        { ...rawValue('FeO', 16.2), methodCode: 'EMP', laboratory: 'B' },
+      ]),
+      [],
+      namers.petdb,
+    );
+    expect(first?.measurements).toMatchObject([{ value: 16.2, method: 'INAA', laboratory: 'A' }]);
+  });
+
+  it('uses the recorded comment for average classification and preserves internal whitespace', () => {
+    const raw = { batchId: 'one', variables: [], analysisComment: 'p<2.2, HT\r\n   mean of 2' };
+    expect(reduce(raw)).toMatchObject({ comment: 'p<2.2, HT\r\n   mean of 2', isAverage: true });
+  });
+
   it('is in the order of the analysis IDs', async () => {
     const given = [analysis('b'), analysis('10'), analysis('a')];
     const analyses = await finishScan(given, [], namers.petdb);
@@ -766,8 +854,10 @@ describe('a finished scan', () => {
       { ...rawValue('Th', 4.6, 'TE'), ...tims },
     ];
     const timsOnly = {
-      codes: new Set(['tims']),
-      names: new Set(['thermal ionization mass spectrometry']),
+      methods: {
+        codes: new Set(['tims']),
+        names: new Set(['thermal ionization mass spectrometry']),
+      },
     };
 
     const [first, second] = await finishScan(
@@ -814,8 +904,10 @@ describe('a finished scan', () => {
     };
     const tims = { methodCode: 'TIMS', methodName: 'THERMAL IONIZATION MASS SPECTROMETRY' };
     const timsOnly = {
-      codes: new Set(['tims']),
-      names: new Set(['thermal ionization mass spectrometry']),
+      methods: {
+        codes: new Set(['tims']),
+        names: new Set(['thermal ionization mass spectrometry']),
+      },
     };
     const sharedMajors = () => [
       { ...rawValue('SiO2', 50.1), ...xrf },

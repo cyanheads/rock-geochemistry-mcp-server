@@ -103,7 +103,9 @@ const MAX_VARIABLE_INPUTS = 20;
 function splitAtCommas(value: unknown): unknown {
   const items = toItems(value);
   if (!Array.isArray(items)) return items;
-  return toItems(items.flatMap((item) => (typeof item === 'string' ? item.split(',') : [item])));
+  const split = items.flatMap((item) => (typeof item === 'string' ? item.split(',') : [item]));
+  // Keep nonblank separators for unknown_term when they were the entire filter.
+  return toItems(split) ?? items;
 }
 
 const variableList = z.array(nameInput.describe('A variable name.')).max(MAX_VARIABLE_INPUTS);
@@ -154,7 +156,9 @@ export const resolvedSchema = z
             input: z.string().describe('Value as given.'),
             terms: z
               .array(z.string().describe('A name, path, or ID in the database.'))
-              .describe('What the value selected. Empty for areas, years, and part of a name.'),
+              .describe(
+                'What the value selected. Empty for areas, years, name fragments, free text and unmatched publication identifiers.',
+              ),
           })
           .describe('One filter value.'),
       )
@@ -269,7 +273,7 @@ export const citationSchema = z
       .number()
       .optional()
       .describe(
-        'Source papers in all. Absent when samples were listed without reading analyses. rockchem_search_publications lists every paper: pass the same filters, and material as in resolved.',
+        'Number of contributing papers. Absent for samples listed without analyses. Publication search finds candidates under supported filters. Page through analyses for their papers, or group counted values by publication for the variables and scan covered.',
       ),
   })
   .describe('What to cite for one database.');

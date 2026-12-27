@@ -117,16 +117,31 @@ function escaped(text: string): string {
  * name or in a table that has the name as a heading. A null reads "none recorded". Nothing can show an
  * empty string.
  */
-export function unwritten(value: unknown, seen: string, path = ''): string[] {
+export function unwritten(value: unknown, seen: string): string[] {
+  // Thousands of distinct IDs on a page would otherwise each scan the full response.
+  const words = new Set(seen.match(/\w+/g));
+  return missingValues(value, seen, words, '');
+}
+
+function missingValues(
+  value: unknown,
+  seen: string,
+  words: ReadonlySet<string>,
+  path: string,
+): string[] {
   if (value === undefined || value === '') return [];
   if (value === null && seen.includes('none recorded')) return [];
   if (typeof value === 'object' && value !== null) {
     return Object.entries(value).flatMap(([key, item]) =>
-      unwritten(item, seen, path === '' ? key : `${path}.${key}`),
+      missingValues(item, seen, words, path === '' ? key : `${path}.${key}`),
     );
   }
   const isWritten = () => {
-    if (typeof value === 'string') return seen.includes(value.replace(/\r\n?/g, '\n'));
+    if (typeof value === 'string') {
+      return (
+        words.has(value) || seen.includes(value) || seen.includes(value.replace(/\r\n?/g, '\n'))
+      );
+    }
     if (typeof value === 'number') {
       return new RegExp(`(?<![\\d.])${escaped(String(value))}(?!\\d|\\.\\d)`).test(seen);
     }

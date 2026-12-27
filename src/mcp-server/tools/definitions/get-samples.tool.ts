@@ -59,6 +59,7 @@ import {
   toScan,
   toSimilar,
 } from '../shared/schemas.js';
+import { hasSearchWord, sampleInputGuidance } from '../shared/searchable-input.js';
 
 /** Most samples one call may name, and how many of them it reads. */
 const MAX_SAMPLES = 50;
@@ -75,7 +76,7 @@ const lineLimit = countLimit({
 /* Reading                                                             */
 /* ------------------------------------------------------------------ */
 
-type Miss = Exclude<SampleMatch, { readonly outcome: 'found' }>;
+type Miss = Exclude<SampleMatch, { readonly outcome: 'found' }> | { readonly outcome: 'invalid' };
 
 /** What kept a sample's measurements from being read: how many there are, or the call's time. */
 type UnreadReason = 'analyses' | 'time';
@@ -117,6 +118,7 @@ async function readSamples(
 
   /** @returns `undefined` when the sample has to wait for a later call. */
   async function read(input: string): Promise<Reading | undefined> {
+    if (!hasSearchWord(input)) return { input, miss: { outcome: 'invalid' } };
     const match = await source.sample(input, call);
     if (match.outcome !== 'found') return { input, miss: match };
     const { sample: profile } = match;
@@ -211,7 +213,10 @@ const profileSchema = z
     expedition: z.string().optional().describe('Expedition or cruise.'),
     geologic_age: z.string().optional().describe('Age as recorded, in free text.'),
     texture: z.string().optional().describe('Rock texture, as recorded.'),
-    comment: z.string().optional().describe('Comment on the sample, as recorded.'),
+    comment: z
+      .string()
+      .optional()
+      .describe('Sample comment with markup decoded and line breaks preserved.'),
     identifiers: z
       .array(
         z
@@ -385,11 +390,13 @@ async function toLines(
 }
 
 function toMiss(input: string, miss: Miss, base: ResolvedQuery): ResultOutput {
+  if (miss.outcome === 'invalid') return { input, found: false, guidance: sampleInputGuidance };
   const { database } = base;
   const elsewhere = [elsewhereHint(input, database)].filter((hint) => hint !== undefined);
   if (miss.outcome === 'none') {
     const guidance = [
       sampleGuidance.none({ database, input }),
+      ...(miss.suggestions ? [`Similar names: ${miss.suggestions.join(', ')}.`] : []),
       ...(database === 'astromat' ? [otherNameHint(input)] : []),
       ...elsewhere,
     ].join(' ');
@@ -559,7 +566,7 @@ export const getSamples = tool('rockchem_get_samples', {
     samples: blankItemsAsUnset(
       z.array(nameInput.describe('A sample name or ID.')).min(1).max(MAX_SAMPLES),
     ).describe(
-      `Sample names or IDs, 1 to ${MAX_SAMPLES}, such as "Allende" or "15555" with database astromat. The first ${MAX_READ} are read and the rest come back in deferred.`,
+      `Sample names or IDs, 1 to ${MAX_SAMPLES}, each with a letter or number. PetDB tries spaces for hyphens and vice versa on a whole-name miss. On astromat try "Allende" or "15555". The first ${MAX_READ} are read and the rest come back in deferred.`,
     ),
     database: databaseInput,
     variables: optionalVariables('Only these in measured. Unset, everything measured.'),
@@ -591,6 +598,13 @@ export const getSamples = tool('rockchem_get_samples', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'unknown_term',
       code: JsonRpcErrorCode.NotFound,
@@ -644,20 +658,16 @@ export const getSamples = tool('rockchem_get_samples', {
 
     const source = getDatabaseSource(input.database);
     const base = await source.resolve(filters, call);
+    const samples = [...new Set(input.samples)];
     const labels = new Map(
-      base.variables.length > 0
+      base.variables.length > 0 || !samples.slice(0, MAX_READ).some(hasSearchWord)
         ? base.variables.map(({ id, label }) => [id, label])
         : (await source.terms('variables', undefined, call)).map(({ label, term }) => [
             term,
             label,
           ]),
     );
-    const { deferred, readings } = await readSamples(
-      source,
-      base,
-      [...new Set(input.samples)],
-      call,
-    );
+    const { deferred, readings } = await readSamples(source, base, samples, call);
 
     const nextOffset = offset + limit.value;
     const read: { result: ResultOutput; said: readonly string[]; total: number }[] = [];

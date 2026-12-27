@@ -12,6 +12,10 @@ const ServerConfigSchema = z.object({
     .enum(['duckdb', 'none'])
     .default('duckdb')
     .describe('SQL workspace for staged tables. none turns it off.'),
+  clampLimits: z
+    .stringbool()
+    .default(true)
+    .describe('Serve counts above the maximum at the cap with a notice. Set false to reject them.'),
   dataframeDropEnabled: z
     .stringbool()
     .default(false)
@@ -31,6 +35,7 @@ let config: ServerConfig | undefined;
 export function getServerConfig(): ServerConfig {
   config ??= parseEnvConfig(ServerConfigSchema, {
     canvasProvider: 'CANVAS_PROVIDER_TYPE',
+    clampLimits: 'ROCKCHEM_CLAMP_LIMITS',
     dataframeDropEnabled: 'ROCKCHEM_DATAFRAME_DROP_ENABLED',
   });
   return config;

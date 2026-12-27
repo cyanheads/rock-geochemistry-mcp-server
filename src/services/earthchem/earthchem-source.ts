@@ -4,6 +4,7 @@
  * @module services/earthchem/earthchem-source
  */
 
+import { readLookup } from '../call.js';
 import { unsupportedFilter } from '../errors.js';
 import {
   citationsForAuthors,
@@ -195,22 +196,29 @@ export function createEarthchemSource(
             ...(await vocabulary.resolveTerms(filter, names, call)),
           })),
         ),
-        database === 'petdb' && methodInputs ? vocabulary.nodes('methods', {}, call) : undefined,
+        database === 'petdb' && methodInputs
+          ? readLookup(call, (lookup) => vocabulary.nodes('methods', {}, lookup))
+          : undefined,
       ]);
 
       let ofMethods: ReturnType<typeof resolveMethods> | undefined;
       if (methodInputs) {
-        if (database === 'petdb') {
-          const nodes = petdbMethodNodes ?? [];
-          const allWholeNames = methodInputs.every((input) => hasWholeMethodName(input, nodes));
-          const catalog = allWholeNames ? undefined : (await publications.index(call)).methods;
-          ofMethods = resolveMethods(methodInputs, { database, nodes }, catalog);
+        const nodes = petdbMethodNodes?.value;
+        if (nodes && methodInputs.every((input) => hasWholeMethodName(input, nodes))) {
+          ofMethods = resolveMethods(methodInputs, { database, nodes });
         } else {
-          const catalog = (await publications.index(call)).methods;
+          const {
+            value: { methods },
+            unread,
+          } = await readLookup(call, publications.index);
           ofMethods = resolveMethods(
             methodInputs,
-            { database, nodes: methodNodesFromCatalog(catalog) },
-            catalog,
+            {
+              database,
+              nodes: nodes ?? methodNodesFromCatalog(methods),
+              unread: unread + (petdbMethodNodes?.unread ?? 0),
+            },
+            methods,
           );
         }
       }

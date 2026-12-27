@@ -133,6 +133,41 @@ describe('a query with no filter that narrows it', () => {
 });
 
 describe('a scan that reads everything', () => {
+  it('requires a single value to match every filter and promotes the first surviving reprint', async () => {
+    const analyses = rawRecords(3, (i) => ({
+      sampleId: 'one',
+      citationNum: i + 1,
+      variables: [
+        { ...rawValue('MgO', 7.1), laboratory: i ? 'A, ONE' : 'B', methodName: 'EMP' },
+        { ...rawValue('FeO', 19), laboratory: 'A, ONE', methodName: 'XRF' },
+        { ...rawValue('TiO2', 1), laboratory: 'C', methodName: 'EMP' },
+      ],
+    }));
+    const { scan } = setUp('petdb', { analyses });
+    const outcome = await finish(() =>
+      scan(
+        {},
+        {
+          terms: {
+            expeditions: [term('X', ['X'])],
+            laboratories: [term('A', ['A, ONE']), term('D', ['D'])],
+            methods: [term('EMP', ['EMP'])],
+          },
+          variables: [variable('MgO'), variable('FeO'), variable('TiO2')],
+        },
+      ),
+    );
+    expect(outcome.value?.analyses).toMatchObject([
+      { analysisId: hexId(2), measurements: [{ variable: 'MgO' }] },
+      {
+        analysisId: hexId(3),
+        repeatsAnalysis: hexId(2),
+        measurements: [{ variable: 'MgO', repeatsAnalysis: hexId(2) }],
+      },
+    ]);
+    expect(outcome.value?.analyses[0]?.repeatsAnalysis).toBeUndefined();
+  });
+
   it.each(['petdb', 'astromat'] as const)('of %s is complete', async (database) => {
     const { fake, scan, sizes } = setUp(database, { analyses: rawRecords(4_500) });
     const outcome = await finish(() => scan());

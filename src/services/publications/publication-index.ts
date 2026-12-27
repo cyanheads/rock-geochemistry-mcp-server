@@ -4,11 +4,13 @@
  * @module services/publications/publication-index
  */
 
+import { readLookup } from '../call.js';
+import { decodeMarkup } from '../earthchem/decode-markup.js';
 import type { EarthchemClient } from '../earthchem/earthchem-client.js';
 import type { AnalysisRecord, CitationRow, MethodRow } from '../earthchem/earthchem-schemas.js';
 import { unknownTerm } from '../errors.js';
 import type { AttributedValue } from '../measurements/counted-values.js';
-import { compareText, getOrAdd, rankByCount } from '../measurements/order.js';
+import { compareText, distinct, getOrAdd, rankByCount } from '../measurements/order.js';
 import { withoutPlaceholder } from '../measurements/values.js';
 import { createSharedCache } from '../shared-cache.js';
 import type {
@@ -98,11 +100,12 @@ export function createPublicationService(client: EarthchemClient): PublicationSe
     async resolve(input, call) {
       const citationNumber = readCitationNumber(input);
       if (citationNumber !== undefined) return [{ citationNumber, input }];
-      const found =
-        possibleDois(input).length > 0 ? findByDoi(input, await service.index(call)) : undefined;
-      if (!found) throw unknownTerm({ database, field: 'publication', input });
-      const { citationNumbers, doi } = found;
-      return citationNumbers.map((number) => ({ citationNumber: number, doi, input }));
+      if (!hasDoi(input)) throw unknownTerm({ database, field: 'publication', input });
+      const { value: index, unread } = await readLookup(call, service.index);
+      const found = findByDoi(input, index);
+      if (!found) throw unknownTerm({ database, field: 'publication', input, unread });
+      const { citationNumbers, ...match } = found;
+      return citationNumbers.map((number) => ({ citationNumber: number, ...match, input }));
     },
   };
   return service;
@@ -158,31 +161,52 @@ export function normalizeDoi(text: string): string | undefined {
   return DOI.test(doi) ? doi : undefined;
 }
 
-/**
- * The DOIs a text may hold, normalized, the longest first. Some on record have a space or a slash
- * inside, and a publisher's address or a sentence can go on after one, so only the papers on record
- * tell where it ends.
- */
-function possibleDois(text: string): string[] {
-  const toTheSpace = /^.*?\b10\.\d{4,9}[\d.]*\/\S+/.exec(plainText(text))?.[0] ?? '';
-  const whole = [normalizeDoi(text), normalizeDoi(toTheSpace)].filter((doi) => doi !== undefined);
-  return whole.flatMap((doi) => {
-    const parts = doi.replace(/\.pdf$/, '').split('/');
-    return [
-      doi,
-      ...parts.slice(1).map((_, dropped) => parts.slice(0, parts.length - dropped).join('/')),
-    ];
-  });
+/** A DOI can contain a space on record, or end where the surrounding prose resumes. */
+function doiSpellings(text: string): string[] {
+  const token = /^.*?\b10\.\d{4,9}[\d.]*\/\S+/.exec(plainText(text))?.[0];
+  return distinct([normalizeDoi(text), token && token !== text ? normalizeDoi(token) : undefined]);
 }
 
-/** The papers with the DOI that a text holds, and that DOI. */
+/** Recognize the same DOI forms as the lookup, without reading the index. */
+export function hasDoi(input: string): boolean {
+  return doiSpellings(input).length > 0;
+}
+
+const PUBLISHER_PATH =
+  /^\/(?:full(?:\/html)?|abstract|meta|pdf|epdf|fulltext|summary|references|(?:figures|tables)\/\d+)$/;
+
+/** Exact identifiers win, even if the final segment looks like a publisher's page. */
 export function findByDoi(
   text: string,
   { byDoi }: PublicationIndex,
-): { readonly citationNumbers: readonly number[]; readonly doi: string } | undefined {
-  for (const doi of possibleDois(text)) {
+):
+  | {
+      readonly citationNumbers: readonly number[];
+      readonly doi: string;
+      readonly ignoredPath?: string;
+    }
+  | undefined {
+  const spellings = doiSpellings(text);
+  for (const doi of spellings) {
     const citationNumbers = byDoi.get(doi);
     if (citationNumbers) return { citationNumbers, doi };
+  }
+  // Prefer the token over a suffix that absorbed the rest of a sentence.
+  for (const spelling of spellings.reverse()) {
+    const path = spelling.replace(/\.pdf$/, '');
+    let doi = path;
+    while (doi.includes('/')) {
+      const citationNumbers = byDoi.get(doi);
+      if (citationNumbers) {
+        const tail = path.slice(doi.length);
+        return {
+          citationNumbers,
+          doi,
+          ...(tail && !PUBLISHER_PATH.test(tail) && { ignoredPath: spelling.slice(doi.length) }),
+        };
+      }
+      doi = doi.slice(0, doi.lastIndexOf('/'));
+    }
   }
   return;
 }
@@ -195,89 +219,6 @@ export function doiUrl(doi: string): string {
 /* ------------------------------------------------------------------ */
 /* Display text                                                        */
 /* ------------------------------------------------------------------ */
-
-/** Core HTML named entities found in EarthChem publication records. */
-const HTML_ENTITIES = new Map<string, string>([
-  ['amp', '&'],
-  ['apos', "'"],
-  ['gt', '>'],
-  ['lt', '<'],
-  ['nbsp', ' '],
-  ['quot', '"'],
-]);
-
-/** LaTeX accent marks paired with their Unicode combining characters. */
-const LATEX_COMBINING = new Map<string, string>([
-  ["'", '\u0301'],
-  ['`', '\u0300'],
-  ['"', '\u0308'],
-  ['^', '\u0302'],
-  ['~', '\u0303'],
-  ['.', '\u0307'],
-]);
-
-/** LaTeX Greek-letter commands used inside `$...$` math spans. */
-const LATEX_MATH_SYMBOLS = new Map<string, string>([
-  ['alpha', 'α'],
-  ['beta', 'β'],
-  ['gamma', 'γ'],
-  ['delta', 'δ'],
-  ['epsilon', 'ε'],
-  ['mu', 'μ'],
-  ['sigma', 'σ'],
-  ['omega', 'ω'],
-  ['Gamma', 'Γ'],
-  ['Delta', 'Δ'],
-  ['Sigma', 'Σ'],
-  ['Omega', 'Ω'],
-]);
-
-const HAS_MARKUP_TRIGGER = /[\\<&${]/;
-const ESCAPED_LINEBREAK = /\\N(?=\s|$)/g;
-const FORMATTING_TAGS = /<\/?(?:sub|sup|i|b)>/gi;
-const HTML_ENTITY = /&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,10}));/gi;
-const LATEX_MATH_SUP = /\$[ \t]{0,4}sup[ \t]{1,4}([0-9A-Za-z+-]{1,16})[ \t]{0,4}\$/g;
-const LATEX_MATH_CMD = /\$\\([A-Za-z]{2,12})\$/g;
-const LATEX_RING_A = /\{\\?(aa|AA)\}/g;
-const LATEX_ACCENT = /\{\\?(['`"^~.])([A-Za-z])\}/g;
-const LATEX_BARE_BRACES = /\{([0-9A-Za-z]{1,16})\}/g;
-
-function decodeHtmlEntity(
-  match: string,
-  hex: string | undefined,
-  dec: string | undefined,
-  named: string | undefined,
-): string {
-  if (named !== undefined) return HTML_ENTITIES.get(named.toLowerCase()) ?? match;
-  const codePoint = hex !== undefined ? Number.parseInt(hex, 16) : Number.parseInt(dec ?? '', 10);
-  const valid =
-    codePoint <= 0x10ffff &&
-    !(codePoint >= 0xd800 && codePoint <= 0xdfff) &&
-    (codePoint >= 0x20 || codePoint === 0x09 || codePoint === 0x0a);
-  return valid ? String.fromCodePoint(codePoint) : match;
-}
-
-/**
- * Decodes database markup without collapsing real newlines, for multi-line fields such as
- * method-note descriptions. Runs `\/` → `/` before stripping formatting tags because PetDB stores
- * `<\/SUB>` and `<\/SUP>`, and strips tags before decoding entities so `&lt;sub&gt;` stays literal.
- */
-function decodeMarkup(value: string): string {
-  if (!HAS_MARKUP_TRIGGER.test(value)) return value;
-  return value
-    .replaceAll('\\/', '/')
-    .replace(ESCAPED_LINEBREAK, ' ')
-    .replace(FORMATTING_TAGS, '')
-    .replace(HTML_ENTITY, decodeHtmlEntity)
-    .replace(LATEX_MATH_SUP, '$1')
-    .replace(LATEX_MATH_CMD, (match, name: string) => LATEX_MATH_SYMBOLS.get(name) ?? match)
-    .replaceAll('~{}', ' ')
-    .replace(LATEX_RING_A, (_, letters: string) => (letters === 'AA' ? 'Å' : 'å'))
-    .replace(LATEX_ACCENT, (_, accent: string, letter: string) =>
-      `${letter}${LATEX_COMBINING.get(accent) ?? ''}`.normalize('NFC'),
-    )
-    .replace(LATEX_BARE_BRACES, '$1');
-}
 
 const COLLAPSE_SPACES = /\s{2,}|[^\S ]/g;
 
@@ -315,7 +256,7 @@ function doisOf({ citationIdentifiers }: Pick<CitationFields, 'citationIdentifie
   const dois = citationIdentifiers
     .filter(({ type }) => type === 'DOI')
     .map(({ value }) => normalizeDoi(value));
-  return [...new Set(dois)].filter((doi) => doi !== undefined);
+  return distinct(dois);
 }
 
 function toRef(fields: CitationFields, citationNumber: number): PublicationRef {

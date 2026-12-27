@@ -104,6 +104,24 @@ function useDatabase(options: FakeDatabaseOptions): void {
   database = installFakeDatabase(options);
 }
 
+/** A scoped variable list with one iron form and an unrelated oxide. */
+function ironVocabulary({ parameters, url }: SentRequest): Response | undefined {
+  if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
+  return json({
+    status: 'success',
+    data: [
+      {
+        name: 'MAJ',
+        docCount: 28,
+        subValues: [
+          { name: 'Fe2O3', docCount: 20 },
+          { name: 'MgO', docCount: 8 },
+        ],
+      },
+    ],
+  });
+}
+
 const build = (input: Arguments) => succeed<Table>(buildSampleTable, input);
 const fail = (input: Arguments, signal?: AbortSignal) => refuse(buildSampleTable, input, signal);
 
@@ -458,6 +476,26 @@ describe('require_all', () => {
     material: 'any',
     variables: ['MgO', 'SiO2', 'La'],
   };
+
+  it('requires every variable to come from a selected laboratory before staging', async () => {
+    const first = 'LABORATOIRE PIERRE SÜE';
+    const second = 'UNIVERSITY OF CALIFORNIA - DAVIS';
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        variables: [
+          { ...rawValue('MgO', 7), laboratory: first },
+          { ...rawValue('SiO2', 51), laboratory: second },
+        ],
+      })),
+    });
+    const input = { variables: ['MgO', 'SiO2'], require_all: true };
+    const one = await build({ ...input, laboratories: [first] });
+    expect(one.data.rows).toEqual([]);
+    expect(one.data).not.toHaveProperty('canvas');
+    const both = await build({ ...input, laboratories: [first, second] });
+    expect(both.data).toMatchObject({ total_rows: 1, total_measurements: 2 });
+    expect(both.data).toHaveProperty('canvas');
+  });
 
   it('keeps the samples with every variable, and counts what is behind them', async () => {
     useDatabase({ analyses: THIRTEEN });
@@ -1515,11 +1553,94 @@ describe('notices', () => {
     await expect(said(MGO, withMgO([0.05], [0.05], [20]))).resolves.toEqual([]);
   });
 
-  it('nothing about iron_forms, which this tool does not have', async () => {
-    useDatabase({ analyses: THIRTEEN });
+  it('lists unrequested iron forms without changing the selected columns', async () => {
+    useDatabase({ analyses: THIRTEEN, other: ironVocabulary });
     const { data, text } = await build({ ...MGO, variables: ['FeO', 'FeOT'] });
     expect(data.samples_per_variable.map(({ variable }) => variable)).toEqual(['FeO', 'FeOT']);
-    expect(text).not.toContain('iron_forms');
+    expect(data.iron_forms).toEqual([{ variable: 'Fe2O3', approx_values: 20 }]);
+    expect(text).toContain('Fe2O3 (about 20 values)');
+    expect(text).toContain('iron_forms lists the others');
+  });
+
+  it('keeps iron counts on an exhausted page and omits them for other elements', async () => {
+    useDatabase({ analyses: THIRTEEN, other: ironVocabulary });
+    const past = await build({ ...MGO, variables: ['FeO'], offset: 99 });
+    expect(past.data.rows).toEqual([]);
+    expect(past.data.iron_forms).toEqual([{ variable: 'Fe2O3', approx_values: 20 }]);
+    expect(past.text).toContain('Other forms of iron');
+    expect((await build(MGO)).data).not.toHaveProperty('iron_forms');
+  });
+
+  it('distinguishes no other iron forms from unavailable counts', async () => {
+    const input = { ...MGO, variables: ['FeO', 'Fe2O3'] };
+    useDatabase({ analyses: THIRTEEN, other: ironVocabulary });
+    const none = await build(input);
+    expect(none.data.iron_forms).toEqual([]);
+    expect(none.text).toContain('**Other forms of iron:**\nnone');
+    useDatabase({
+      analyses: THIRTEEN,
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures ? status(503) : undefined,
+    });
+    const unavailable = await build(input);
+    expect(unavailable.data).not.toHaveProperty('iron_forms');
+    expect(unavailable.text).toContain('The others were not counted here.');
+    expect(unavailable.data.rows).toEqual(none.data.rows);
+  });
+
+  it.each([403, 404, 422, 429, 500, 501, 502, 504, 'partial', 'html', 'hang', 'stall'] as const)(
+    'keeps the table when the additional iron lookup returns %s',
+    async (failure) => {
+      useDatabase({
+        analyses: THIRTEEN,
+        other: ({ parameters, url }) => {
+          if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
+          if (failure === 'html') return new Response('<html>Unavailable</html>');
+          if (failure === 'hang') return hangs;
+          if (failure === 'stall') return stalls;
+          if (failure !== 'partial') return status(failure);
+          return json({
+            status: 'success',
+            data: [{ name: 'MAJ', docCount: 12, subValues: [{ name: 'FeOT', docCount: 'bad' }] }],
+          });
+        },
+      });
+      const { data, text, notices } = await build({ ...MGO, variables: ['FeO'] });
+      expect(data.total_rows).toBe(2);
+      expect(data.canvas).toBeDefined();
+      expect(data).not.toHaveProperty('iron_forms');
+      expect(text).toContain('The others were not counted here.');
+      expect(notices).toContainEqual(expect.stringContaining('The others were not counted here.'));
+    },
+  );
+
+  it('keeps an empty table when the optional iron count and explanation both get a 404', async () => {
+    useDatabase({
+      analyses: [],
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures ? status(404) : undefined,
+    });
+    const { data, text } = await build({ ...MGO, variables: ['FeO'] });
+    expect(data.rows).toEqual([]);
+    expect(data).not.toHaveProperty('iron_forms');
+    expect(text).toContain('The others were not counted here.');
+    expect(text).toContain('No analyses match all filters together.');
+  });
+
+  it('propagates cancellation during the optional iron count', async () => {
+    const caller = new AbortController();
+    const signals: AbortSignal[] = [];
+    useDatabase({
+      analyses: THIRTEEN,
+      other: ({ parameters, url }) => {
+        if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
+        queueMicrotask(() => caller.abort());
+        return holds(signals);
+      },
+    });
+    const failure = await fail({ ...MGO, variables: ['FeO'] }, caller.signal);
+    expect(failure.code).toBe(RequestCancelled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
   });
 });
 
@@ -2132,9 +2253,10 @@ it('is declared as the design says', () => {
   expect(buildSampleTable.name).toBe('rockchem_build_sample_table');
   expect(buildSampleTable.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
   expect(buildSampleTable.description).toBe(
-    'Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. Returns a preview and stages the full table, plus one row per measurement, on a canvas that rockchem_dataframe_describe and rockchem_dataframe_query read. The measurement rows name the paper of each value, by sample_key.',
+    'Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. For iron, reports other forms under the same non-variable filters. Returns a preview and stages the full table, plus one row per measurement, on a canvas that rockchem_dataframe_describe and rockchem_dataframe_query read. The measurement rows name the paper of each value, by sample_key, with method_note when recorded.',
   );
   expect(buildSampleTable.errors?.map(({ code, reason }) => [reason, code])).toEqual([
+    ['limit_above_cap', ValidationError],
     ['no_filter', ValidationError],
     ['unknown_term', NotFound],
     ['ambiguous_term', ValidationError],
@@ -2147,6 +2269,7 @@ it('is declared as the design says', () => {
     ['upstream_unavailable', ServiceUnavailable],
     ['canvas_not_found', NotFound],
     ['canvas_capacity_exhausted', RateLimited],
+    ['unsearchable_input', ValidationError],
   ]);
 });
 
@@ -2189,14 +2312,14 @@ describe('both surfaces', () => {
     near: { latitude: 45.95, longitude: -130, radius_km: 500 },
     year_from: 2_000,
     year_to: 2_030,
-    variables: ['MgO', 'SiO2', 'eNd'],
+    variables: ['MgO', 'SiO2', 'eNd', 'FeO'],
     per: 'analysis',
     max_analyses: 4,
     limit: 1,
   };
 
   it('hold the same when every field is there', async () => {
-    useDatabase({ analyses: FULL });
+    useDatabase({ analyses: FULL, other: ironVocabulary });
     const answer = await build(RICH);
     const { data } = answer;
     expect(data).toMatchObject({

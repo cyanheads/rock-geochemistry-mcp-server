@@ -5,6 +5,7 @@
  */
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { readLookup } from '../../../services/call.js';
 import { isUnavailable } from '../../../services/errors.js';
 import { activeFilters, isNarrowed, omitFilters } from '../../../services/resolved-query.js';
 import type {
@@ -20,10 +21,16 @@ import { emptyTexts } from './notices.js';
 /** Most counts one explanation asks for. Each is a request to the database. */
 const MAX_COUNTS = 4;
 
-/** Whether a failure leaves the empty result standing and only costs its explanation. */
-function isUnexplained(error: unknown): boolean {
-  const reason = error instanceof McpError ? error.data?.reason : undefined;
-  return reason === 'unsupported_filter' || reason === 'too_broad' || isUnavailable(error);
+/** A refused or unavailable optional count says nothing about the analyses already read. */
+export function isCountUnavailable(error: unknown): boolean {
+  if (!(error instanceof McpError)) return false;
+  const { reason, status } = error.data ?? {};
+  return (
+    reason === 'unsupported_filter' ||
+    reason === 'too_broad' ||
+    typeof status === 'number' ||
+    isUnavailable(error)
+  );
 }
 
 /** What a scan or a page read before it came back with nothing. Either fits as it is. */
@@ -55,9 +62,12 @@ async function countValues(
   source: DatabaseSource,
   query: ResolvedQuery,
   call: Call,
-): Promise<number> {
-  const variables = await source.terms('variables', query, call);
-  return variables.reduce((sum, { approxValues }) => sum + approxValues, 0);
+): Promise<number | undefined> {
+  const { value, unread } = await readLookup(call, (lookup) =>
+    source.terms('variables', query, lookup),
+  );
+  if (unread > 0) return;
+  return value.reduce((sum, { approxValues }) => sum + approxValues, 0);
 }
 
 /**
@@ -93,8 +103,10 @@ export async function explainEmpty(
 
   try {
     const hasVariables = query.variables.length > 0;
-    if (hasVariables && (await countValues(source, omitFilters(query, ['variables']), call)) > 0) {
-      return missingVariables;
+    if (hasVariables) {
+      const count = await countValues(source, omitFilters(query, ['variables']), call);
+      if (count === undefined) return emptyTexts.noAnalyses();
+      if (count > 0) return missingVariables;
     }
     const relaxed = removableFilters(query)
       .map(({ filter, name }) => ({ name, query: omitFilters(query, [filter]) }))
@@ -106,13 +118,18 @@ export async function explainEmpty(
         values: await countValues(source, candidate.query, call),
       })),
     );
-    const best = counts.reduce<(typeof counts)[number] | undefined>(
-      (most, count) => (count.values > (most?.values ?? 0) ? count : most),
-      undefined,
-    );
-    return emptyTexts.noAnalyses(best && { material, mostRestrictive: best.name });
+    let most = 0;
+    let mostRestrictive: string | undefined;
+    for (const { name, values } of counts) {
+      if (values === undefined) return emptyTexts.noAnalyses();
+      if (values > most) {
+        most = values;
+        mostRestrictive = name;
+      }
+    }
+    return emptyTexts.noAnalyses(mostRestrictive ? { material, mostRestrictive } : undefined);
   } catch (error) {
-    if (call.ctx.signal.aborted || !isUnexplained(error)) throw error;
+    if (call.ctx.signal.aborted || !isCountUnavailable(error)) throw error;
     return emptyTexts.noAnalyses();
   }
 }

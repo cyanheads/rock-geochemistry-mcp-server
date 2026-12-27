@@ -97,6 +97,12 @@ describe('building a citation', () => {
     expect(astromat.url).toBe('https://www.astromat.org');
   });
 
+  it('distinguishes candidates from the sources of the records read', () => {
+    const guidance = citationSchema.shape.publication_count.description;
+    expect(guidance).toContain('candidates');
+    expect(guidance).toContain('group counted values by publication');
+  });
+
   it.each([
     [24, 24],
     [25, 25],

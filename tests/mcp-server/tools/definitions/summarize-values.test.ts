@@ -819,8 +819,6 @@ describe('groups that the caller names', () => {
     });
     expect(data.statistics.map(({ group, median, n }) => [group, n, median])).toEqual([
       ['Smithsonian Institution of Washington', 1, 2.07],
-      // 5.97, 6.26, 7.49, 7.595, and 45.02.
-      [null, 5, 7.49],
     ]);
   });
 
@@ -1162,6 +1160,35 @@ describe('iron', () => {
     expect(notices).not.toContain(UNCOUNTED);
   });
 
+  it('keeps the median but omits an incomplete iron count on cold and warm reads', async () => {
+    useDatabase({
+      analyses: THIRTEEN,
+      other: ({ parameters, url }) => {
+        if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
+        return json({
+          status: 'success',
+          data: [
+            {
+              name: 'MAJ',
+              docCount: 25,
+              subValues: [
+                { name: 'FeOT', docCount: 20 },
+                { name: 'Fe2O3', docCount: 'bad' },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    for (const offset of [0, 1]) {
+      const { data, notices, text } = await summarize({ ...IRON, offset });
+      if (!offset) expect(data.statistics[0]?.median).toBe(6.505);
+      expect(data).not.toHaveProperty('iron_forms');
+      expect(notices).toContain(UNCOUNTED);
+      expect(text).toContain(UNCOUNTED);
+    }
+  });
+
   it('is not counted for another variable', async () => {
     useDatabase({ analyses: THIRTEEN, other: holding(HELD) });
     const { data, notices, text } = await summarize(MGO);
@@ -1487,6 +1514,41 @@ describe('an empty result', () => {
       'No analyses match all filters together. sample_types is the most restrictive; remove it, or call rockchem_list_terms with field variables, the other filters, and material rock to see what exists.',
     ]);
   });
+
+  it.each(['variables', 'features', 'sample_types'])(
+    'does not rank filters on an incomplete count without %s',
+    async (omitted) => {
+      useDatabase({
+        other: (request) => {
+          const { geoFeatures, taxons } = request.parameters;
+          if (!request.url.pathname.endsWith('/variables') || !(geoFeatures || taxons)) return;
+          const gone = !geoFeatures ? 'features' : !taxons ? 'sample_types' : 'variables';
+          if (gone !== omitted) return countsOf(() => (gone === 'variables' ? 0 : 40))(request);
+          return json({
+            status: 'success',
+            data: [
+              {
+                name: 'MAJ',
+                docCount: 90_000,
+                subValues: [
+                  { name: 'FeO', docCount: 1 },
+                  { name: 'MgO', docCount: 'bad' },
+                ],
+              },
+            ],
+          });
+        },
+      });
+      for (const offset of [0, 1]) {
+        const { data, notices, seen } = await summarize({ ...INPUT, offset });
+        expect(data).toMatchObject({ statistics: [], total_rows: 0, scan: [{ analyses_read: 0 }] });
+        expect(notices).toContain(
+          'No analyses match all filters together. Remove one, or call rockchem_list_terms with field variables and fewer filters to see what exists.',
+        );
+        expect(seen).not.toContain('most restrictive');
+      }
+    },
+  );
 
   it('says when it is the variables that are missing', async () => {
     useDatabase({ other: countsOf(() => 1_200) });
@@ -1870,7 +1932,9 @@ describe('inputs as clients send them', () => {
       group_by: field,
     });
     expect(data.statistics[0]).toMatchObject({ group: typed.trim(), median });
-    expect(data.statistics.slice(1).map(({ group }) => group)).toEqual([null]);
+    expect(data.statistics.slice(1).map(({ group }) => group)).toEqual(
+      field === 'laboratory' ? [] : [null],
+    );
   });
 
   it.each([
@@ -2296,6 +2360,7 @@ it('is declared as the design says', () => {
     'Summarize measured values of one or more variables over a filtered set of analyses: median, mean, spread, and percentiles, with sample, analysis, and paper counts. Answers "what is the typical MgO in East Pacific Rise basalts" and compares groups with group_by. Each mineral, inclusion kind, and component gets its own row. Results use one value per sample unless per is analysis, which shows the scatter within one much-studied sample. They cover rock material unless material says otherwise, and state when a large set was sampled.',
   );
   expect(summarizeValues.errors?.map(({ code, reason }) => [reason, code])).toEqual([
+    ['limit_above_cap', ValidationError],
     ['no_filter', ValidationError],
     ['unknown_term', NotFound],
     ['ambiguous_term', ValidationError],
@@ -2306,5 +2371,6 @@ it('is declared as the design says', () => {
     ['too_broad', ValidationError],
     ['upstream_busy', RateLimited],
     ['upstream_unavailable', ServiceUnavailable],
+    ['unsearchable_input', ValidationError],
   ]);
 });

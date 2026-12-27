@@ -31,7 +31,7 @@ function sqlCell(value: unknown): string {
     case 'string':
       return cell(value);
     default:
-      return value === null || value === undefined ? '' : cell(JSON.stringify(value));
+      return value === null ? '*NULL*' : cell(JSON.stringify(value));
   }
 }
 
@@ -63,7 +63,7 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
     rows: z
       .array(z.looseObject({}).describe('One row, keyed by column.'))
       .describe(
-        'Rows. DuckDB returns BIGINT, HUGEINT, and DECIMAL values as strings, COUNT(*) and the SUM of integers among them, and also NaN and Infinity. CAST to DOUBLE gives a number.',
+        'In the text table, italic NULL means SQL NULL and a blank cell means empty text. DuckDB returns BIGINT, HUGEINT, and DECIMAL values as strings, COUNT(*) and the SUM of integers among them, and also NaN and Infinity. CAST to DOUBLE gives a number.',
       ),
     row_count: z.number().describe('Rows returned.'),
     truncated: z.boolean().describe('True when more rows matched than were returned.'),
@@ -73,6 +73,13 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
   enrichmentTrailer: noticesTrailer,
 
   errors: [
+    {
+      reason: 'limit_above_cap',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'limit exceeds its maximum and clamping is disabled',
+      recovery: 'Lower the requested count to the stated maximum or less.',
+      thrownBy: 'service',
+    },
     {
       reason: 'canvas_not_found',
       code: JsonRpcErrorCode.NotFound,
@@ -151,9 +158,9 @@ export const dataframeQuery = tool('rockchem_dataframe_query', {
     {
       reason: 'result_too_large',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The result holds more than 4 MB or 500 columns',
+      when: 'The result holds more than 500 columns',
       recovery:
-        'Name only the columns you need, lower limit, or aggregate with GROUP BY. To read all rows, page with ORDER BY, LIMIT, and OFFSET in the SQL.',
+        'Select at most 500 columns. Name the columns you need instead of selecting every column.',
       thrownBy: 'service',
     },
     {

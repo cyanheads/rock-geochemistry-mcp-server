@@ -167,6 +167,7 @@ const TOOLS: Readonly<Record<string, Expected>> = {
       'total_measurements',
       'samples_with_all',
       'samples_per_variable',
+      'iron_forms',
       'canvas',
       'scan',
       ...COMMON,
@@ -176,10 +177,11 @@ const TOOLS: Readonly<Record<string, Expected>> = {
   },
   rockchem_search_analyses: {
     annotations: LOOKUP,
-    inputs: [...FILTERS, 'samples', 'variables', 'limit', 'cursor'],
+    inputs: [...FILTERS, 'samples', 'variables', 'limit', 'cursor', 'include_method_notes'],
     limit: 10,
     outputs: [
       'analyses',
+      'method_notes',
       'matching_approx',
       'analyses_read',
       'filtered_here',
@@ -221,7 +223,7 @@ const TOOLS: Readonly<Record<string, Expected>> = {
     inputs: ['field', 'query', ...FILTERS, 'samples', 'variables', 'limit', 'offset'],
     required: ['field'],
     limit: 25,
-    outputs: ['terms', 'databases', 'total', ...COMMON, 'next_offset'],
+    outputs: ['field', 'terms', 'databases', 'total', ...COMMON, 'next_offset'],
   },
   rockchem_dataframe_describe: {
     annotations: OF_CANVAS,
@@ -469,6 +471,49 @@ describe('with the default settings', () => {
     await expect(
       callTool(server, 'rockchem_dataframe_drop', { canvas_id: '0123456789', table: 'samples_x' }),
     ).rejects.toThrow('rockchem_dataframe_drop not found');
+  });
+});
+
+describe('with clamping off', () => {
+  const connected = sharedServer({ ROCKCHEM_CLAMP_LIMITS: 'false' });
+  const scan = { samples: ['15555'], variables: ['MgO'] };
+
+  it.each([
+    ['rockchem_search_analyses', { publication: '1307' }, 'limit', 350],
+    ['rockchem_search_samples', { name: '15555' }, 'limit', 6000],
+    ['rockchem_list_terms', { field: 'methods' }, 'limit', 9999],
+    ['rockchem_search_publications', { query: 'basalt' }, 'limit', 1000],
+    ['rockchem_get_samples', { samples: ['15555'] }, 'limit', 500],
+    ['rockchem_build_sample_table', scan, 'limit', 200],
+    ['rockchem_summarize_values', scan, 'limit', 1000],
+    ['rockchem_build_sample_table', scan, 'max_analyses', 20000],
+    ['rockchem_summarize_values', scan, 'max_analyses', 20000],
+    ['rockchem_dataframe_query', { canvas_id: '0123456789', sql: 'SELECT 1' }, 'limit', 2000],
+  ] as const)(
+    'rejects %s %s %s above the cap before any lookup',
+    async (name, args, field, cap) => {
+      const { server } = await connected();
+      const result = await callTool(server, name, { ...args, [field]: cap + 1 });
+      expect(result.structuredContent.error).toMatchObject({
+        code: -32_007,
+        data: { reason: 'limit_above_cap', recovery: { hint: expect.stringContaining('maximum') } },
+        message: `${field} was ${cap + 1}, above the maximum of ${cap}.`,
+      });
+      const text = result.content.map(({ text }) => text).join('\n');
+      expect(text).toContain('limit_above_cap');
+      expect(text).toContain(String(cap + 1));
+      expect(text).toContain(String(cap));
+    },
+  );
+
+  it('passes an at-cap SQL request through to the canvas', async () => {
+    const { server } = await connected();
+    const result = await callTool(server, 'rockchem_dataframe_query', {
+      canvas_id: '0123456789',
+      sql: 'SELECT 1',
+      limit: 2000,
+    });
+    expect(result.structuredContent.error.data.reason).toBe('canvas_not_found');
   });
 });
 

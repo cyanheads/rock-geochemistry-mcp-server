@@ -4,7 +4,8 @@
  * @module services/measurements/values
  */
 
-import type { RecordedValue } from '../earthchem/earthchem-schemas.js';
+import { decodeMarkup } from '../earthchem/decode-markup.js';
+import type { AnalysisRecord, RecordedValue } from '../earthchem/earthchem-schemas.js';
 import type { Measurement, NumberProblem } from '../types.js';
 import { ELEMENT_NAMES } from '../vocabulary/element-names.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
@@ -160,22 +161,40 @@ function readValue(code: string, entry: RecordedValue) {
     : convertUnit(code, displayValue, displayUnit);
 }
 
+/** Some preparation descriptions escape an ordinary space. */
+function preparation(text: string | undefined): string | undefined {
+  return text === undefined
+    ? undefined
+    : withoutPlaceholder(decodeMarkup(text.replaceAll('\\ ', ' ')));
+}
+
 /**
  * Reads every value of one record, in the record's order. Entries without a code or a group are
  * skipped. Laboratory and method placeholders such as "UNKNOWN" and "not given" become absent.
  *
  * @param nameVariable - From `VocabularyService.variableNamer`.
+ * @param petdb - PetDB ties a note to the record's method and lab. Astromat gives it per value.
  */
 export function readMeasurements(
   values: readonly RecordedValue[],
   nameVariable: VariableNamer,
+  petdb?: Pick<AnalysisRecord, 'analysisActionDescription' | 'methodCode' | 'laboratory'>,
 ): Measurement[] {
+  const recordNote = preparation(petdb?.analysisActionDescription);
+  const recordMethod = withoutPlaceholder(petdb?.methodCode);
+  const recordLab = withoutPlaceholder(petdb?.laboratory);
   return values.flatMap((entry): Measurement[] => {
     const { stdevType, stdevValue, unit: reportedUnit, variable: code, variableGroup } = entry;
     if (code === undefined || variableGroup === undefined) return [];
     const laboratory = withoutPlaceholder(entry.laboratory);
     const method = withoutPlaceholder(entry.methodCode);
     const methodName = withoutPlaceholder(entry.methodName);
+    let methodNote: string | undefined;
+    if (!petdb) {
+      methodNote = preparation(entry.analysisActionDescription);
+    } else if (method !== undefined && method === recordMethod && laboratory === recordLab) {
+      methodNote = recordNote;
+    }
     return [
       {
         code,
@@ -188,6 +207,7 @@ export function readMeasurements(
         ...(stdevType !== undefined && { deviationType: stdevType }),
         ...(method !== undefined && { method }),
         ...(methodName !== undefined && { methodName }),
+        ...(methodNote !== undefined && { methodNote }),
         ...(laboratory !== undefined && { laboratory }),
       },
     ];
@@ -196,24 +216,34 @@ export function readMeasurements(
 
 /**
  * Merges repeats inside one analysis: measurements of one variable with the same value and unit
- * after conversion become the first of them. Different values are all kept. Values set aside are
- * kept as they are.
+ * after conversion become the first of them with all distinct notes. Different values and values
+ * set aside are kept as they are.
  */
-export function mergeEqualRepeats<T extends Pick<Measurement, 'unit' | 'value' | 'variable'>>(
-  measurements: readonly T[],
-): readonly T[] {
+export function mergeEqualRepeats<
+  T extends Pick<Measurement, 'unit' | 'value' | 'variable' | 'methodNote'>,
+>(measurements: readonly T[]): readonly T[] {
   // Most analyses hold every variable once, and then there is nothing to compare.
   if (new Set(measurements.map(({ variable }) => variable)).size === measurements.length) {
     return measurements;
   }
   /** Values by variable and unit. */
-  const seen = new Map<string, Map<string, Set<number>>>();
-  return measurements.filter(({ unit, value, variable }) => {
-    if (value === null) return true;
+  const seen = new Map<string, Map<string, Map<number, number>>>();
+  const kept: T[] = [];
+  const notes = new Map<number, Set<string>>();
+  for (const measurement of measurements) {
+    const { methodNote, unit, value, variable } = measurement;
+    if (value === null) {
+      kept.push(measurement);
+      continue;
+    }
     const byUnit = getOrAdd(seen, variable, () => new Map());
-    const values = getOrAdd(byUnit, unit, () => new Set());
-    if (values.has(value)) return false;
-    values.add(value);
-    return true;
+    const values = getOrAdd(byUnit, unit, () => new Map());
+    const index = getOrAdd(values, value, () => kept.push(measurement) - 1);
+    if (methodNote !== undefined) getOrAdd(notes, index, () => new Set()).add(methodNote);
+  }
+  if (!notes.size) return kept;
+  return kept.map((measurement, index) => {
+    const distinct = notes.get(index);
+    return distinct ? { ...measurement, methodNote: [...distinct].join(' | ') } : measurement;
   });
 }

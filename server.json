@@ -36,6 +36,13 @@
           "default": "false"
         },
         {
+          "name": "ROCKCHEM_CLAMP_LIMITS",
+          "description": "Set to false to reject limit and max_analyses above their caps instead of serving the maximum with a notice.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
+        },
+        {
           "name": "MCP_LOG_LEVEL",
           "description": "Sets the minimum log level for output (e.g., 'debug', 'info', 'warn').",
           "format": "string",
@@ -67,6 +74,13 @@
           "format": "boolean",
           "isRequired": false,
           "default": "false"
+        },
+        {
+          "name": "ROCKCHEM_CLAMP_LIMITS",
+          "description": "Set to false to reject limit and max_analyses above their caps instead of serving the maximum with a notice.",
+          "format": "boolean",
+          "isRequired": false,
+          "default": "true"
         },
         {
           "name": "MCP_TRANSPORT_TYPE",

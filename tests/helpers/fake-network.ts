@@ -125,6 +125,7 @@ export function makeCall(options: { budgetMs?: number; signal?: AbortSignal } = 
   return {
     ctx,
     deadline: Date.now() + budgetMs,
+    discarded: new Set(),
     logged: (ctx.log as MockContextLogger).calls,
   };
 }

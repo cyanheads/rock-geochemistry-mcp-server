@@ -5,7 +5,7 @@
  */
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import { remainingMs } from '../call.js';
+import { readLookup, remainingMs } from '../call.js';
 import {
   type BoundedList,
   type EarthchemClient,
@@ -50,7 +50,7 @@ import type {
   SampleListing,
   SampleMatch,
 } from '../types.js';
-import { exactForm, plainText, unaccented } from '../vocabulary/name-folding.js';
+import { exactForm, looseForm, plainText, unaccented } from '../vocabulary/name-folding.js';
 import { MIN_PARTIAL_LENGTH } from '../vocabulary/term-matching.js';
 import { matchName } from '../vocabulary/vocabulary-service.js';
 import {
@@ -140,6 +140,7 @@ interface IndexedAstromatEntry {
   readonly primaryExact: string;
   readonly primaryName: string;
   readonly primaryUnaccented: string;
+  readonly secondaryLoose: readonly string[];
   readonly secondaryNames: readonly string[];
   readonly secondaryUnaccented: readonly string[];
 }
@@ -183,7 +184,7 @@ type Located =
       /** Set when the input was an ID, since looking for one reads the record. */
       readonly record?: SampleRecord;
     }
-  | { readonly outcome: 'none' }
+  | Extract<SampleMatch, { outcome: 'none' }>
   | { readonly outcome: 'several'; readonly samples: readonly FoundSample[] };
 
 /** Creates an empty cache of listings. One serves every database, so that its bound is the server's. */
@@ -235,6 +236,7 @@ export function createSampleService(
           primaryName,
           primaryUnaccented: unaccented(primaryName),
           secondaryNames,
+          secondaryLoose: secondaryNames.map(looseForm),
           secondaryUnaccented: secondaryNames.map(unaccented),
         });
       }
@@ -251,12 +253,10 @@ export function createSampleService(
     const lists = await Promise.all(
       texts.map((text) => client.lookupSamples(text, MAX_LOOKUP_NAMES, call)),
     );
-    const byContent = new Map(
-      lists
-        .flatMap(({ entries }) => entries)
-        .map((entry) => [JSON.stringify([entry.sampleId, entry.names]), entry]),
-    );
-    return { complete: lists.every(({ complete }) => complete), entries: [...byContent.values()] };
+    return {
+      complete: lists.every(({ complete }) => complete),
+      entries: uniqueEntries(lists.flatMap(({ entries }) => entries)),
+    };
   }
 
   /**
@@ -264,7 +264,7 @@ export function createSampleService(
    * way it may be on record. On Astromat, Meteoritical Bulletin / noise-stripped / Apollo variants,
    * lookup misses, and warm calls match against the 24 h cached catalog so cold and warm results stay
    * identical while plain non-variant queries finish in one `/samples/lookup` request. On PetDB,
-   * misses fall back to `surestPart` filtered locally by `holds`.
+   * misses fall back to `surestPart` filtered locally by the full input.
    */
   async function lookUp(name: string, call: Call, requireDirectMatch = false): Promise<NameLookup> {
     const text = name.trim();
@@ -272,36 +272,60 @@ export function createSampleService(
     let entries: readonly LookupEntry[];
     if (database === 'astromat') {
       const variants = astromatVariants(text);
+      const fromCatalog = async () =>
+        searchAstromatCatalog(await getAstromatCatalog(call), text, variants, requireDirectMatch);
       if (Date.now() < astromatCatalogWarmUntil || variants.length > 0) {
-        entries = searchAstromatCatalog(
-          await getAstromatCatalog(call),
-          text,
-          variants,
-          requireDirectMatch,
-        );
+        entries = await fromCatalog();
       } else {
         ({ complete, entries } = await lookUpAny(spellings(text, database), call));
         const rank = nameRanker(text, database);
         const needsCatalog =
           entries.length === 0 ||
-          (requireDirectMatch &&
+          ((requireDirectMatch || /\d/.test(plainText(text))) &&
             !entries.some(({ names }) => names.some((known) => rank(known) >= 3)));
-        if (complete && needsCatalog) {
-          entries = searchAstromatCatalog(
-            await getAstromatCatalog(call),
-            text,
-            variants,
-            requireDirectMatch,
-          );
-        }
+        if (complete && needsCatalog) entries = await fromCatalog();
       }
     } else {
       ({ complete, entries } = await lookUpAny(spellings(text, database), call));
+      const plain = plainText(text);
+      const exact = exactForm(plain);
+      const key = separatorKey(text);
+      const parts = plain.split(/[- ]/);
+      if (
+        parts.length > 1 &&
+        parts.some((part) => /[\p{L}\p{N}]/u.test(part)) &&
+        !entries.some(({ names }) => names.some((known) => exactForm(known) === exact))
+      ) {
+        // One intact component covers mixed separators without enumerating their permutations.
+        const anchor = parts.reduce((best, part) => (part.length > best.length ? part : best));
+        const variants = [plain.replaceAll(' ', '-'), plain.replaceAll('-', ' ')];
+        if (parts.length > 2) variants.push(anchor);
+        const other = await lookUpAny(
+          distinct(variants.filter((variant) => variant !== plain)),
+          call,
+        );
+        complete &&= other.complete;
+        const extra = other.entries.filter(({ names }) =>
+          names.some((known) => {
+            const candidate = separatorKey(known);
+            return requireDirectMatch ? candidate === key : candidate.includes(key);
+          }),
+        );
+        entries = uniqueEntries([...entries, ...extra]);
+      }
       const part = surestPart(text);
       if (entries.length === 0 && part !== undefined && part !== text) {
         const wider = await lookUpAny([part], call);
-        complete = wider.complete;
-        entries = wider.entries.filter(({ names }) => names.some((known) => holds(known, text)));
+        complete &&= wider.complete;
+        const matches = containsAnyForm([text]);
+        entries = wider.entries.filter(({ names }) =>
+          names.some((known) => {
+            if (!matches(known)) return false;
+            if (!requireDirectMatch) return true;
+            const candidate = separatorKey(known);
+            return candidate === key || !candidate.includes(key);
+          }),
+        );
       }
     }
     return {
@@ -378,9 +402,12 @@ export function createSampleService(
 
   /** Turns a list of candidate samples for one input into a {@link Located} outcome. */
   function toLocated(samples: readonly FoundSample[], text: string): Located {
-    const [first, ...others] = samples;
+    const [first] = samples;
     if (!first) return { outcome: 'none' };
-    if (others.length > 0) return { outcome: 'several', samples: [first, ...others] };
+    if (samples.length > 1) return { outcome: 'several', samples };
+    if (extendsNumber(text, first.names, database)) {
+      return { outcome: 'none', suggestions: first.names };
+    }
     return { outcome: 'found', id: first.id, names: bestFirst(first.names, text, database) };
   }
 
@@ -582,18 +609,23 @@ export function createSampleService(
     call: Call,
   ): Promise<SampleListing> {
     const countsFilteredValues =
-      query.variables.length > 0 || (query.terms.methods?.length ?? 0) > 0;
-    const { analyses, readAt } = await scans.scan(
+      query.variables.length > 0 ||
+      (query.terms.methods?.length ?? 0) > 0 ||
+      (query.terms.laboratories?.length ?? 0) > 0;
+    const { analyses, readAt, status } = await scans.scan(
       query,
       {
         callerSetsMax: false,
         maxAnalyses: MAX_SCAN_ANALYSES,
-        // With variables or methods, the values to count are those kept and not all that the analyses hold.
+        // The record's total includes values from other methods and laboratories.
         measurements: countsFilteredValues ? 'requested' : 'none',
         overflow: 'refuse',
       },
       call,
     );
+    for (const { reason, count } of status.setAside) {
+      if (reason === 'malformed_record') call.discarded.add({ source: 'analyses', count });
+    }
     const keep = namedOnly(named, database);
     const bySample = Map.groupBy(analyses, ({ sample }) => sample.key);
     const kept = [...bySample.values()].flatMap((own) =>
@@ -722,7 +754,9 @@ export function createSampleService(
       listings.get(queryKey(query), call, (shared) => readListing(query, shared)),
 
     async resolve(inputs, call) {
-      const located = await locateBatch(inputs, call);
+      const { value: located, unread } = await readLookup(call, (lookup) =>
+        locateBatch(inputs, lookup),
+      );
       return inputs.map((input, position) => {
         const match = located[position];
         if (!match || match.outcome === 'none') {
@@ -730,7 +764,14 @@ export function createSampleService(
             database === 'astromat'
               ? `${otherNameHint(input)} rockchem_search_samples finds a name by part of it.`
               : elsewhereHint(input, database);
-          throw unknownTerm({ database, field: 'samples', input, ...(hint && { hint }) });
+          throw unknownTerm({
+            database,
+            field: 'samples',
+            unread,
+            input,
+            ...(match?.suggestions && { nearest: match.suggestions.map((term) => ({ term })) }),
+            ...(hint && { hint }),
+          });
         }
         if (match.outcome === 'several') throw ambiguous('samples', input, match.samples);
         return { id: match.id, input, names: match.names };
@@ -757,6 +798,38 @@ function spellings(name: string, database: DatabaseId): string[] {
   return distinct([name, plain, withRange, plain.replace(' ', '  '), ...tabbed]);
 }
 
+/** Alternate queries can return the same record. Preserve distinct names sharing an ID. */
+function uniqueEntries(entries: readonly LookupEntry[]): LookupEntry[] {
+  const byContent = new Map(
+    entries.map((entry) => [JSON.stringify([entry.sampleId, entry.names]), entry]),
+  );
+  return [...byContent.values()];
+}
+
+/** A separator can vary without removing a decimal point or joining two numbers. */
+function separatorKey(name: string): string {
+  return exactForm(name).replaceAll('-', ' ');
+}
+
+/** A unique fragment is useful unless it cuts through a number in the sample designation. */
+function extendsNumber(input: string, names: readonly string[], database: DatabaseId): boolean {
+  if (!/\d/.test(plainText(input))) return false;
+  const forms = database === 'astromat' ? [input, ...astromatNormalizedForms(input)] : [input];
+  const numbers = forms.map(nameRuns).filter((form) => /^\d|\d$/.test(form));
+  let longer = false;
+  for (const name of names) {
+    const known = ` ${nameRuns(name)} `;
+    for (const wanted of numbers) {
+      if (!known.includes(wanted)) continue;
+      // Spaces in nameRuns mark digit boundaries, including later occurrences in the same name.
+      const bounded = wanted.replace(/^\d/, ' $&').replace(/\d$/, '$& ');
+      if (known.includes(bounded)) return false;
+      longer = true;
+    }
+  }
+  return longer;
+}
+
 /** The longest number in a name, else its longest plain word: what is written in one way only. */
 function surestPart(name: string): string | undefined {
   const longest = (runs: readonly string[] | null) =>
@@ -766,26 +839,30 @@ function surestPart(name: string): string | undefined {
     .find((run) => run !== undefined && run.length >= MIN_PARTIAL_LENGTH);
 }
 
+function nameRuns(words: string): string {
+  const joined = unaccented(words).replace(/(?<=\p{L})'(?=\p{L})/gu, '');
+  return (joined.match(/\p{L}+|\p{N}+/gu) ?? []).join(' ');
+}
+
 /**
  * Whether a name contains a text, whatever the case, accents, spaces, and punctuation of the two.
  * Numbers keep apart: `9.5` is in `9,5 A` and not in `95 A`. An apostrophe between letters is part of
  * its word: `ONeill` is in `O'NEILL 2217`.
  */
-function holds(name: string, text: string): boolean {
-  const runs = (words: string) => {
-    const joined = unaccented(words).replace(/(?<=\p{L})'(?=\p{L})/gu, '');
-    return (joined.match(/\p{L}+|\p{N}+/gu) ?? []).join(' ');
+function containsAnyForm(forms: readonly string[]): (name: string) => boolean {
+  const wanted = forms.map(nameRuns).filter(Boolean);
+  return (name) => {
+    const runs = nameRuns(name);
+    return wanted.some((form) => runs.includes(form));
   };
-  const wanted = runs(text);
-  return wanted !== '' && runs(name).includes(wanted);
 }
 
 /**
  * Searches the cached Astromat lookup catalog: for plain non-variant inputs, matches accent-exact
  * `entry.name` first (mirroring Astromat's `/samples/lookup` so cold and warm results agree and
  * `BEREBA` stays distinct from `Béréba`), falling through to accent-folded + variant matching on
- * `entry.name` when no direct match exists, then `entry.sampleName` only when `entry.name` has no
- * match (avoiding upstream typos in `sampleName`).
+ * `entry.name` when no direct match exists. A whole secondary name beats a primary fragment
+ * while a primary whole name wins over potential typos in the secondary field.
  */
 function searchAstromatCatalog(
   catalog: AstromatCatalog,
@@ -793,6 +870,21 @@ function searchAstromatCatalog(
   variants: readonly AstromatVariant[],
   requireDirectMatch: boolean,
 ): LookupEntry[] {
+  const forms = [text, ...variants.map(({ form }) => form)];
+  const rank = nameRanker(text, 'astromat');
+  const withAliases = (entries: LookupEntry[]) => {
+    if (entries.some(({ names: [name] }) => name !== undefined && rank(name) > 0)) return entries;
+    const keys = new Set(forms.map(looseForm));
+    keys.delete('');
+    const existing = new Set(entries);
+    const aliases = catalog.entries.filter(
+      ({ entry, secondaryLoose, secondaryNames }) =>
+        !existing.has(entry) &&
+        secondaryLoose.some((key) => keys.has(key)) &&
+        secondaryNames.some((name) => rank(name) > 0),
+    );
+    return [...entries, ...aliases.map(({ entry }) => entry)];
+  };
   if (variants.length === 0) {
     const rawExact = exactForm(text);
     if (rawExact !== '') {
@@ -800,8 +892,7 @@ function searchAstromatCatalog(
         .filter(({ primaryExact: exact }) => exact.includes(rawExact))
         .map(({ entry }) => entry);
       if (primaryExact.length > 0) {
-        if (!requireDirectMatch) return primaryExact;
-        const rank = nameRanker(text, 'astromat');
+        if (!requireDirectMatch) return withAliases(primaryExact);
         if (primaryExact.some(({ names }) => names.some((known) => rank(known) >= 3))) {
           return primaryExact;
         }
@@ -825,15 +916,13 @@ function searchAstromatCatalog(
   const primaryFolded = catalog.entries
     .filter(({ primaryUnaccented }) => matchesFolded(primaryUnaccented))
     .map(({ entry }) => entry);
-  if (primaryFolded.length > 0) return primaryFolded;
+  if (primaryFolded.length > 0) return withAliases(primaryFolded);
 
-  const holdsVariants = [text, ...variants.map(({ form }) => form)].filter(
-    (form) => !isSeparatorSensitiveForm(form),
-  );
+  const matchesForm = containsAnyForm(forms.filter((form) => !isSeparatorSensitiveForm(form)));
   const primaryHolds = catalog.entries
-    .filter(({ primaryName }) => holdsVariants.some((form) => holds(primaryName, form)))
+    .filter(({ primaryName }) => matchesForm(primaryName))
     .map(({ entry }) => entry);
-  if (primaryHolds.length > 0) return primaryHolds;
+  if (primaryHolds.length > 0) return withAliases(primaryHolds);
 
   const secondaryFolded = catalog.entries
     .filter(({ secondaryUnaccented }) => secondaryUnaccented.some(matchesFolded))
@@ -841,9 +930,7 @@ function searchAstromatCatalog(
   if (secondaryFolded.length > 0) return secondaryFolded;
 
   return catalog.entries
-    .filter(({ secondaryNames }) =>
-      secondaryNames.some((known) => holdsVariants.some((form) => holds(known, form))),
-    )
+    .filter(({ secondaryNames }) => secondaryNames.some(matchesForm))
     .map(({ entry }) => entry);
 }
 
@@ -911,23 +998,22 @@ function namedOnly(
 ): (sample: ListedSample) => ListedSample[] {
   if (!named) return (sample) => [sample];
   const namesById = new Map(named.samples.map(({ id, names }) => [id, names]));
-  const variants =
-    database === 'astromat'
-      ? astromatVariants(named.text).map(({ form, prefixOnly }) => ({
-          form,
-          prefixOnly,
-          separatorSensitive: isSeparatorSensitiveForm(form),
-          target: foldAstromatPrefix(form),
-        }))
-      : [];
+  const variants = database === 'astromat' ? astromatVariants(named.text) : [];
+  const matchesForm = containsAnyForm([
+    named.text,
+    ...variants.map(({ form }) => form).filter((form) => !isSeparatorSensitiveForm(form)),
+  ]);
+  const prefixes = variants.map(({ form, prefixOnly }) => ({
+    prefixOnly,
+    target: foldAstromatPrefix(form),
+  }));
   const matchesNamed = (name: string) => {
-    if (holds(name, named.text)) return true;
-    if (variants.length === 0) return false;
+    if (matchesForm(name)) return true;
+    if (prefixes.length === 0) return false;
     const folded = unaccented(name);
-    return variants.some(({ form, prefixOnly, separatorSensitive, target }) => {
-      if (prefixOnly ? folded.startsWith(target) : folded.includes(target)) return true;
-      return !separatorSensitive && holds(name, form);
-    });
+    return prefixes.some(({ prefixOnly, target }) =>
+      prefixOnly ? folded.startsWith(target) : folded.includes(target),
+    );
   };
   return (sample) => {
     const found = sample.id === undefined ? undefined : namesById.get(sample.id);
@@ -994,7 +1080,7 @@ function toListedSamples(entries: readonly LocationEntry[], database: DatabaseId
 function toListedSample(
   analyses: readonly ReducedAnalysis[],
   database: DatabaseId,
-  hasVariables: boolean,
+  countsFilteredValues: boolean,
 ): ListedSample {
   const samples = analyses.map(({ sample }) => sample);
   const uses = countEach(samples.map(({ name }) => name));
@@ -1007,7 +1093,7 @@ function toListedSample(
     names: rankByCount(uses).map(([name]) => name),
     valueCount: analyses.reduce(
       (sum, { measurements, valueCount }) =>
-        sum + (hasVariables ? measurements.length : valueCount),
+        sum + (countsFilteredValues ? measurements.length : valueCount),
       0,
     ),
     ...(id !== undefined && { id }),

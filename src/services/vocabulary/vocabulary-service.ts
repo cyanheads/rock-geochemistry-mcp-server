@@ -4,6 +4,7 @@
  * @module services/vocabulary/vocabulary-service
  */
 
+import { readLookup } from '../call.js';
 import type { EarthchemClient, VocabularyField } from '../earthchem/earthchem-client.js';
 import type { SearchFilters } from '../earthchem/earthchem-parameters.js';
 import type { VocabularyEntry } from '../earthchem/earthchem-schemas.js';
@@ -62,6 +63,7 @@ export type NamedFilter = TermFilter | 'components' | 'minerals';
 export interface Vocabulary {
   readonly database: DatabaseId;
   readonly nodes: readonly VocabularyNode[];
+  readonly unread?: number;
 }
 
 /** Every input resolved, with the near misses that were left out. */
@@ -178,13 +180,21 @@ export function createVocabularyService(client: EarthchemClient): VocabularyServ
     },
 
     async resolveTerms(filter, inputs, call) {
-      const nodes = await service.nodes(VOCABULARY_FIELDS[filter], {}, call);
-      return resolveTerms(filter, inputs, { database, nodes: selectable(filter, database, nodes) });
+      const { value: nodes, unread } = await readLookup(call, (lookup) =>
+        service.nodes(VOCABULARY_FIELDS[filter], {}, lookup),
+      );
+      return resolveTerms(filter, inputs, {
+        database,
+        nodes: selectable(filter, database, nodes),
+        unread,
+      });
     },
 
     async resolveVariables(inputs, call) {
-      const nodes = await service.nodes('variables', {}, call);
-      return resolveVariables(inputs, { database, nodes });
+      const { value: nodes, unread } = await readLookup(call, (lookup) =>
+        service.nodes('variables', {}, lookup),
+      );
+      return resolveVariables(inputs, { database, nodes, unread });
     },
 
     async variableNamer(call) {
@@ -315,7 +325,7 @@ export function resolveTerms(
     if (other !== undefined) {
       const base = `Set ${other.settings}, then call this tool again.`;
       const hint = other.note === undefined ? base : `${base} ${other.note}`;
-      return unknownTerm({ database, field: filter, hint, input });
+      return unknownTerm({ database, field: filter, hint, input, unread: vocabulary.unread });
     }
     const areAllListed = index.length <= MAX_WHOLE_LIST;
     const count = areAllListed ? index.length : MAX_NEAREST;
@@ -329,6 +339,7 @@ export function resolveTerms(
     const hasAreas = filter === 'features' && database === 'petdb';
     return unknownTerm({
       areAllListed,
+      unread: vocabulary.unread,
       database,
       field: filter,
       input,
@@ -567,7 +578,7 @@ export function resolveMethods(
       (item) => [item.bare, ...(codesByNodeKey.get(item.key) ?? []).map(bareForm)].filter(Boolean),
       MAX_NEAREST,
     ).map(({ node }) => toCandidate(node));
-    return unknownTerm({ database, field: 'methods', input, nearest });
+    return unknownTerm({ database, field: 'methods', input, nearest, unread: vocabulary.unread });
   }
 
   const explicitCodes = new Set<string>();
@@ -710,10 +721,10 @@ export function resolveVariables(
       const inputsNeeded = inputsOfRatio(input, catalog);
       if (inputsNeeded) {
         const hint = `Set variables to ${inputsNeeded.join(' and ')} in rockchem_build_sample_table, and work it out for each sample from the two.`;
-        throw unknownTerm({ database, field, hint, input });
+        throw unknownTerm({ database, field, hint, input, unread: vocabulary.unread });
       }
       const nearest = nearestVariables(input, catalog, MAX_NEAREST).map(toCandidate);
-      throw unknownTerm({ database, field, input, nearest });
+      throw unknownTerm({ database, field, input, nearest, unread: vocabulary.unread });
     }
     if (match.outcome === 'ambiguous') {
       const candidates = match.variables.map(toCandidate);

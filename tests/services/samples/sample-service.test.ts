@@ -258,12 +258,60 @@ describe('a PetDB name with a comma', () => {
       ['/search/results', { sampleNames: '1256D-23R' }],
       ['/samples/lookup', { q: '1256D-23R' }],
       ['/samples/lookup', { q: '1256D\u201323R' }],
+      ['/samples/lookup', { q: '1256D 23R' }],
       ['/search/results', { sampleNames: '1256D-23R2-16-20' }],
     ]);
   });
 });
 
 describe('the order in which an input is read', () => {
+  it('finds whole separator variants before partials, including mixed separators', async () => {
+    const { resolve, refusal } = setUp('petdb', {
+      lookup: [
+        lookupEntry('01 03', 'space'),
+        lookupEntry('FR-01-03', 'partial'),
+        lookupEntry('D14-10', 'hyphen'),
+        lookupEntry('01-DW', 'letters'),
+        lookupEntry('GL-07 D36-1', 'mixed'),
+        lookupEntry('D36-1', 'first'),
+      ],
+      analyses: [namedAnalysis('D36-1', 'first'), namedAnalysis('D36-1', 'second')],
+    });
+    const samples = await resolve('01-03', 'D14 10', '01 DW', 'GL-07 D36 1');
+    expect(samples.map(({ id }) => id)).toEqual(['space', 'hyphen', 'letters', 'mixed']);
+    expect((await refusal('D36 1')).data).toMatchObject({
+      reason: 'ambiguous_term',
+      candidates: [{ id: 'first' }, { id: 'second' }],
+    });
+  });
+
+  it.each([
+    ['D36 16', 'HLY0102-D36-16'],
+    ['D36-1', 'D36-10'],
+    ['D36 1', 'D36-10'],
+    ['Ｄ３６-１', 'D36-10'],
+    ['36-10', 'D136-10'],
+    ['36A', 'D136A'],
+  ])('does not infer %s from a longer recorded name %s', async (input, name) => {
+    const { refusal } = setUp('petdb', { lookup: [lookupEntry(name, 'other')] });
+    expect((await refusal(input)).data).toMatchObject({ reason: 'unknown_term' });
+  });
+
+  it('keeps a unique typed fragment and distinguishes two recorded separators', async () => {
+    const { resolve } = setUp('petdb', {
+      lookup: [
+        lookupEntry('HLY0102-D36-16', 'haul'),
+        lookupEntry('01-01', 'hyphen'),
+        lookupEntry('01 01', 'space'),
+        lookupEntry('D37-1-2', 'section'),
+        lookupEntry('R136-10-36-10', 'repeated'),
+      ],
+    });
+    expect(
+      (await resolve('D36-16', '01-01', '01 01', 'D37-1', '36-10')).map(({ id }) => id),
+    ).toEqual(['haul', 'hyphen', 'space', 'section', 'repeated']);
+  });
+
   const D516 = '827e245c199e5ca0723cddf1c7ce9982';
 
   it.each([
@@ -382,6 +430,7 @@ describe('the order in which an input is read', () => {
       ['/search/results', { sampleNames: 'ALV-5' }],
       ['/samples/lookup', { q: 'ALV-5' }],
       ['/samples/lookup', { q: 'ALV\u20135' }],
+      ['/samples/lookup', { q: 'ALV 5' }],
       ['/search/results', { sampleNames: 'ALV-519-4-1||ALV-521-1||ALV-524-2-1C||ALV-526-6' }],
     ]);
   });
@@ -720,6 +769,50 @@ describe('Astromat meteorite names, accents, and shared catalog (#5)', () => {
       },
     });
   }
+
+  it('checks recorded aliases before number prefixes on cold, warm and batch calls', async () => {
+    const { resolve, refusal } = setUpRealisticAstromat([
+      astromatEntry('DaG 067', 'small', 16, 'DAR AL GANI 67'),
+      astromatEntry('DaG 670', 'large', 88, 'DAG670'),
+      astromatEntry('SaU 562', 'other'),
+      astromatEntry('SaU 005', 'padded'),
+      astromatEntry('NWA 2086', 'near'),
+    ]);
+    expect(await resolve('Dar al Gani 67')).toMatchObject([{ id: 'small' }]);
+    expect(await resolve('DaG６７', 'NWA ２０８６')).toMatchObject([
+      { id: 'small' },
+      { id: 'near' },
+    ]);
+    expect(await resolve('DaG67', 'DaG 67 meteorite', 'SaU 005')).toMatchObject([
+      { id: 'small' },
+      { id: 'small' },
+      { id: 'padded' },
+    ]);
+    for (const input of [
+      'NWA 208',
+      'Northwest Africa 208',
+      'NWA208',
+      'SaU5',
+      'Sayh al Uhaymir 5',
+      'SaU５',
+      'Sayh al Uhaymir ⁵ meteorite',
+    ]) {
+      const error = await refusal(input);
+      expect(error.data).toMatchObject({ reason: 'unknown_term' });
+      expect(error.message).toContain(input.includes('208') ? 'NWA 2086' : 'SaU 562');
+    }
+  });
+
+  it('keeps whole Apollo numbers and never guesses missing leading digits', async () => {
+    const { resolve, refusal } = setUpRealisticAstromat([astromatEntry('12016', 'apollo')]);
+    expect(await resolve('12016', 'Apollo 12,016')).toMatchObject([
+      { id: 'apollo' },
+      { id: 'apollo' },
+    ]);
+    for (const input of ['2016', '２０１６', '2016 meteorite']) {
+      expect((await refusal(input)).data).toMatchObject({ reason: 'unknown_term' });
+    }
+  });
 
   it.each([
     ['NWA7034', 'id-nwa-7034'],

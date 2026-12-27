@@ -3,6 +3,7 @@
  * @module services/samples/sample-profile
  */
 
+import { decodeMarkup } from '../earthchem/decode-markup.js';
 import type { SampleRecord } from '../earthchem/earthchem-schemas.js';
 import { withoutPlaceholder } from '../measurements/values.js';
 import { PATH_SEPARATOR } from '../resolved-query.js';
@@ -79,6 +80,6 @@ export function toSampleProfile(record: SampleRecord, database: DatabaseId): Sam
     ...(expedition !== undefined && { expedition }),
     ...(geologicAge !== undefined && { geologicAge }),
     ...(texture !== undefined && { texture }),
-    ...(comment !== undefined && { comment }),
+    ...(comment !== undefined && { comment: decodeMarkup(comment) }),
   };
 }

@@ -559,12 +559,67 @@ describe('variables', () => {
 });
 
 describe('the two surfaces', () => {
+  it('filters each page by the value laboratory, including when variables are omitted', async () => {
+    const laboratory = 'UNIVERSITY OF CALIFORNIA - DAVIS';
+    useAnalyses(
+      rawRecords(7, (index) => ({
+        variables: [
+          { ...rawValue('FeO', 12), laboratory: 'UNKNOWN' },
+          { ...rawValue('MgO', 7), laboratory: index % 2 ? laboratory : 'OTHER' },
+        ],
+      })),
+    );
+    const pages = await walk({ ...PETDB, laboratories: [laboratory], limit: 1 });
+    expect(idsOf(...pages)).toEqual([hexId(2), hexId(4), hexId(6)]);
+    for (const page of pages) {
+      for (const row of page.data.analyses) {
+        expect(row.values).toMatchObject([{ variable: 'MgO', laboratory }]);
+      }
+      expect(page.text).not.toContain('FeO');
+    }
+  });
+
+  it('links only retained notes, per page, with the default output unchanged', async () => {
+    const input = { database: 'astromat', publication: '549', material: 'any', limit: 1 };
+    useAnalyses(
+      rawRecords(3, (index) => ({
+        analysisComment: 'Pooled &gt;1000 μm',
+        variables: [
+          { ...rawValue('MgO', 8), analysisActionDescription: 'Glass &amp; powder' },
+          { ...rawValue('FeO', 12), analysisActionDescription: index ? 'Fused' : 'Glass & powder' },
+          { ...rawValue('TiO2', 1), analysisActionDescription: 'N/A' },
+        ],
+      })),
+    );
+    const ordinary = await read(input);
+    expect(ordinary.text).not.toContain('method_note');
+    expect(ordinary.data).not.toHaveProperty('method_notes');
+    expect(ordinary.data.analyses[0]?.values[0]).not.toHaveProperty('method_note_id');
+    const pages = await walk({ ...input, include_method_notes: true });
+    expect(pages).toHaveLength(3);
+    const first = { id: 1, text: 'Glass & powder' };
+    expect(pages[0]?.data.method_notes).toEqual([first]);
+    for (const page of pages.slice(1)) {
+      expect(page.data.method_notes).toEqual([first, { id: 2, text: 'Fused' }]);
+      expect(page.data.analyses[0]?.values.map((v) => v.method_note_id)).toEqual([1, 2, undefined]);
+      expect(page.data.analyses[0]?.comment).toBe('Pooled >1000 μm');
+      expectBothSurfaces(searchAnalyses, page);
+    }
+    const noNotes = await read({ ...input, variables: ['TiO2'], include_method_notes: true });
+    expect(noNotes.data.method_notes).toEqual([]);
+    expect(noNotes.text).toContain('No method notes');
+    expect(
+      searchAnalyses.input.safeParse({ ...input, include_method_notes: 'false' }).success,
+    ).toBe(false);
+  });
+
   /** Made up from recorded parts, so that together they fill every field. */
   const everyField = (): RawRecord[] => {
     const [oxide = {}] = recordedEntry('petdb-search-deviations', 3).variables as RawRecord[];
     return [
       {
         ...recordedEntry('petdb-search-deviations', 3),
+        analysisActionDescription: 'Powdered sample',
         analysisComment: 'Fresh core of a pillow',
         rimCore: 'Core',
         mineralSize: '0.5-1 mm',
@@ -588,6 +643,7 @@ describe('the two surfaces', () => {
     useAnalyses(everyField(), { count: () => 4_321 });
     const answer = await read({
       features: ['Juan de Fuca', 'mid-ocean ridge'],
+      include_method_notes: true,
       material: 'any',
       variables: ['eNd', 'MgO', 'Rb', 'FO[EM]'],
       year_from: 1_970,
@@ -859,26 +915,26 @@ describe('pages', () => {
 });
 
 describe('limit', () => {
-  const many = () => rawRecords(250);
+  const many = () => rawRecords(750);
 
-  it('is ten by default, and 100 at most without a word', async () => {
+  it('is ten by default, and 350 at most without a word', async () => {
     useAnalyses(many());
     expect((await read(PETDB)).data.analyses).toHaveLength(10);
-    const { data, notices } = await read({ ...PETDB, limit: 100 });
-    expect(data.analyses).toHaveLength(100);
+    const { data, notices } = await read({ ...PETDB, limit: 350 });
+    expect(data.analyses).toHaveLength(350);
     expect(notices).toEqual([]);
   });
 
-  it('above 100 is served at 100, with a notice', async () => {
+  it('above 350 is served at 350, with a notice', async () => {
     useAnalyses(many());
-    const { data, notices, seen } = await read({ ...PETDB, limit: 101 });
-    expect(data.analyses).toHaveLength(100);
+    const { data, notices, seen } = await read({ ...PETDB, limit: 351 });
+    expect(data.analyses).toHaveLength(350);
     expect(data).toHaveProperty('next_cursor');
-    expect(notices).toEqual(['limit was 101, above the maximum, so 100 was used.']);
+    expect(notices).toEqual(['limit was 351, above the maximum, so 350 was used.']);
     expect(seen).toContain(notices[0]);
     // The page after it takes the same limit.
     const pages = await walk({ ...PETDB, limit: 5_000 });
-    expect(pages.map((page) => page.data.analyses.length)).toEqual([100, 100, 50]);
+    expect(pages.map((page) => page.data.analyses.length)).toEqual([350, 350, 50]);
   });
 
   it.each([0, -1, 2.5, 'ten'])('of %s is refused before anything is asked for', async (limit) => {
@@ -1256,7 +1312,7 @@ describe('when nothing matches', () => {
     useAnalyses([]);
     const { notices } = await read({ features: ['Loihi'], limit: 500, year_from: 1_900 });
     expect(notices).toEqual([
-      'limit was 500, above the maximum, so 100 was used.',
+      'limit was 500, above the maximum, so 350 was used.',
       expect.stringContaining('Covers rock analyses only'),
       expect.stringContaining('No analyses match all filters together.'),
     ]);
@@ -1380,6 +1436,13 @@ describe('inputs as clients send them', () => {
     ],
     ['a path', 'sample_types', 'igneous>volcanic > mafic', ['igneous > volcanic > mafic']],
   ])('a name with %s is found: %s %s', async (_how, filter, input, terms) => {
+    if (filter === 'laboratories') {
+      useAnalyses(
+        rawRecords(12, () => ({
+          variables: [{ ...rawValue('MgO', 7), laboratory: input }],
+        })),
+      );
+    }
     if (filter === 'authors') {
       const rows = [
         {
@@ -1998,6 +2061,11 @@ it('is declared as the design says', () => {
   expect(
     searchAnalyses.errors?.map(({ code, reason, recovery }) => [reason, code, recovery]),
   ).toEqual([
+    [
+      'limit_above_cap',
+      ValidationError,
+      'Lower the requested count to the stated maximum or less.',
+    ],
     ['no_filter', ValidationError, HINTS.no_filter],
     ['unknown_term', NotFound, HINTS.unknown_term],
     ['ambiguous_term', ValidationError, HINTS.ambiguous_term],
@@ -2017,5 +2085,10 @@ it('is declared as the design says', () => {
     ],
     ['upstream_busy', RateLimited, HINTS.upstream_busy],
     ['upstream_unavailable', ServiceUnavailable, HINTS.upstream_unavailable],
+    [
+      'unsearchable_input',
+      ValidationError,
+      'Use the example for the indicated field or omit that filter.',
+    ],
   ]);
 });

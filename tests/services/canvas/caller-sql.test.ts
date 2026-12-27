@@ -82,7 +82,7 @@ describe('rows', () => {
       { a: 1, 'a:1': 2, 'a:2': 'x' },
     ],
     [
-      'names the measuring uses',
+      'internal-looking names',
       'SELECT 1::DOUBLE AS bytes, 2::DOUBLE AS c0, 3::DOUBLE AS q',
       { bytes: 1, c0: 2, q: 3 },
     ],
@@ -127,42 +127,21 @@ describe('rows', () => {
 });
 
 describe('size', () => {
-  const letters = (count: number) => `SELECT repeat('x', ${count}) AS v FROM rocks`;
-
-  it('counts names and values up to the limit, and refuses a byte more', async () => {
-    // Each row holds the name `v` and 99 letters.
-    const on = runner({ mostBytes: 1_000 });
-    expect(await run(letters(99), { limit: 10, on })).toMatchObject({
-      rowCount: 10,
-      truncated: true,
-    });
-    const refused = await failureOf(run(letters(99), { limit: 11, on }));
-    expect(refused).toMatchObject({
-      code: JsonRpcErrorCode.ValidationError,
-      message: 'These 11 rows hold 1,100 bytes, and one call returns at most 1,000.',
-      data: { reason: 'result_too_large' },
-    });
+  it.each([10, 11, 50])('uses the row limit of %i regardless of cell width', async (limit) => {
+    const { rows, truncated } = await run("SELECT repeat('é', 1000) AS v FROM rocks", { limit });
+    expect(rows).toHaveLength(limit);
+    expect(rows.at(-1)).toEqual({ v: 'é'.repeat(1000) });
+    expect(truncated).toBe(limit < 50);
   });
 
-  it('counts a letter outside ASCII as the bytes it takes', async () => {
-    const sql = "SELECT repeat('é', 50) AS v";
-    expect((await run(sql, { on: runner({ mostBytes: 101 }) })).rows).toEqual([
-      { v: 'é'.repeat(50) },
-    ]);
-    const refused = await failureOf(run(sql, { on: runner({ mostBytes: 100 }) }));
-    expect(refused.data?.reason).toBe('result_too_large');
-  });
-
-  it('refuses a result over 4 MB and says what it holds', async () => {
-    const refused = await failureOf(
-      run("SELECT repeat('x', 1000) || repeat('y', 1000) AS v FROM rocks a, rocks b", {
-        limit: 2_000,
-      }),
+  it('returns complete rows beyond four million bytes', async () => {
+    const { rows, truncated } = await run(
+      "SELECT repeat('x', 1000) || repeat('y', 1000) AS v FROM rocks a, rocks b",
+      { limit: 2_000 },
     );
-    expect(refused.message).toBe(
-      'These 2,000 rows hold 4,002,000 bytes, and one call returns at most 4,000,000.',
-    );
-    expect(refused.data?.reason).toBe('result_too_large');
+    expect(rows).toHaveLength(2_000);
+    expect(rows.at(-1)).toEqual({ v: `${'x'.repeat(1000)}${'y'.repeat(1000)}` });
+    expect(truncated).toBe(true);
   });
 
   it('refuses more than 500 columns', async () => {
@@ -212,7 +191,7 @@ describe('refusals', () => {
       'a count that least() compared as text',
       "SELECT repeat('x', least(name, 100)) FROM rocks",
       'invalid_sql',
-      /repeat/,
+      /Cannot combine types of VARCHAR and INTEGER_LITERAL - an explicit cast is required/,
     ],
   ])('%s', async (_what, sql, reason, message) => {
     const refused = await failureOf(run(sql));

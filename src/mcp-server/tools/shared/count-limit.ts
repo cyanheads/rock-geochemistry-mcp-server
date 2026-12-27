@@ -1,11 +1,11 @@
 /**
- * @fileoverview The one way every tool takes a count, such as `limit` or `max_analyses`. A value
- * above the cap is served at the cap and the response says so, so a caller never has to guess the
- * largest value a tool accepts.
+ * @fileoverview Count inputs share one policy for the advertised cap and the response above it.
  * @module mcp-server/tools/shared/count-limit
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { getServerConfig } from '../../../config/server-config.js';
 import { notices } from './notices.js';
 import { blankAsUnset } from './schemas.js';
 
@@ -23,7 +23,7 @@ function wholeNumber(minimum: number) {
 
 /** A count input and its cap. */
 export interface CountLimit {
-  /** Caps a requested value. `notice` is set exactly when the cap applied; add it to the notices. */
+  /** Above the cap, returns a notice or throws limit_above_cap when clamping is off. */
   apply(requested: number): { readonly notice?: string; readonly value: number };
   /** The input field. */
   readonly schema: z.ZodType<number>;
@@ -48,12 +48,18 @@ export function countLimit(options: {
   readonly name: string;
 }): CountLimit {
   const { cap, counts, default: fallback, name } = options;
+  const { clampLimits } = getServerConfig();
   return {
     schema: blankAsUnset(wholeNumber(1).default(fallback)).describe(
-      `${counts}. Default ${fallback}. A larger value than ${cap} is served as ${cap}.`,
+      `${counts}. Default ${fallback}. Maximum ${cap}. Larger counts are ${clampLimits ? 'lowered to the maximum with a notice' : 'rejected'}.`,
     ),
     apply(requested) {
       if (requested <= cap) return { value: requested };
+      if (!clampLimits) {
+        throw validationError(`${name} was ${requested}, above the maximum of ${cap}.`, {
+          reason: 'limit_above_cap',
+        });
+      }
       return { value: cap, notice: notices.countCapped({ name, requested, applied: cap }) };
     },
   };

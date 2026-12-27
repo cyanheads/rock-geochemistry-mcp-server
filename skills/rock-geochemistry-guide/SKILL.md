@@ -3,8 +3,8 @@ name: rock-geochemistry-guide
 description: Turn published rock, mineral, and meteorite analyses into numbers that hold up, with the rockchem_* tools over PetDB and Astromat. Covers comparing like with like (glass or whole rock, iron conventions, one mineral grain), when a median isn't ready to quote, what an empty result proves, merging isotopes with oxides, reference values for one rock, and SQL over staged tables. Use before stating, comparing, or ranking a composition from rockchem_* output.
 license: Apache-2.0
 metadata:
-  author: cyanheads
-  version: "1.2"
+  author: "cyanheads"
+  version: "1.3"
 ---
 
 ## Scope
@@ -28,7 +28,7 @@ Not here: unpublished data, soils of Earth, detection limits, and any interpreta
 ### Before comparing two values
 
 - **Same material.** Glass is a quenched melt. A whole rock can hold crystals that settled into it, so it runs higher in MgO and Ni, or in Al2O3 and Sr. Compare glass with glass, or give both with `group_by` material.
-- **Same iron.** `FeO`, `FeOT`, `Fe2O3`, and `Fe2O3T` are different quantities, and papers differ in which one they fill. An electron microprobe (`EMP` in `methods`) can't tell the two states of iron apart, so its `FeO` is total iron as FeO. Compare one convention, name it, and read `iron_forms` for how much data the other forms hold. To restrict a query to one technique, pass `methods` (on `astromat`, combine it with another narrowing filter).
+- **Same iron.** `FeO`, `FeOT`, `Fe2O3`, and `Fe2O3T` are different quantities, and papers differ in which one they fill. An electron microprobe (`EMP` in `methods`) can't tell the two states of iron apart, so its `FeO` is total iron as FeO. Choose one convention and name it. When a table has a gap for FeO, check `iron_forms` in either the table or summary for other forms measured under the same filters. If the counts were unavailable, leave the question open. To restrict a query to one technique, pass `methods` (on `astromat`, combine it with another narrowing filter).
 - **Same grain.** For minerals, `per` sample takes a median over grains that never sat together, and a cross-plot of those medians shows no real crystal. Use `per` analysis for anything that pairs two elements of one mineral.
 - **Same evolution.** Lavas with less MgO have more of every element that crystals leave behind. Compare TiO2, Na2O, or trace elements within a narrow band of MgO or SiO2.
 - **Same ratio.** Isotope ratios are listed as measured and as corrected to an age (`(I)` or `(T)` at the end of the name). Never put both in one column.
@@ -50,14 +50,14 @@ Quote the median with `n_samples` and `n_publications`. Look further when any of
 
 ### Before saying something was never measured
 
-An empty result says that these filters together match nothing. Rule out, in this order:
+Before drawing a conclusion from an empty result, read the notices. If a lookup failed or the server could not read some records, coverage is unknown. For a complete response, check the following in order.
 
 1. The name. rockchem_list_terms with part of it: places are filed under their type, and one place can have several entries: a seamount, its volcano, and its island, or a kimberlite pipe and the district it is in. Samples of a pipe can be under either, so ask for both. `similar_not_included` lists near misses.
 2. The material. rockchem_summarize_values, rockchem_build_sample_table, and rockchem_search_analyses read rock unless told otherwise, so minerals, inclusions, and parts of meteorites are left out there.
 3. The variable. rockchem_list_terms with field variables, the same filters, and the same material shows what was measured there, and iron or an isotope ratio may be under another form.
 4. The database. Rocks from space are only in Astromat.
 
-If all four hold, say that the compilation has no such data. Neither database holds every paper.
+Once these checks pass, report that the compilation has no match for those filters. Neither database holds every paper.
 
 ### Before treating values as independent
 
@@ -68,9 +68,9 @@ If all four hold, say that the compilation has no such data. Neither database ho
 
 **From a place to its evidence.** rockchem_list_terms with field variables and the place, to see what there is → rockchem_summarize_values → rockchem_search_analyses with the same filters for the values behind an odd figure → rockchem_search_publications with the citation number and `include_methods` for how they were measured.
 
-**From a sample name to its data.** rockchem_get_samples. When several samples have the name, choose by `parent`, not by order, and carry the ID from there on.
+**From a sample name to its data.** rockchem_get_samples. When several samples have the name, choose by `parent`, not by order, and carry the ID from there on. Use the recorded number, including any leading zeroes. A nearby number in a suggestion identifies a different sample.
 
-**A reference value for one rock.** Ask for `material` whole_rock and the one sample, with rockchem_build_sample_table and `per` analysis, so that each row is one determination with its laboratory, method, and paper. Set aside, by name: reprints (already out), averages, calculated values (method `CALC`), and leachates or residues. On Astromat, splits of one rock are analyses of one sample. `comment` on some analyses says how the sample was dissolved, which matters where minerals such as chromite and zircon can survive an acid. Give the median and the range, and list what you left out.
+**A reference value for one rock.** Ask for `material` whole_rock and the one sample, with rockchem_build_sample_table and `per` analysis, so that each row is one determination with its laboratory, method, and paper. Set aside, by name: reprints (already out), averages, calculated values (method `CALC`), and leachates or residues. On Astromat, splits of one rock are analyses of one sample. `comment` on some analyses says how the sample was dissolved, which matters where minerals such as chromite and zircon can survive an acid. For a surprising value, repeat the selection with rockchem_search_analyses and `include_method_notes: true`. Match its `method_note_id` to `method_notes` on that page. Astromat notes belong to the value. PetDB gives the record’s context when method and laboratory agree. Give the median and the range, and list what you left out.
 
 **Isotopes beside oxides.** The two are usually separate analyses, and often of separate samples. Read `samples_with_all` first. A row `per` sample may join two papers, which is sound for a hand sample and not for minerals. Regroup by `parent` only when the parent is a hand sample or a small core, never for a dredge haul.
 
@@ -78,9 +78,9 @@ If all four hold, say that the compilation has no such data. Neither database ho
 
 ### SQL on a staged table
 
-rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas lasts 24 hours after its last use and 7 days at most, and on a busy server at least 10 minutes after its last use: after `canvas_not_found`, build the table again. A result holds at most 4 MB, so name the columns you need, and page with `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
+rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas expires after 24 hours of inactivity or seven days in total by default. It may be reclaimed sooner. After `canvas_not_found`, build the table again. Query up to 500 columns. When `truncated` is true, page with a stable `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
 
-One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. Both `analyses_…` and `measurements_…` also carry `spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, and `mineral_size` where recorded, for separating rehomogenized inclusions, rims from cores, or phenocrysts from groundmass. In `measurements_…`, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
+One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. Check `method_note` for preparation details. Equal repeats can contribute several notes to one row. Both `analyses_…` and `measurements_…` also carry `spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, and `mineral_size` where recorded, for separating rehomogenized inclusions, rims from cores, or phenocrysts from groundmass. In `measurements_…`, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
 
 | To get | Write |
 |:-------|:------|
@@ -96,4 +96,6 @@ The names of some columns differ from their variables: `As` becomes `As__TE`, be
 
 ## Citing
 
-Name the database with its access date, the filters, and the source papers. A value goes with its own paper, not only with the database: `citation` lists the 25 papers with most analyses and gives the number of all in `publication_count`. rockchem_search_publications with the same filters lists every one, with the rest of its reference.
+Cite the database, access date, filters and source papers. `citation` lists up to 25 papers. Use the database and citation number to look up a specific reference.
+
+Publication search finds candidates under the filters it supports. To identify the papers behind analysis records, follow `next_cursor` in rockchem_search_analyses and collect each analysis’s publication, including reprints. For counted values, use rockchem_summarize_values with `group_by: "publication"` and follow `next_offset`. On a canvas, select distinct `citation_number`, `publication` and `doi` from the measurements table where `value IS NOT NULL AND repeats_analysis IS NULL`. Both routes cover only the selected variables and scanned records. A table with `require_all` may narrow them further. For a name or location listing without analysis records, pass the sample IDs as `samples` and keep the database, material and other filters.

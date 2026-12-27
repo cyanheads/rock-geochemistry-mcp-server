@@ -180,9 +180,12 @@ describe('a vocabulary under filters', () => {
   });
 
   it('makes room by its names, 150,000 in all, the one used longest ago first', async () => {
-    const names = Object.fromEntries(Array.from({ length: 5_000 }, (_, index) => [`N${index}`, 1]));
+    const body = JSON.stringify({
+      status: 'success',
+      data: Array.from({ length: 5_000 }, (_, index) => ({ name: `N${index}`, docCount: 1 })),
+    });
     const network = installFakeNetwork();
-    network.otherwise(() => counts(names));
+    network.otherwise(() => json(body));
     const service = serviceFor('petdb');
     const read = (year: number) => finish(() => service.nodes('authors', inYear(year), makeCall()));
     for (let year = 1; year <= 29; year++) await read(year);

@@ -6,7 +6,7 @@
 
 import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { tooBroad } from '@/services/errors.js';
+import { tooBroad, upstreamUnavailable } from '@/services/errors.js';
 import { createSharedCache } from '@/services/shared-cache.js';
 import type { Call } from '@/services/types.js';
 import { makeCall, watch } from '../helpers/fake-network.js';
@@ -40,6 +40,49 @@ function slowLoad(value: string, milliseconds: number) {
 }
 
 describe('entries', () => {
+  it('reports a shared 504 to both callers without spending the second budget on a retry', async () => {
+    const cache = cacheOf();
+    const error = upstreamUnavailable({
+      database: 'petdb',
+      cause: timeout('gateway', { status: 504 }),
+    });
+    const load = vi.fn(async () => {
+      throw error;
+    });
+    const outcomes = await Promise.allSettled([
+      cache.get('key', makeCall(), load),
+      cache.get('key', makeCall(), load),
+    ]);
+    expect(outcomes).toEqual([
+      { status: 'rejected', reason: error },
+      { status: 'rejected', reason: error },
+    ]);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('shares nested losses once across cold, joined and repeated reads without leaking other inputs', async () => {
+    const outer = cacheOf();
+    const inner = cacheOf();
+    const load = async (call: Call) => {
+      call.discarded.add({ source: 'sample names', count: 2 });
+      return 'data';
+    };
+    const nested = async (call: Call) => {
+      await inner.get('names', call, load);
+      return inner.get('names', call, load);
+    };
+    const first = makeCall();
+    const second = makeCall();
+    first.discarded.add({ source: 'sample locations', count: 3 });
+    await Promise.all([outer.get('a', first, nested), outer.get('a', second, nested)]);
+    expect(first.discarded.size).toBe(2);
+    expect([...second.discarded]).toEqual([{ source: 'sample names', count: 2 }]);
+    const warm = makeCall();
+    await outer.get('a', warm, nested);
+    await inner.get('names', warm, load);
+    expect([...warm.discarded]).toEqual([{ source: 'sample names', count: 2 }]);
+  });
+
   it('are loaded once and then served', async () => {
     const cache = cacheOf();
     const load = vi.fn(async () => 'value');

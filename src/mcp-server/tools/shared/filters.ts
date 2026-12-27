@@ -23,6 +23,7 @@ import {
 import { isMareBasaltAlias } from '../../../services/vocabulary/term-aliases.js';
 import { notices } from './notices.js';
 import { blankAsUnset, blankItemsAsUnset, nameInput, textInput } from './schemas.js';
+import { checkSearchInput } from './searchable-input.js';
 
 /* ------------------------------------------------------------------ */
 /* Input fields                                                        */
@@ -55,7 +56,7 @@ const yearInput = blankAsUnset(
 
 /** The `publication` input. */
 export const publicationInput = blankAsUnset(textInput.optional()).describe(
-  'One source paper: its DOI, DOI URL, or a citation_number from a response for the same database.',
+  'A DOI, DOI URL or citation_number in this database. A DOI may select several papers. If only a shorter DOI matches, a notice identifies any unrecognized trailing path.',
 );
 
 /**
@@ -93,7 +94,7 @@ export const analysisFilterFields = {
   samples: names(
     MAX_SAMPLES,
     'A sample name or ID.',
-    `Up to ${MAX_SAMPLES} sample names or IDs, such as "Allende" or "15555" with database astromat.`,
+    `Up to ${MAX_SAMPLES} sample names or IDs, each with a letter or number. PetDB tries spaces for hyphens and vice versa on a whole-name miss. On astromat try "Allende" or "15555".`,
   ),
   bbox: blankAsUnset(
     z
@@ -131,7 +132,11 @@ export const analysisFilterFields = {
     'Expedition or cruise names, such as "APOLLO 15" with database astromat.',
   ),
   authors: names(MAX_TERMS, 'An author.', 'Authors of the source paper: "Doe" or "Doe, J.".'),
-  laboratories: names(MAX_TERMS, 'A laboratory.', 'Laboratories that made the analyses.'),
+  laboratories: names(
+    MAX_TERMS,
+    'A laboratory.',
+    'Match any listed lab. In analyses, summaries and tables each value must match both the laboratory and method filters when supplied.',
+  ),
   methods: names(
     MAX_TERMS,
     'A method name or code.',
@@ -291,6 +296,8 @@ export function readFilters(
   input: FilterFields,
   options: { readonly defaultMaterial: 'any' | 'rock'; readonly requireNarrowing: boolean },
 ): ReadFilters {
+  checkSearchInput('name', input.name);
+  for (const sample of input.samples ?? []) checkSearchInput('samples', sample);
   const { material, materialDefaulted } = selectMaterial(input, options.defaultMaterial);
   const area = selectArea(input);
   const years = selectYears(input);
@@ -330,6 +337,8 @@ export function filterNotices(
       isNarrower ? [notices.narrowerName({ filter, input, terms: nodes.map(nodePath) })] : [],
     ),
   );
+  // A single DOI can resolve to several citation numbers, all with the same suffix.
+  const [paper] = query.publications;
   const hasMareBasalt =
     database === 'astromat' &&
     (terms.sample_types ?? []).some(({ input }) => isMareBasaltAlias(input));
@@ -338,6 +347,9 @@ export function filterNotices(
     ...(database === 'astromat' && material.kind === 'rock' ? [notices.astromatRockParts] : []),
     ...(material.kind === 'component' ? [notices.partsAsMinerals] : []),
     ...(hasMareBasalt ? [notices.mareBasaltIncludesKreep] : []),
+    ...(paper?.doi && paper.ignoredPath
+      ? [notices.doiPath(paper.input, paper.doi, paper.ignoredPath)]
+      : []),
     ...narrower,
   ];
 }

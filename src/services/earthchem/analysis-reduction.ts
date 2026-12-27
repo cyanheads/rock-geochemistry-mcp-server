@@ -19,8 +19,9 @@ import type {
   ResolvedVariable,
 } from '../types.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
+import { decodeMarkup } from './decode-markup.js';
 import type { AnalysisRecord } from './earthchem-schemas.js';
-import { isValueOf, type MethodFilter, matchesMethod } from './query-planner.js';
+import { isValueOf, matchesValue, type ValueFilter } from './query-planner.js';
 
 /**
  * The names from the root. PetDB writes `igneous:volcanic:mafic|BASALT` and Astromat
@@ -117,7 +118,11 @@ export function reduceRecord(
     sample: toSample(record, database),
     material,
     substance: substanceOf(material),
-    measurements: readMeasurements(record.variables, nameVariable),
+    measurements: readMeasurements(
+      record.variables,
+      nameVariable,
+      database === 'petdb' ? record : undefined,
+    ),
     valueCount: record.variables.length,
     ...(recordedMaterial !== undefined && { recordedMaterial }),
     ...(spot !== undefined && { spot }),
@@ -129,7 +134,7 @@ export function reduceRecord(
     ...(mineralSize !== undefined && { mineralSize }),
     ...(isAverage !== undefined && { isAverage }),
     ...(replicates !== undefined && { replicates }),
-    ...(comment !== undefined && { comment }),
+    ...(comment !== undefined && { comment: decodeMarkup(comment) }),
     ...(dataSource !== undefined && { dataSource }),
     ...(publication !== undefined && { publication }),
   };
@@ -142,9 +147,11 @@ export function reduceRecord(
 export function requestedValues(
   values: readonly Measurement[],
   variables: readonly ResolvedVariable[],
+  filter?: ValueFilter,
 ): readonly Measurement[] {
-  if (variables.length === 0) return values;
-  return values.flatMap((value) =>
+  const selected = filter ? values.filter((value) => matchesValue(value, filter)) : values;
+  if (variables.length === 0) return selected;
+  return selected.flatMap((value) =>
     variables
       .filter((variable) => isValueOf(value, variable))
       .map(({ id }) => (id === value.variable ? value : { ...value, variable: id })),
@@ -152,8 +159,8 @@ export function requestedValues(
 }
 
 /**
- * Finds the reprints in a scan, then cuts every analysis down to the requested variables and
- * methods, with equal repeats inside an analysis as one. When `methodFilter` is set, analyses left
+ * Finds the reprints in a scan, then cuts every analysis down to the requested variables,
+ * laboratories and methods, merging equal repeats. When `filter` is set, analyses left
  * with zero matching values are dropped after reprint matching.
  *
  * @param analyses - Every analysis that counts, each with all the values of its record, since that is
@@ -167,7 +174,7 @@ export async function finishScan(
   variables: readonly ResolvedVariable[],
   nameVariable: VariableNamer,
   signal?: AbortSignal,
-  methodFilter?: MethodFilter,
+  filter?: ValueFilter,
 ): Promise<ReducedAnalysis[]> {
   const requested = variables.flatMap(({ code, groups }) =>
     groups.map((group) => nameVariable(group, code)),
@@ -176,10 +183,7 @@ export async function finishScan(
   const turns = createTurns(signal);
   const values = new Map<string, readonly Measurement[]>();
   for (const { analysisId, measurements } of analyses) {
-    const selected = requestedValues(measurements, variables);
-    const kept = methodFilter
-      ? selected.filter((value) => matchesMethod(value, methodFilter))
-      : selected;
+    const kept = requestedValues(measurements, variables, filter);
     values.set(analysisId, mergeEqualRepeats(kept));
     if (turns.isOver(measurements.length)) await turns.next();
   }
@@ -188,12 +192,12 @@ export async function finishScan(
     marks,
     nameVariable,
     turns,
-    methodFilter !== undefined,
+    filter !== undefined,
   );
   return analyses
     .flatMap((analysis) => {
       const own = values.get(analysis.analysisId) ?? [];
-      if (methodFilter && own.length === 0) return [];
+      if (filter && own.length === 0) return [];
       const repeatsAnalysis = representatives.get(analysis.analysisId);
       return [
         {
@@ -245,7 +249,7 @@ async function markRepeatedValues(
     if (dropsEmpty && own.length === 0) continue;
     const rep = groupRep.get(original);
     if (rep === undefined) {
-      // Original was dropped by methodFilter; this first surviving reprint represents the group.
+      // The original lost all its values. The first surviving reprint represents the group.
       groupRep.set(original, reprint);
       for (const value of own) hold(original, value);
       if (turns.isOver(own.length)) await turns.next();
@@ -255,7 +259,7 @@ async function markRepeatedValues(
     const marked = own.map((value) => {
       const comparedAs = nameVariable(value.group, value.code);
       // Require the original (or an earlier surviving reprint) to actually hold this variable and
-      // unit after group pinning and method filtering; otherwise the reprint's value counts.
+      // unit after group pinning and filtering; otherwise the reprint's value counts.
       const isRepeat =
         repeated.has(comparedAs) &&
         held.get(original)?.get(value.variable)?.has(value.unit) === true;

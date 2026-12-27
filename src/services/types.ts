@@ -17,6 +17,12 @@ export const DATABASE_IDS = ['petdb', 'astromat'] as const;
 /** One database. */
 export type DatabaseId = (typeof DATABASE_IDS)[number];
 
+/** One list's unreadable entries. Identity distinguishes two reads from reuse of the same list. */
+export interface Discarded {
+  readonly count: number;
+  readonly source: string;
+}
+
 /** What a service method needs from the tool call it runs in. Made once per tool call by `startCall`. */
 export interface Call {
   /**
@@ -26,6 +32,8 @@ export interface Call {
   readonly ctx: Context;
   /** Epoch milliseconds at which the call's time budget ends. It covers queueing, retries, and pages. */
   readonly deadline: number;
+  /** Includes losses from cached dependencies, once per list. */
+  readonly discarded: Set<Discarded>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -229,6 +237,8 @@ export interface ResolvedPublication {
   readonly citationNumber: number;
   /** Normalized. Absent when the input was a citation number, which is used as given. */
   readonly doi?: string;
+  /** Unrecognized trailing path omitted to find the recorded DOI. */
+  readonly ignoredPath?: string;
   readonly input: string;
 }
 
@@ -339,6 +349,8 @@ interface MeasurementBase {
   readonly method?: string;
   /** Full method name, from the value. Placeholders are absent. */
   readonly methodName?: string;
+  /** Preparation or correction text. Equal repeats in scans retain all distinct notes. */
+  readonly methodNote?: string;
   /**
    * ID of the earlier analysis this one reprints, set when that analysis, or an earlier reprint of
    * it, already holds the variable. Statistics and sample values leave such a measurement out.
@@ -665,7 +677,7 @@ export interface SampleProfile {
 /** What a sample name or ID led to. */
 export type SampleMatch =
   | { readonly outcome: 'found'; readonly sample: SampleProfile }
-  | { readonly outcome: 'none' }
+  | { readonly outcome: 'none'; readonly suggestions?: readonly string[] }
   | {
       readonly outcome: 'several';
       /** Up to ten, most values first. */

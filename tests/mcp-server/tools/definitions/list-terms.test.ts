@@ -396,6 +396,18 @@ describe('each field', () => {
 });
 
 describe('a query', () => {
+  it.each([
+    ['iron', 0],
+    ['iron', 99],
+    ['absentxyz', 0],
+  ] as const)('echoes the vocabulary and query %s at offset %i', async (query, offset) => {
+    const { data, seen } = await list({ field: 'variables', query, offset });
+    expect(data.field).toBe('variables');
+    expect(data.resolved?.filters).toEqual([{ filter: 'query', input: query, terms: [] }]);
+    expect(seen).toContain('**Field:** variables');
+    expect(seen).toContain(`query: ${query}`);
+  });
+
   const find = async (field: string, query: string, database = 'petdb') =>
     named((await list({ database, field, query, limit: 100 })).data);
 
@@ -507,12 +519,15 @@ describe('a query', () => {
     ]);
   });
 
-  it.each(['?!', '—', '"'])('without a letter or digit, %s, finds nothing', async (query) => {
-    const { data, notices } = await list({ field: 'laboratories', query });
-    expect(data.total).toBe(0);
-    expect(notices[0]).toBe(
-      `No laboratories name contains ${query}. Try one word or a broader term.`,
-    );
+  it.each(['?!', '—', '"'])('without a letter or digit, %s, fails before lookup', async (query) => {
+    const failure = await fail({ field: 'laboratories', query });
+    expectFailure(failure, {
+      code: ValidationError,
+      reason: 'unsearchable_input',
+      hint: 'Use the example for the indicated field or omit that filter.',
+    });
+    expect(failure.message).toContain('query');
+    expect(sentTo(network)).toEqual([]);
   });
 
   it('shows what the caller typed as it was typed', async () => {
@@ -1014,6 +1029,7 @@ describe('field databases', () => {
       }
     }
     expect(notices).toEqual([]);
+    expect(data.field).toBe('databases');
     expect(data.resolved).toBeUndefined();
     expect(sentTo(network).map(([route]) => route)).toEqual(['/metrics', '/metrics']);
   });
@@ -1097,7 +1113,7 @@ describe('pages', () => {
   });
 
   describe('of a long list', () => {
-    // Made up: more names than one call returns.
+    // A page at the old limit still needs an offset for these names.
     const LABORATORIES = 2_300;
     beforeEach(() => {
       useDatabase((field) =>
@@ -1109,7 +1125,7 @@ describe('pages', () => {
       );
     });
 
-    it('hold 25 names by default, and the caller’s number up to 2,000', async () => {
+    it('hold 25 names by default, and the caller’s number including 2,000', async () => {
       expect((await list({ field: 'laboratories' })).data.terms).toHaveLength(25);
       const most = await list({ field: 'laboratories', limit: 2_000 });
       expect(most.data.terms).toHaveLength(2_000);
@@ -1117,12 +1133,16 @@ describe('pages', () => {
       expect(most.notices).toEqual([APPROXIMATE]);
     });
 
-    it('hold 2,000 for anything more, which is said', async () => {
-      const { data, notices } = await list({ field: 'laboratories', limit: 9_999 });
-      expect(data.terms).toHaveLength(2_000);
-      expect(data.next_offset).toBe(2_000);
+    it('serves all the names at 9,999 and reports a clamp only above that', async () => {
+      const at = await list({ field: 'laboratories', limit: 9_999 });
+      expect(at.data.terms).toHaveLength(LABORATORIES);
+      expect(at.data.next_offset).toBeUndefined();
+      expect(at.notices).toEqual([APPROXIMATE]);
+      const { data, notices } = await list({ field: 'laboratories', limit: 10_000 });
+      expect(data.terms).toEqual(at.data.terms);
+      expect(data.next_offset).toBeUndefined();
       expect(notices).toHaveLength(2);
-      for (const said of ['limit', '9999', '2000']) expect(notices[0]).toContain(said);
+      for (const said of ['limit', '10000', '9999']) expect(notices[0]).toContain(said);
     });
   });
 
@@ -1712,6 +1732,10 @@ it('is declared as the design says', () => {
     (listTerms.errors ?? []).map(({ code, reason, recovery }) => [reason, { code, recovery }]),
   );
   expect(declared).toEqual({
+    limit_above_cap: {
+      code: ValidationError,
+      recovery: 'Lower the requested count to the stated maximum or less.',
+    },
     unknown_term: { code: NotFound, recovery: RECOVERY.unknown_term },
     ambiguous_term: { code: ValidationError, recovery: RECOVERY.ambiguous_term },
     unsupported_filter: { code: ValidationError, recovery: RECOVERY.unsupported_filter },
@@ -1727,6 +1751,10 @@ it('is declared as the design says', () => {
     upstream_unavailable: {
       code: ServiceUnavailable,
       recovery: RECOVERY.upstream_unavailable,
+    },
+    unsearchable_input: {
+      code: ValidationError,
+      recovery: 'Use the example for the indicated field or omit that filter.',
     },
   });
 });

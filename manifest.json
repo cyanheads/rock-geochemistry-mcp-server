@@ -22,6 +22,7 @@
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
         "CANVAS_PROVIDER_TYPE": "none",
+        "ROCKCHEM_CLAMP_LIMITS": "${user_config.ROCKCHEM_CLAMP_LIMITS}",
         "NODE_ENV": "production",
         "MCP_LOG_LEVEL": "${user_config.MCP_LOG_LEVEL}"
       }
@@ -33,6 +34,13 @@
   "tools_generated": true,
   "prompts_generated": true,
   "user_config": {
+    "ROCKCHEM_CLAMP_LIMITS": {
+      "title": "Clamp counts",
+      "description": "Serve limit and max_analyses above their caps at the maximum with a notice. Turn off to reject them.",
+      "type": "boolean",
+      "required": false,
+      "default": true
+    },
     "MCP_LOG_LEVEL": {
       "title": "Log Level",
       "description": "Minimum log level for output (debug, info, warn, error).",

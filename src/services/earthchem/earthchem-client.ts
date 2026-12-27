@@ -318,6 +318,18 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
     return { entries, malformedAt };
   }
 
+  /** Whole lists count losses here. Analysis pages instead account for positions as they are read. */
+  function parseList<T>(
+    schema: z.ZodType<T>,
+    data: readonly unknown[],
+    what: string,
+    call: Call,
+  ): T[] {
+    const { entries, malformedAt } = parseEntries(schema, data, what, call);
+    if (malformedAt.length > 0) call.discarded.add({ source: what, count: malformedAt.length });
+    return entries;
+  }
+
   /** Reads a list that is of use only when whole. */
   function requireWhole(count: number, what: string): void {
     if (count < MAX_REQUEST_SIZE) return;
@@ -335,7 +347,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       return get(
         { what, path: `/citations/${pathSegment(citationId, database)}/methods` },
         call,
-        (body) => parseEntries(methodRowSchema, body.data, what, call).entries,
+        (body) => parseList(methodRowSchema, body.data, what, call),
       );
     },
 
@@ -347,7 +359,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       const parameters = { analysisTypes: part, size: String(MAX_REQUEST_SIZE) };
       return get({ what, path: '/citations', parameters }, call, (body) => {
         requireWhole(body.data.length, what);
-        return parseEntries(citationRowSchema, body.data, what, call).entries;
+        return parseList(citationRowSchema, body.data, what, call);
       });
     },
 
@@ -360,7 +372,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       const what = 'sample locations';
       const parameters = { ...filterParameters(filters), size: String(MAX_REQUEST_SIZE) };
       return get({ what, path: '/locations/samples', parameters }, call, (body) => {
-        const { entries } = parseEntries(locationEntrySchema, body.data, what, call);
+        const entries = parseList(locationEntrySchema, body.data, what, call);
         const samples = entries.reduce((sum, parent) => sum + parent.samples.length, 0);
         return {
           entries,
@@ -377,7 +389,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       const schema = database === 'petdb' ? petdbLookupEntrySchema : astromatLookupEntrySchema;
       const parameters = { q: text, size: requestSize(size) };
       return get({ what, path: '/samples/lookup', parameters }, call, (body) => ({
-        entries: parseEntries(schema, body.data, what, call).entries,
+        entries: parseList(schema, body.data, what, call),
         limit: size,
         complete: body.data.length < size,
       }));
@@ -440,9 +452,8 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
       const parameters = { ...filterParameters(filters), size: String(MAX_REQUEST_SIZE) };
       return get({ what, path: `/vocabularies/${field}`, parameters }, call, (body) => {
         requireWhole(body.data.length, what);
-        const vocabulary = toVocabularyEntries(
-          body.data,
-          (list) => parseEntries(vocabularyEntrySchema, list, what, call).entries,
+        const vocabulary = toVocabularyEntries(body.data, (list) =>
+          parseList(vocabularyEntrySchema, list, what, call),
         );
         requireWhole(longestList(vocabulary), what);
         return vocabulary;
@@ -541,9 +552,7 @@ function isTransient(error: unknown): boolean {
 
 /** Seconds from the upstream's `Retry-After` or the queue's estimate, else until the queue reopens. */
 function retryAfterSeconds(error: McpError, pacer: Pacer): number {
-  const given = String(error.data?.retryAfter ?? '').trim();
-  const seconds = given === '' ? Number.NaN : Number(given);
-  const wait = Number.isFinite(seconds) ? seconds : (Date.parse(given) - Date.now()) / 1_000;
-  const fallback = Math.max(pacer.cooldown.remainingMs, RETRY_DELAY_MS) / 1_000;
-  return Math.max(1, Math.ceil(Number.isFinite(wait) ? wait : fallback));
+  const seconds = error.data?.retryAfter;
+  if (typeof seconds === 'number') return Math.max(1, seconds);
+  return Math.ceil(Math.max(pacer.cooldown.remainingMs, RETRY_DELAY_MS) / 1_000);
 }

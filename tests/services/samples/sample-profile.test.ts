@@ -27,6 +27,19 @@ const BARE = {
 };
 
 describe('a recorded sample of PetDB', () => {
+  it('decodes comments once while leaving identifiers and matching text intact', () => {
+    const entry = {
+      sampleId: 'A&amp;B',
+      sampleName: 'M&lt;X',
+      sampleComment: 'size &lt;5\n  SiO<SUB>2</SUB> &amp;gt; p<2.2',
+    };
+    expect(profileOf(entry)).toMatchObject({
+      id: 'A&amp;B',
+      names: [{ name: 'M&lt;X' }],
+      comment: 'size <5\n  SiO2 &gt; p<2.2',
+    });
+  });
+
   it('has every name with the paper that used it, and the depth it came from', () => {
     expect(profileOf(recordedEntry('petdb-samples-profile-names'))).toEqual({
       id: '3ed01b2f00d103d14fc020557a7c6ee2',

@@ -5,7 +5,7 @@
  */
 
 import type { UnlikelyUnit } from '../../../services/measurements/statistics.js';
-import type { DatabaseId, Material } from '../../../services/types.js';
+import type { DatabaseId, Discarded, Material } from '../../../services/types.js';
 
 /** Picks the wording for one or for several. */
 function forCount(count: number, one: string, several: string): string {
@@ -25,7 +25,30 @@ function tally(counts: readonly VariableCount[], preposition = 'of'): string {
 
 /** Notices, by condition. Those with arguments take the numbers and names they report. */
 export const notices = {
+  /** An incomplete list can still give useful matches, even when it came from cache. */
+  discardedEntries(discarded: ReadonlySet<Discarded>, citation?: number): string[] {
+    const totals = new Map<string, number>();
+    for (const { source, count } of discarded)
+      totals.set(source, (totals.get(source) ?? 0) + count);
+    return [...totals]
+      .toSorted(([a], [b]) => a.localeCompare(b))
+      .map(([source, count]) => {
+        const where = citation === undefined ? source : `${source} for citation ${citation}`;
+        const impact =
+          citation === undefined
+            ? 'The list and its total may be incomplete.'
+            : 'These notes may be incomplete.';
+        return `Could not read ${count} ${forCount(count, 'entry', 'entries')} in ${where}. ${impact}`;
+      });
+  },
+
+  methodCodesUnavailable:
+    'Only method names were searched. The publication index was unavailable, so matches by method codes may be missing.',
+
   /* Inputs */
+
+  doiPath: (input: string, doi: string, ignored: string) =>
+    `For publication "${input}", used DOI ${doi} and ignored the trailing path "${ignored}".`,
 
   /** A count above its cap was served at the cap. */
   countCapped: (count: {

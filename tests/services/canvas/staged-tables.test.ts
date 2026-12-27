@@ -397,6 +397,7 @@ describe('the table of measurements', () => {
         deviationType: '2SD',
         laboratory: 'LDEO',
         method: 'EMP',
+        methodNote: 'glass disks',
         repeatsAnalysis: 'an-0',
       }),
       measurement('La', 0, {
@@ -479,6 +480,7 @@ describe('the table of measurements', () => {
       'deviation_type',
       'is_average',
       'method',
+      'method_note',
       'laboratory',
       'comment',
       'latitude',
@@ -550,6 +552,7 @@ describe('the table of measurements', () => {
       longitude: -130.02,
       material: 'INCLUSION',
       method: 'EMP',
+      method_note: 'glass disks',
       mineral_size: '0.4-2.0 mm',
       parent: 'D516-PC75L',
       publication: 'Portner, 2025',
@@ -643,7 +646,7 @@ describe('DuckDB staging of spot, heating, crystal type, rim/core, and size', ()
         heated: true,
         temperature: '35 DEGREES CELSIUS',
         inclusionSize: 'BUBBLE: 18x18 μm; INCLUSION: 82x47 μm',
-        measurements: [measurement('MgO', 9.2)],
+        measurements: [measurement('MgO', 9.2, { methodNote: 'glass | fused' })],
       }),
       analysis('heated-no', {
         spot: 'NMI1a',
@@ -697,6 +700,18 @@ describe('DuckDB staging of spot, heating, crystal type, rim/core, and size', ()
         mineral_size: null,
       },
     ];
+
+    const notes = await bridge.query(
+      staged.canvasId,
+      `SELECT method_note FROM ${staged.measurementsTable} ORDER BY analysis_id`,
+      10,
+      call,
+    );
+    expect(notes.rows).toEqual([
+      { method_note: null },
+      { method_note: null },
+      { method_note: 'glass | fused' },
+    ]);
 
     for (const table of [staged.rowsTable, staged.measurementsTable]) {
       const all = await bridge.query(

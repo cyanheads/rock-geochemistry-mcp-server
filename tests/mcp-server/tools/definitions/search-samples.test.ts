@@ -196,7 +196,7 @@ describe('part of a name', () => {
     ]);
   });
 
-  it('on Astromat is one lookup, with the name of the rock and one of its splits', async () => {
+  it('checks the Astromat catalog for aliases when only longer numbers match', async () => {
     useSamples({ lookup: entriesOf('astromat-samples-lookup-several') });
     const { data, notices } = await search({ database: 'astromat', name: '1555' });
     expect(data.samples).toEqual([
@@ -218,7 +218,10 @@ describe('part of a name', () => {
     ]);
     expect(data.total_is_exact).toBe(true);
     expect(notices).toEqual([]);
-    expect(sent()).toEqual([['/samples/lookup', { q: '1555' }]]);
+    expect(sent()).toEqual([
+      ['/samples/lookup', { q: '1555' }],
+      ['/samples/lookup', { q: '' }],
+    ]);
   });
 
   it.each([
@@ -772,21 +775,21 @@ describe('pages', () => {
     ]);
   });
 
-  it('hold at most 2,000 samples, and a larger limit says so', async () => {
+  it('hold at most 6,000 samples, and a larger limit says so', async () => {
     useSamples({
       locations: [
         locationEntry(
           'P',
-          Array.from({ length: 2_100 }, (_, index) => ({ id: hexId(index + 1), name: `${index}` })),
+          Array.from({ length: 6_100 }, (_, index) => ({ id: hexId(index + 1), name: `${index}` })),
         ),
       ],
     });
-    const { data, notices } = await search({ features: ['Loihi'], limit: 3_000 });
-    expect(data.samples).toHaveLength(2_000);
-    expect(data.next_offset).toBe(2_000);
-    for (const said of ['limit', '3000', '2000']) expect(notices[0]).toContain(said);
-    const atCap = await search({ features: ['Loihi'], limit: 2_000 });
-    expect(atCap.data.samples).toHaveLength(2_000);
+    const { data, notices } = await search({ features: ['Loihi'], limit: 7_000 });
+    expect(data.samples).toHaveLength(6_000);
+    expect(data.next_offset).toBe(6_000);
+    for (const said of ['limit', '7000', '6000']) expect(notices[0]).toContain(said);
+    const atCap = await search({ features: ['Loihi'], limit: 6_000 });
+    expect(atCap.data.samples).toHaveLength(6_000);
     expect(atCap.notices).toEqual([NO_COORDINATES]);
   });
 
@@ -1063,6 +1066,7 @@ it('is declared as the design says', () => {
     openWorldHint: true,
   });
   expect(searchSamples.errors?.map(({ code, reason }) => [reason, code])).toEqual([
+    ['limit_above_cap', ValidationError],
     ['no_filter', ValidationError],
     ['unknown_term', NotFound],
     ['ambiguous_term', ValidationError],
@@ -1073,5 +1077,6 @@ it('is declared as the design says', () => {
     ['too_broad', ValidationError],
     ['upstream_busy', RateLimited],
     ['upstream_unavailable', ServiceUnavailable],
+    ['unsearchable_input', ValidationError],
   ]);
 });

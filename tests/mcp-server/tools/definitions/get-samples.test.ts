@@ -509,6 +509,33 @@ function madeUp(name: string, sampleId: string, variables: readonly (readonly Ra
 }
 
 describe('an input that leads to no sample', () => {
+  it('suggests the full number instead of accepting a numeric suffix', async () => {
+    useSamples({
+      lookup: [{ name: '10044', sampleName: '10044,638', sampleId: 'moon', docCount: 1692 }],
+      profiles: [profileOf('moon', '10044')],
+    });
+    const { result, seen } = await askOne({ samples: ['0044'] });
+    expect(result.found).toBe(false);
+    expect(result.guidance).toContain('10044');
+    expect(seen).toContain('10044');
+    expect(searches()).toEqual([]);
+  });
+
+  it.each(['NWA 208', 'NWA２０８', 'NWA ²⁰⁸', 'Northwest Africa ₂₀₈ meteorite'])(
+    'suggests a longer meteorite number for %s without reading its chemistry',
+    async (input) => {
+      useSamples({
+        lookup: [{ name: 'NWA 2086', sampleName: 'NWA 2086', sampleId: 'near', docCount: 26 }],
+        profiles: [profileOf('near', 'NWA 2086')],
+      });
+      const { result, seen } = await askOne({ samples: [input] });
+      expect(result.found).toBe(false);
+      expect(result.guidance).toContain('NWA 2086');
+      expect(seen).toContain('NWA 2086');
+      expect(searches()).toEqual([]);
+    },
+  );
+
   it('is an answer that says what to try', async () => {
     useSamples(PETDB);
     const { data, notices, seen } = await ask({ samples: ['zzqx 99'] });
@@ -1403,6 +1430,7 @@ it('is declared as the design says', () => {
     openWorldHint: true,
   });
   expect(getSamples.errors?.map(({ code, reason }) => [reason, code])).toEqual([
+    ['limit_above_cap', ValidationError],
     ['unknown_term', NotFound],
     ['ambiguous_term', ValidationError],
     ['too_many_variables', ValidationError],

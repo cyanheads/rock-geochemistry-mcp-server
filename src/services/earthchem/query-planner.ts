@@ -46,6 +46,12 @@ export interface MethodFilter {
   readonly names: ReadonlySet<string>;
 }
 
+/** Conditions that must hold together on a single value, even when sent upstream. */
+export interface ValueFilter {
+  readonly laboratories?: ReadonlySet<string>;
+  readonly methods?: MethodFilter;
+}
+
 /** A filter the API can't apply, or applies too loosely. */
 type LocalCheck =
   | { readonly area: Area; readonly check: 'area' }
@@ -155,6 +161,26 @@ export function matchesMethod(
 ): boolean {
   if (methodName !== undefined) return filter.names.has(exactForm(methodName));
   return method !== undefined && filter.codes.has(exactForm(method));
+}
+
+/** The API returns whole records, including measurements beyond the selected labs and methods. */
+export function valueFilterOf(query: ResolvedQuery): ValueFilter | undefined {
+  const methods = methodFilterOf(query);
+  const labs = query.terms.laboratories;
+  if (!methods && !labs?.length) return;
+  return {
+    ...(methods && { methods }),
+    ...(labs?.length && { laboratories: new Set(flatNames(labs).map(exactForm)) }),
+  };
+}
+
+/** A method match in one lab cannot qualify the values of another. */
+export function matchesValue(value: Measurement, { methods, laboratories }: ValueFilter): boolean {
+  return (
+    (!methods || matchesMethod(value, methods)) &&
+    (!laboratories ||
+      (value.laboratory !== undefined && laboratories.has(exactForm(value.laboratory))))
+  );
 }
 
 function toGeoFeature({ path: [type, name] }: TaxonTerm) {

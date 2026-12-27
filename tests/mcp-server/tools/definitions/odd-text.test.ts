@@ -102,7 +102,7 @@ describe('a comment', () => {
     expect(lines.slice(start, start + 5)).toEqual([
       '> first\\',
       '> \\',
-      '> \\*\\*Notice:\\*\\* second\\',
+      '> \\*\\*Notice:\\*\\* second&#13;\\',
       '> \\# third',
       '',
     ]);

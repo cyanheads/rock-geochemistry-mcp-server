@@ -1,6 +1,6 @@
 # rock-geochemistry-mcp-server - Directory Structure
 
-Generated on: 2026-12-24 19:56:09
+Generated on: 2026-12-27 15:34:44
 
 ```text
 rock-geochemistry-mcp-server/
@@ -133,7 +133,6 @@ rock-geochemistry-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -162,10 +161,12 @@ rock-geochemistry-mcp-server/
 │   │   │       ├── count-limit.ts
 │   │   │       ├── empty-result.ts
 │   │   │       ├── filters.ts
+│   │   │       ├── iron-forms.ts
 │   │   │       ├── notices.ts
 │   │   │       ├── render.ts
 │   │   │       ├── scan-notices.ts
-│   │   │       └── schemas.ts
+│   │   │       ├── schemas.ts
+│   │   │       └── searchable-input.ts
 │   │   └── instructions.ts
 │   ├── services/
 │   │   ├── canvas/
@@ -178,6 +179,7 @@ rock-geochemistry-mcp-server/
 │   │   ├── earthchem/
 │   │   │   ├── analysis-reduction.ts
 │   │   │   ├── area-geometry.ts
+│   │   │   ├── decode-markup.ts
 │   │   │   ├── earthchem-client.ts
 │   │   │   ├── earthchem-parameters.ts
 │   │   │   ├── earthchem-schemas.ts
@@ -345,11 +347,14 @@ rock-geochemistry-mcp-server/
 │   │   │   │   ├── list-terms.test.ts
 │   │   │   │   ├── long-inputs.test.ts
 │   │   │   │   ├── odd-text.test.ts
+│   │   │   │   ├── partial-results.test.ts
 │   │   │   │   ├── search-analyses.test.ts
 │   │   │   │   ├── search-publications.test.ts
 │   │   │   │   ├── search-samples.test.ts
 │   │   │   │   ├── summarize-values.test.ts
-│   │   │   │   └── taking-turns.test.ts
+│   │   │   │   ├── taking-turns.test.ts
+│   │   │   │   ├── unsearchable-input.test.ts
+│   │   │   │   └── variable-input.test.ts
 │   │   │   └── shared/
 │   │   │       ├── analysis-cursor.test.ts
 │   │   │       ├── citation.test.ts

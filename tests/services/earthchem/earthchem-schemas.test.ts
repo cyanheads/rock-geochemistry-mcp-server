@@ -45,6 +45,9 @@ describe('an analysis', () => {
     const analysis = analysisRecordSchema.parse(recordedEntry('petdb-search-rock-two-variables'));
     expect(analysis).toMatchObject({
       batchId: '009f63ac6398990162d702a10c191d58',
+      analysisActionDescription: 'Cameca SX-100',
+      laboratory: 'UNIVERSITY OF CALIFORNIA - DAVIS',
+      methodCode: 'EMP',
       analysisType: 'Rock Analysis',
       analyzedMaterialName: 'GLASS',
       calcAvg: 'Cannot be averaged',
@@ -103,6 +106,7 @@ describe('an analysis', () => {
     expect(analysis.sampleGeometry).toBeUndefined();
     expect(analysis.sampleGeologicSettings).toEqual([]);
     expect(analysis.variables[1]).toMatchObject({
+      analysisActionDescription: 'INAA and/or RNAA',
       variable: 'Pd',
       value: '3',
       unit: 'ppb',
@@ -124,6 +128,7 @@ describe('an analysis', () => {
   });
 
   const TEXTS = [
+    'analysisActionDescription',
     'analysisComment',
     'analysisType',
     'analyzedMaterialName',
@@ -138,6 +143,8 @@ describe('an analysis', () => {
     'inclusionMineral',
     'inclusionSize',
     'inclusionType',
+    'laboratory',
+    'methodCode',
     'mineralName',
     'mineralSize',
     'numberOfReplicates',
