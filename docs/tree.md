@@ -1,6 +1,6 @@
 # rock-geochemistry-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 16:24:45
+Generated on: 2027-01-02 05:55:06
 
 ```text
 rock-geochemistry-mcp-server/
@@ -237,6 +237,8 @@ rock-geochemistry-mcp-server/
 │   │       ├── astromat-citations-papers-rock.json
 │   │       ├── astromat-citations-rows.json
 │   │       ├── astromat-metrics-totals.json
+│   │       ├── astromat-samples-lookup-24149.json
+│   │       ├── astromat-samples-lookup-65500.json
 │   │       ├── astromat-samples-lookup-allende.json
 │   │       ├── astromat-samples-lookup-id-shaped-name.json
 │   │       ├── astromat-samples-lookup-match.json
@@ -247,10 +249,17 @@ rock-geochemistry-mcp-server/
 │   │       ├── astromat-search-allende.json
 │   │       ├── astromat-search-apollo-15555-whole-rock.json
 │   │       ├── astromat-search-australia-methods.json
+│   │       ├── astromat-search-citation-2764.json
+│   │       ├── astromat-search-citation-575.json
+│   │       ├── astromat-search-citation-7455.json
 │   │       ├── astromat-search-comma-in-number.json
+│   │       ├── astromat-search-e-mo94.json
 │   │       ├── astromat-search-empty.json
+│   │       ├── astromat-search-entities-24149-65500.json
+│   │       ├── astromat-search-isotope-edge.json
 │   │       ├── astromat-search-lunar-1971.json
 │   │       ├── astromat-search-mineral-olivine.json
+│   │       ├── astromat-search-mu-nd142-3612.json
 │   │       ├── astromat-search-rock-ci.json
 │   │       ├── astromat-vocabularies-analysistypes.json
 │   │       ├── astromat-vocabularies-authors.json
@@ -279,21 +288,33 @@ rock-geochemistry-mcp-server/
 │   │       ├── petdb-locations-samples-axial.json
 │   │       ├── petdb-metrics-totals.json
 │   │       ├── petdb-samples-lookup-13-2.json
+│   │       ├── petdb-samples-lookup-1647.json
+│   │       ├── petdb-samples-lookup-1839.json
+│   │       ├── petdb-samples-lookup-2384.json
 │   │       ├── petdb-samples-lookup-alv-5.json
 │   │       ├── petdb-samples-lookup-alv.json
+│   │       ├── petdb-samples-lookup-amp.json
 │   │       ├── petdb-samples-lookup-comma.json
 │   │       ├── petdb-samples-lookup-endash.json
 │   │       ├── petdb-samples-lookup-match.json
 │   │       ├── petdb-samples-lookup-none.json
 │   │       ├── petdb-samples-lookup-several.json
+│   │       ├── petdb-samples-profile-aluto.json
 │   │       ├── petdb-samples-profile-alv-519-4-1.json
+│   │       ├── petdb-samples-profile-mer108c.json
 │   │       ├── petdb-samples-profile-names.json
+│   │       ├── petdb-samples-profile-suswa.json
 │   │       ├── petdb-samples-profile-unassigned.json
 │   │       ├── petdb-samples-profile.json
+│   │       ├── petdb-search-citation-1307.json
 │   │       ├── petdb-search-deviations.json
+│   │       ├── petdb-search-ear-tephra.json
 │   │       ├── petdb-search-empty.json
+│   │       ├── petdb-search-gakkel-ridge-glass.json
+│   │       ├── petdb-search-harzburgite-oman.json
 │   │       ├── petdb-search-iceland-tims.json
 │   │       ├── petdb-search-inclusion.json
+│   │       ├── petdb-search-isotope-nuclides.json
 │   │       ├── petdb-search-mineral-olivine.json
 │   │       ├── petdb-search-names-13-2.json
 │   │       ├── petdb-search-names-endash.json
@@ -314,6 +335,7 @@ rock-geochemistry-mcp-server/
 │   │       ├── petdb-vocabularies-taxons-whole.json
 │   │       ├── petdb-vocabularies-taxons.json
 │   │       ├── petdb-vocabularies-tectonicsettings.json
+│   │       ├── petdb-vocabularies-variables-olivine-hawaii.json
 │   │       ├── petdb-vocabularies-variables-whole.json
 │   │       ├── petdb-vocabularies-variables.json
 │   │       └── README.md
@@ -363,6 +385,7 @@ rock-geochemistry-mcp-server/
 │   │   │       ├── count-limit.test.ts
 │   │   │       ├── empty-result.test.ts
 │   │   │       ├── filters.test.ts
+│   │   │       ├── iron-forms.test.ts
 │   │   │       ├── notices.test.ts
 │   │   │       ├── render.test.ts
 │   │   │       ├── scan-notices.test.ts

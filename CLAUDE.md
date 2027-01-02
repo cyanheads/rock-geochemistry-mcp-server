@@ -6,6 +6,11 @@
 **Engines:** Bun ≥1.5.0, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
+**Visibility:** public
+**GitHub Issues:** yes — run `gh issue list` before starting; file what you don't fix
+**Releases:** yes — version bump, dated changelog, annotated tag, GitHub Release
+**Gate:** `bun run devcheck`
+**Ships to:** npm, the MCP Registry, and GHCR, on release
 
 Read-only lookup of the measured chemistry of rocks, minerals, and meteorites, read live from PetDB and Astromat. No API key. Full design: `docs/design.md`.
 

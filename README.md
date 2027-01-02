@@ -100,6 +100,7 @@ A measurement must match the selected laboratory and method together. Values mea
 - One row per sample and substance by default, each value a median that can join different papers. `per: "analysis"` keeps values measured together, such as one garnet grain
 - `require_all` keeps only complete rows. For a ratio such as `La/Sm`, request both variables and divide them row by row
 - Previews 10 rows (200 at most), paged by `offset`, and stages the full table and one row per measurement on a canvas (`canvas_id`) for SQL
+- Staged tables include `sample_comment`, `tephra`, `volcano`, and `volcano_number` on `petdb`, plus `bibcode` when a paper has no DOI; joined `features`, `tectonic_settings`, and `methods` are sorted and deduplicated for `GROUP BY`
 - The measurements table includes `method_note` where the source identifies the preparation or correction
 
 ---
@@ -107,7 +108,7 @@ A measurement must match the selected laboratory and method together. Values mea
 ### `rockchem_search_analyses` <sub>tool</sub>
 
 - Shared filters plus optional `variables`; 10 analyses by default, 350 at most, continued with `next_cursor`
-- Each value has its reported number and unit, method, and laboratory; each analysis has its sample, paper, and any recorded mineral or inclusion metadata (`spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, `mineral_size`)
+- Each value has its reported number and unit, method, and laboratory; each analysis has its sample (including `sample_comment`, `tephra`, `volcano`, and `volcano_number` on `petdb`), paper (with `bibcode` when no DOI is recorded), and any recorded mineral or inclusion metadata (`spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, `mineral_size`)
 - An analysis that a later paper reprinted is listed under both papers
 - Set `include_method_notes: true` to look up each value’s `method_note_id` in the current page’s `method_notes`
 
@@ -124,7 +125,7 @@ A measurement must match the selected laboratory and method together. Values mea
 ### `rockchem_get_samples` <sub>tool</sub>
 
 - `samples` takes up to 50 names or IDs; the first 5 are read and the rest come back in `deferred`
-- Returns names, classifications, location, identifiers, and one line per measured variable with its count, median, and range; 40 lines per sample by default, 500 at most, paged by `offset`
+- Returns names, classifications, location, identifiers, tephra and source volcano metadata on `petdb`, and one line per measured variable with its count, median, and range; 40 lines per sample by default, 500 at most, paged by `offset`
 - A name that several samples share returns up to 10 `candidates` to choose from by ID
 - Whole names and recorded aliases take priority. `Dar al Gani 67` finds `DaG 067`. PetDB also checks spaces in place of hyphens and vice versa.
 
@@ -174,7 +175,7 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 PetDB- and Astromat-specific:
 
-- Units are converted to match across papers: elements to ppm, other mass fractions to wt%. Values in a unit that can't be converted are kept apart, as recorded
+- Units are converted to match across papers: elements (and bare elements or nuclides in isotope groups) to ppm, other mass fractions to wt%. Non-mass-fraction codes in isotope groups (anomalies, deltas, ratios) and units that can't be converted are kept apart, as recorded
 - Large sets: statistics and tables read up to `max_analyses` (10,000 by default, 20,000 at most), and one call has time for 6,000 or more from `petdb`
 - Past that, `petdb` answers from a sample of the matches, with `scan.status: "sampled"` and a `standard_error`. `astromat` fails as `too_broad`, because its first matches are not a fair sample
 - Requests to each database go out one a second, shared by every caller of the server, and a call has 50 seconds. One call with several variables beats several calls
@@ -185,7 +186,7 @@ Agent-friendly output:
 
 - Completeness is stated: `scan.status` (`complete`, `sampled`, or `empty`), `total_is_exact`, and `notices` that name what was defaulted, sampled, or left out
 - Statistics count a reprinted analysis once. `n_zero` counts zeros that may mean "not detected", and notices flag likely unit errors, calculated values, and recorded averages
-- `rockchem_summarize_values` and `rockchem_build_sample_table` report approximate counts for other iron forms in `iron_forms`. An empty list means none were found. A notice explains when the count was unavailable. The tools keep Fe, FeTOT, FeO, FeOT, Fe2O3 and Fe2O3T separate.
+- `rockchem_summarize_values` and `rockchem_build_sample_table` report approximate counts for other recorded forms under the same filters: `iron_forms` for iron (`Fe`, `FeTOT`, `FeO`, `FeOT`, `Fe2O3`, `Fe2O3T`) and `other_forms` for oxide/element pairs (`Ni`/`NiO`, `Cr`/`Cr2O3`) and `E_`/`MU_` isotope anomalies. An empty list means none were found; a notice explains when the count was unavailable. All forms stay separate.
 - A place, rock type, or variable that matches no name fails with the nearest names on record. An empty result names the filter to remove, or says that only the variables are missing, where that can be counted
 
 ## Getting started

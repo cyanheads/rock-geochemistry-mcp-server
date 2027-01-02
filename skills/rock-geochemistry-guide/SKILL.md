@@ -4,7 +4,7 @@ description: Turn published rock, mineral, and meteorite analyses into numbers t
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.3"
+  version: "1.4"
 ---
 
 ## Scope
@@ -20,7 +20,7 @@ Not here: unpublished data, soils of Earth, detection limits, and any interpreta
 | Name of a place, rock type, mineral, variable, author, laboratory, or method | rockchem_list_terms. A returned path such as `SPREADING_CENTER > GAKKEL RIDGE` is accepted as written, and settles a name that several kinds of place share. `methods` is listed on `petdb`; on `astromat`, pass method codes or names such as `EMP` or `TIMS` directly | the filter of the same name on every tool |
 | Variable (`MgO`, `Nd143_Nd144`, `Nd143_Nd144(I)`) | rockchem_list_terms with field variables, under the filters of the question | `variables` |
 | Sample ID | rockchem_search_samples, the candidates of rockchem_get_samples, or `sample_id` in a table | `samples`. Prefer it to a name: nine PetDB samples are called `13-2` |
-| Citation number, DOI | rockchem_search_publications, or any citation in a result | `publication`. Many papers have no DOI on record, and the number always works |
+| Citation number, DOI | rockchem_search_publications, or any citation in a result | `publication`, with the database it came from (citation numbers belong to one database). Many papers have no DOI on record (`bibcode` is returned where available), and the citation number always works |
 | `canvas_id` and table names | rockchem_build_sample_table | rockchem_dataframe_describe, rockchem_dataframe_query |
 
 ## Gates
@@ -29,6 +29,7 @@ Not here: unpublished data, soils of Earth, detection limits, and any interpreta
 
 - **Same material.** Glass is a quenched melt. A whole rock can hold crystals that settled into it, so it runs higher in MgO and Ni, or in Al2O3 and Sr. Compare glass with glass, or give both with `group_by` material.
 - **Same iron.** `FeO`, `FeOT`, `Fe2O3`, and `Fe2O3T` are different quantities, and papers differ in which one they fill. An electron microprobe (`EMP` in `methods`) can't tell the two states of iron apart, so its `FeO` is total iron as FeO. Choose one convention and name it. When a table has a gap for FeO, check `iron_forms` in either the table or summary for other forms measured under the same filters. If the counts were unavailable, leave the question open. To restrict a query to one technique, pass `methods` (on `astromat`, combine it with another narrowing filter).
+- **Other recorded forms.** Elements and their oxides (`Ni` and `NiO`, `Cr` and `Cr2O3`, `K` and `K2O`) and `E_`/`MU_` isotope anomalies (`E_Ni60` and `MU_Ni60`) are separate variables. Check `other_forms` in `rockchem_summarize_values` and `rockchem_build_sample_table` for unrequested counterparts under the same filters, and never convert or add them silently.
 - **Same grain.** For minerals, `per` sample takes a median over grains that never sat together, and a cross-plot of those medians shows no real crystal. Use `per` analysis for anything that pairs two elements of one mineral.
 - **Same evolution.** Lavas with less MgO have more of every element that crystals leave behind. Compare TiO2, Na2O, or trace elements within a narrow band of MgO or SiO2.
 - **Same ratio.** Isotope ratios are listed as measured and as corrected to an age (`(I)` or `(T)` at the end of the name). Never put both in one column.
@@ -80,12 +81,13 @@ Once these checks pass, report that the compilation has no match for those filte
 
 rockchem_build_sample_table stages two tables and returns their names with a `canvas_id`. Call rockchem_dataframe_describe with it for the columns, then rockchem_dataframe_query with one read-only SELECT. Pass the same `canvas_id` to the next build to stage it beside the first. A canvas expires after 24 hours of inactivity or seven days in total by default. It may be reclaimed sooner. After `canvas_not_found`, build the table again. Query up to 500 columns. When `truncated` is true, page with a stable `ORDER BY`, `LIMIT`, and `OFFSET`. Where a deployment has no canvas, page the rows instead.
 
-One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each. Check `method_note` for preparation details. Equal repeats can contribute several notes to one row. Both `analyses_…` and `measurements_…` also carry `spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, and `mineral_size` where recorded, for separating rehomogenized inclusions, rims from cores, or phenocrysts from groundmass. In `measurements_…`, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
+One row per sample (or per analysis) is in `samples_…` (or `analyses_…`), with a column for each variable. One row per value is in `measurements_…`, with the unit, method, laboratory, and paper of each (`bibcode` is populated on `analyses_…` and `measurements_…` when `doi` is absent). On `petdb`, all three staged tables also carry `sample_comment`, `tephra`, `volcano`, and `volcano_number` where recorded. Check `method_note` for preparation details. Equal repeats can contribute several notes to one row. Both `analyses_…` and `measurements_…` also carry `spot`, `heated`, `temperature`, `grain`, `rim_core`, `inclusion_size`, and `mineral_size` where recorded, for separating rehomogenized inclusions, rims from cores, or phenocrysts from groundmass. In `measurements_…`, `value IS NOT NULL AND repeats_analysis IS NULL` gives the values that the statistics use.
 
 | To get | Write |
 |:-------|:------|
 | A ratio, one per sample | `median(Sr / nullif(Y, 0))`, only over rows that have both |
 | Rocks of comparable silica | `WHERE SiO2 BETWEEN 55 AND 70` |
+| PetDB tephra from one volcano | `WHERE volcano = 'ALUTO'` |
 | Values without zeros | `median(Ni) FILTER (WHERE Ni > 0)`, with the count of zeros beside it |
 | Each paper counted once | on `measurements_…`: `SELECT median(m) FROM (SELECT median(value) AS m FROM measurements_… WHERE variable = 'MgO' AND value IS NOT NULL AND repeats_analysis IS NULL GROUP BY citation_number)` |
 | One variable without a suspect unit | `SELECT median(m) FROM (SELECT median(value) AS m FROM measurements_… WHERE variable = 'K2O' AND reported_unit IS DISTINCT FROM 'ppm' AND value IS NOT NULL AND repeats_analysis IS NULL GROUP BY sample_key)` |
@@ -98,4 +100,4 @@ The names of some columns differ from their variables: `As` becomes `As__TE`, be
 
 Cite the database, access date, filters and source papers. `citation` lists up to 25 papers. Use the database and citation number to look up a specific reference.
 
-Publication search finds candidates under the filters it supports. To identify the papers behind analysis records, follow `next_cursor` in rockchem_search_analyses and collect each analysis’s publication, including reprints. For counted values, use rockchem_summarize_values with `group_by: "publication"` and follow `next_offset`. On a canvas, select distinct `citation_number`, `publication` and `doi` from the measurements table where `value IS NOT NULL AND repeats_analysis IS NULL`. Both routes cover only the selected variables and scanned records. A table with `require_all` may narrow them further. For a name or location listing without analysis records, pass the sample IDs as `samples` and keep the database, material and other filters.
+Publication search finds candidates under the filters it supports. To identify the papers behind analysis records, follow `next_cursor` in rockchem_search_analyses and collect each analysis’s publication, including reprints. For counted values, use rockchem_summarize_values with `group_by: "publication"` and follow `next_offset`. On a canvas, select distinct `citation_number`, `publication`, `doi`, and `bibcode` from the measurements table where `value IS NOT NULL AND repeats_analysis IS NULL`. Both routes cover only the selected variables and scanned records. A table with `require_all` may narrow them further. For a name or location listing without analysis records, pass the sample IDs as `samples` and keep the database, material and other filters.
