@@ -1722,6 +1722,323 @@ describe('methods field and filter (#9)', () => {
   });
 });
 
+describe('HTML character references in listed terms and filter resolution (#42)', () => {
+  it('decodes delĽangelo, L. N. on both surfaces across decoded, unaccented, and raw queries', async () => {
+    for (const queryText of ['angelo', 'dellangelo', 'del\u013dangelo', 'del&#317;angelo']) {
+      const { data, text } = await list({ field: 'authors', query: queryText });
+      expect(data.terms).toEqual([{ approx_values: 62, term: 'del\u013dangelo, L. N.' }]);
+      expect(tablesOf(text)[0]?.map(({ term }) => term)).toEqual(['del\u013dangelo, L. N.']);
+      const [, resultsSection = ''] = text.split('**Names:**');
+      expect(resultsSection).not.toContain('&#317;');
+    }
+  });
+
+  it('decodes nested paths on both surfaces while keeping literal angle brackets, bare &, and LaTeX intact', async () => {
+    useDatabase((field) => {
+      if (field === 'geoFeatures') {
+        return json({
+          status: 'success',
+          data: [
+            {
+              name: 'ARC &AMP; BACKARC',
+              docCount: 25,
+              subValues: [{ name: 'DEPTH &GT;2000M', docCount: 15 }],
+            },
+          ],
+        });
+      }
+      if (field === 'laboratories') {
+        return vocabulary(['TEXAS A&M UNIVERSITY', 40], ['LAB &LT;TEST&GT;', 12]);
+      }
+      if (field === 'authors') {
+        return vocabulary(['borgstr{o}m, L. H.', 30], ['del&#317;angelo, L. N.', 62]);
+      }
+      return;
+    });
+
+    const features = await list({ field: 'features', query: '2000m' });
+    expect(features.data.terms).toEqual([
+      {
+        approx_values: 15,
+        path: 'ARC & BACKARC > DEPTH >2000M',
+        term: 'DEPTH >2000M',
+      },
+    ]);
+    expect(tablesOf(features.text)[0]?.[0]).toMatchObject({
+      path: 'ARC & BACKARC > DEPTH >2000M',
+      term: 'DEPTH >2000M',
+    });
+
+    // Offset past end on entity-bearing list emits pastTheEnd notice cleanly.
+    const pastEnd = await list({ field: 'features', query: '2000m', offset: 5 });
+    expect(pastEnd.data.terms).toEqual([]);
+    expect(pastEnd.data.total).toBe(1);
+    expect(pastEnd.notices).toContain('offset 5 is past the last of 1 rows. Use a smaller offset.');
+
+    // Bare &, LaTeX braces, and literal < / > stay untouched.
+    const labs = await list({ field: 'laboratories' });
+    expect(labs.data.terms.map(({ term }) => term)).toEqual(['TEXAS A&M UNIVERSITY', 'LAB <TEST>']);
+    const authors = await list({ field: 'authors' });
+    expect(authors.data.terms.map(({ term }) => term)).toEqual([
+      'del\u013dangelo, L. N.',
+      'borgstr{o}m, L. H.',
+    ]);
+
+    const astromatTaxons = await list({
+      database: 'astromat',
+      field: 'sample_types',
+      query: '<1 MM',
+    });
+    expect(astromatTaxons.data.terms.map(({ path }) => path)).toContain('LUNAR > Soil > <1 MM');
+    expect(astromatTaxons.data.terms.map(({ term }) => term)).toContain('<1 MM');
+  });
+
+  it('emits decoded terms in resolved and error candidates on both surfaces', async () => {
+    useDatabase((field) => {
+      if (field === 'geoFeatures') {
+        return json({
+          status: 'success',
+          data: [
+            {
+              name: 'ARC &AMP; BACKARC',
+              docCount: 25,
+              subValues: [
+                { name: 'RIDGE &LT;10KM', docCount: 15 },
+                { name: 'RIDGE &GT;10KM', docCount: 10 },
+              ],
+            },
+          ],
+        });
+      }
+      return;
+    });
+
+    const failure = await fail({ field: 'variables', features: ['ridge'] });
+    expectFailure(failure, {
+      code: ValidationError,
+      hint: RECOVERY.ambiguous_term,
+      reason: 'ambiguous_term',
+    });
+    expect(failure.data?.candidates).toEqual([
+      { approx_values: 15, path: 'ARC & BACKARC > RIDGE <10KM', term: 'RIDGE <10KM' },
+      { approx_values: 10, path: 'ARC & BACKARC > RIDGE >10KM', term: 'RIDGE >10KM' },
+    ]);
+    expect(failure.text).toContain('ARC & BACKARC > RIDGE <10KM');
+    expect(failure.text).not.toContain('&LT;');
+
+    const resolved = await list({
+      field: 'variables',
+      features: ['ARC & BACKARC > RIDGE <10KM'],
+    });
+    expect(resolved.data.resolved?.filters).toEqual([
+      {
+        filter: 'features',
+        input: 'ARC & BACKARC > RIDGE <10KM',
+        terms: ['ARC & BACKARC > RIDGE <10KM'],
+      },
+    ]);
+    expect(resolved.text).toContain('ARC & BACKARC > RIDGE <10KM');
+    expect(resolved.text).not.toContain('&LT;');
+  });
+});
+
+describe('unknown citation number and database-aware publication recovery (#37 and #38)', () => {
+  const PETDB_PUB_HINT =
+    'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+  const ASTROMAT_PUB_HINT =
+    "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.";
+
+  it.each(['999999', 'citation 999999', '0999999', '#999999'])(
+    'probes /search/results on empty vocabulary list and throws unknown_term preserving %j',
+    async (publication) => {
+      useDatabase((field, filters) => {
+        if (field === 'variables' && filters.citation) return vocabulary();
+        if (field === 'results') return json(recordedText('petdb-search-empty'));
+        return;
+      });
+      const failure = await fail({ field: 'variables', publication });
+      expectFailure(failure, {
+        code: NotFound,
+        hint: PETDB_PUB_HINT,
+        reason: 'unknown_term',
+      });
+      expect(failure.data).toMatchObject({ field: 'publication', input: publication });
+      expect(sentTo(network)).toEqual([
+        ['/vocabularies/variables', { citation: 'citationNum::[999999]' }],
+        ['/search/results', { citation: 'citationNum::[999999]' }],
+      ]);
+      const probe = network.requests.find(({ url }) => url.pathname === '/v5/search/results');
+      expect(probe?.parameters.size).toBe('1');
+      expect(sentTo(network).some(([route]) => route === '/citations')).toBe(false);
+    },
+  );
+
+  it('throws database-aware unknown_term on Astromat and keeps empty for Astromat 2764 expeditions and PetDB 1307 inclusion', async () => {
+    useDatabase((field, filters) => {
+      if (field === 'variables' && filters.citation) return vocabulary();
+      if (field === 'expeditions' && filters.citation) return vocabulary();
+      if (field === 'results') {
+        if (filters.citation === 'citationNum::[2764]') {
+          return json(recordedText('astromat-search-citation-2764'));
+        }
+        if (filters.citation === 'citationNum::[1307]') {
+          return json(recordedText('petdb-search-citation-1307'));
+        }
+        return json(recordedText('astromat-search-empty'));
+      }
+      return;
+    });
+
+    const missing = await fail({
+      database: 'astromat',
+      field: 'variables',
+      publication: '999999',
+    });
+    expectFailure(missing, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+
+    // Astromat 2764 is absent from /citations and has sampleExpedition: null, so field: expeditions
+    // is empty even with publication as the sole filter — probe confirms it exists.
+    const astro2764 = await list({
+      database: 'astromat',
+      field: 'expeditions',
+      publication: '2764',
+    });
+    expect(astro2764.data).toMatchObject({ terms: [], total: 0 });
+    expect(astro2764.notices).toEqual([NO_DATA]);
+    expect(astro2764.seen).toContain(NO_DATA);
+
+    const petdb1307 = await list({
+      database: 'petdb',
+      field: 'variables',
+      material: 'inclusion',
+      publication: '1307',
+    });
+    expect(petdb1307.data).toMatchObject({ terms: [], total: 0 });
+    expect(petdb1307.notices).toEqual([NO_DATA]);
+  });
+
+  it('rejects unknown citation before loading /citations on field: methods with query', async () => {
+    useDatabase((field, filters) => {
+      if (field === 'methods' && filters.citation) return vocabulary();
+      if (field === 'results') return json(recordedText('petdb-search-empty'));
+      return;
+    });
+    const failure = await fail({ field: 'methods', query: 'EMP', publication: '999999' });
+    expectFailure(failure, {
+      code: NotFound,
+      hint: PETDB_PUB_HINT,
+      reason: 'unknown_term',
+    });
+    expect(sentTo(network).some(([route]) => route === '/citations')).toBe(false);
+  });
+
+  it('makes zero citation probes for field: databases, non-empty listed (query miss / placeholders / offset past end), discarded entries, DOI, or cached index', async () => {
+    // 1. field: databases ignores publication completely (0 /search/results probes).
+    const dbs = await list({ field: 'databases', publication: '999999' });
+    expect(dbs.data.databases).toHaveLength(2);
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+
+    // 2. listed.length > 0 with query miss, placeholder-only list, and offset past end.
+    useDatabase((field, filters) => {
+      if (field === 'laboratories' && filters.citation) return vocabulary(['UNKNOWN', 5]);
+      if (field === 'variables' && filters.citation) {
+        return json({
+          status: 'success',
+          data: [{ name: 'MAJ', docCount: 12, subValues: [{ name: 'SiO2', docCount: 12 }] }],
+        });
+      }
+      return;
+    });
+    const queryMiss = await list({ field: 'variables', publication: '999999', query: 'zzqx' });
+    expect(queryMiss.data).toMatchObject({ terms: [], total: 0 });
+    const placeholderOnly = await list({ field: 'laboratories', publication: '999999' });
+    expect(placeholderOnly.data).toMatchObject({ terms: [], total: 0 });
+    const pastEnd = await list({ field: 'variables', publication: '999999', offset: 10 });
+    expect(pastEnd.data).toMatchObject({ terms: [], total: 1 });
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+
+    // 3. call.discarded.size > 0 skips probe.
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useDatabase((field, filters) => {
+      if (field === 'variables' && filters.citation) {
+        return json({ status: 'success', data: [null] });
+      }
+      return;
+    });
+    const discarded = await list({ field: 'variables', publication: '999999' });
+    expect(discarded.data).toMatchObject({ terms: [], total: 0 });
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+
+    // 4. DOI-resolved empty list makes 0 probes and warms index so cached 6 makes 0 probes too.
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useDatabase((field, filters) => {
+      if (field === 'variables' && filters.citation) return vocabulary();
+      return;
+    });
+    const byDoi = await list({ field: 'variables', publication: '10.1029/JB086iB10p09469' });
+    expect(byDoi.data).toMatchObject({ terms: [], total: 0 });
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+
+    const cached = await list({ field: 'variables', publication: '6' });
+    expect(cached.data).toMatchObject({ terms: [], total: 0 });
+    expect(cached.notices).toEqual([NO_DATA]);
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+  });
+
+  it('degrades to empty result plus citationUnchecked notice on transient probe failure on both surfaces', async () => {
+    useDatabase((field, filters) => {
+      if (field === 'variables' && filters.citation) return vocabulary();
+      if (field === 'results') return status(503);
+      return;
+    });
+    const { data, notices, seen } = await list({ field: 'variables', publication: '999999' });
+    const unchecked =
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.';
+    expect(data).toMatchObject({ terms: [], total: 0 });
+    expect(notices).toEqual([NO_DATA, unchecked]);
+    expect(seen).toContain(unchecked);
+  });
+
+  it('rethrows caller cancellation during citation probe', async () => {
+    const signals: AbortSignal[] = [];
+    useDatabase((field, filters) => {
+      if (field === 'variables' && filters.citation) return vocabulary();
+      if (field === 'results') return holds(signals);
+      return;
+    });
+    const failure = await fail({ field: 'variables', publication: '999999' }, leavesAfter(1_500));
+    expect(failure.code).toBe(RequestCancelled);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('gives database-aware unknown_term recovery for unknown DOIs on both databases', async () => {
+    const petdbDoi = await fail({ field: 'variables', publication: '10.1126/sciadv.adi7048' });
+    expectFailure(petdbDoi, {
+      code: NotFound,
+      hint: PETDB_PUB_HINT,
+      reason: 'unknown_term',
+    });
+
+    const astromatDoi = await fail({
+      database: 'astromat',
+      field: 'variables',
+      publication: '10.1038/nature01704',
+    });
+    expectFailure(astromatDoi, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+  });
+});
+
 it('is declared as the design says', () => {
   expect(listTerms.annotations).toEqual({
     readOnlyHint: true,

@@ -7,10 +7,21 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { describe, expect, it } from 'vitest';
-import { explainEmpty } from '@/mcp-server/tools/shared/empty-result.js';
-import { tooManyAuthorCitations, unsupportedFilter, upstreamBusy } from '@/services/errors.js';
+import {
+  explainEmpty,
+  isPublicationOnlySearch,
+  verifyCitation,
+} from '@/mcp-server/tools/shared/empty-result.js';
+import {
+  tooManyAuthorCitations,
+  unsupportedFilter,
+  upstreamBusy,
+  upstreamUnavailable,
+} from '@/services/errors.js';
 import { activeFilters } from '@/services/resolved-query.js';
 import type {
+  Call,
+  DatabaseId,
   DatabaseSource,
   FilterName,
   ResolvedQuery,
@@ -37,16 +48,20 @@ const TRACE = recordedGroup('TE');
 const RARE_EARTH = recordedGroup('REE');
 
 /** A database that only counts, and remembers under which filters it was asked to. */
-function counting(answer: (left: readonly FilterName[]) => readonly Term[]): {
+function counting(answer: (left: readonly FilterName[], call: Call) => readonly Term[]): {
   readonly asked: FilterName[][];
+  readonly calls: Call[];
   readonly source: DatabaseSource;
 } {
   const asked: FilterName[][] = [];
+  const calls: Call[] = [];
   const unused = () => Promise.reject(new Error('Only counts are needed here.'));
   return {
     asked,
+    calls,
     source: {
       id: 'petdb',
+      hasCitation: unused,
       methodNotes: unused,
       page: unused,
       publications: unused,
@@ -56,11 +71,12 @@ function counting(answer: (left: readonly FilterName[]) => readonly Term[]): {
       samples: unused,
       scan: unused,
       status: unused,
-      async terms(field, scope) {
+      async terms(field, scope, call) {
         if (field !== 'variables' || !scope) throw new Error('The variables are what is counted.');
         const left = activeFilters(scope);
         asked.push(left);
-        return answer(left);
+        calls.push(call);
+        return answer(left, call);
       },
       unsupportedFilters: [],
     },
@@ -371,6 +387,7 @@ it('recomputes author citations when omitting years or publication and drops the
   const unused = () => Promise.reject(new Error('Only counts are needed here.'));
   const source: DatabaseSource = {
     id: 'petdb',
+    hasCitation: unused,
     methodNotes: unused,
     page: unused,
     publications: unused,
@@ -416,4 +433,195 @@ it('ends with the call when the caller goes away', async () => {
   await expect(
     explainEmpty(source, THREE_NAMES, NOTHING_READ, makeCall({ signal: caller.signal })),
   ).rejects.toBe(failure);
+});
+
+it('routes explainEmpty vocabulary count probes as optional calls', async () => {
+  const { calls, source } = counting(() => MAJOR);
+  await expect(explainEmpty(source, THREE_NAMES, NOTHING_READ, makeCall())).resolves.toBe(
+    blaming('sample_types'),
+  );
+  expect(calls.length).toBeGreaterThan(0);
+  expect(calls.every((call) => call.optional === true)).toBe(true);
+});
+
+describe('isPublicationOnlySearch (#37)', () => {
+  const base = query({
+    material: { kind: 'any', given: [], nodes: [] },
+    publications: [{ citationNumber: 999_999, input: '999999' }],
+  });
+
+  it('is true only for a single unchecked citation number with no other filters', () => {
+    expect(isPublicationOnlySearch(base)).toBe(true);
+  });
+
+  it.each<[string, Partial<ResolvedQuery>]>([
+    ['no publications', { publications: [] }],
+    [
+      'DOI-resolved publication',
+      { publications: [{ citationNumber: 5072, doi: '10.1/x', input: '10.1/x' }] },
+    ],
+    [
+      'multiple publications',
+      {
+        publications: [
+          { citationNumber: 1, input: '1' },
+          { citationNumber: 2, input: '2' },
+        ],
+      },
+    ],
+    [
+      'non-any material',
+      { material: { kind: 'rock', given: [], nodes: [node(['rock'], { isBranch: true })] } },
+    ],
+    ['variables', { variables: [variable('MgO')] }],
+    ['terms', { terms: { features: [term('Iceland', ['COUNTRY', 'ICELAND'])] } }],
+    ['samples', { samples: [{ id: 's1', input: 's1', names: [] }] }],
+    ['area', { area: { kind: 'bbox', west: -25, south: 63, east: -13, north: 67 } }],
+    ['years', { years: { from: 2_000 } }],
+    ['sampleName', { sampleName: 'Allende' }],
+    ['authorCitations', { authorCitations: [{ citationNumber: 999_999 }] }],
+  ])('is false when %s is present', (_label, overrides) => {
+    expect(isPublicationOnlySearch({ ...base, ...overrides })).toBe(false);
+  });
+});
+
+describe('verifyCitation (#37)', () => {
+  function probing(
+    database: DatabaseId,
+    answer: (citationNumber: number, call: Call) => boolean | Promise<boolean>,
+  ) {
+    const probed: { readonly call: Call; readonly citationNumber: number }[] = [];
+    const unused = () => Promise.reject(new Error('Only hasCitation is expected here.'));
+    const source: DatabaseSource = {
+      id: database,
+      async hasCitation(citationNumber, call) {
+        probed.push({ call, citationNumber });
+        return answer(citationNumber, call);
+      },
+      methodNotes: unused,
+      page: unused,
+      publications: unused,
+      requireTermField() {},
+      resolve: unused,
+      sample: unused,
+      samples: unused,
+      scan: unused,
+      status: unused,
+      terms: unused,
+      unsupportedFilters: [],
+    };
+    return { probed, source };
+  }
+
+  it('does nothing with 0 probes when publication is absent, DOI-resolved, or multiple', async () => {
+    const { probed, source } = probing('petdb', () => false);
+    const cases: ResolvedQuery[] = [
+      query({ publications: [] }),
+      query({ publications: [{ citationNumber: 5072, doi: '10.1029/x', input: '10.1029/x' }] }),
+      query({
+        publications: [
+          { citationNumber: 362, input: '362' },
+          { citationNumber: 501, input: '501' },
+        ],
+      }),
+    ];
+    for (const scope of cases) {
+      await expect(verifyCitation(source, scope, makeCall())).resolves.toBeUndefined();
+    }
+    expect(probed).toEqual([]);
+  });
+
+  it.each([
+    [
+      'petdb',
+      'citation 999999',
+      'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
+    ],
+    [
+      'astromat',
+      '#999999',
+      "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.",
+    ],
+  ] as const)(
+    'throws unknown_term with 0 probes when alreadyProbedAlone is true on %s',
+    async (database, input, hint) => {
+      const { probed, source } = probing(database, () => true);
+      const scope = query({
+        database,
+        material: { kind: 'any', given: [], nodes: [] },
+        publications: [{ citationNumber: 999_999, input }],
+      });
+      await expect(
+        verifyCitation(source, scope, makeCall(), { alreadyProbedAlone: true }),
+      ).rejects.toMatchObject({
+        code: JsonRpcErrorCode.NotFound,
+        data: { reason: 'unknown_term', field: 'publication', input, recovery: { hint } },
+      });
+      expect(probed).toEqual([]);
+    },
+  );
+
+  it('returns undefined when hasCitation is true and throws unknown_term when false, running as required work', async () => {
+    const { probed, source } = probing('petdb', (n) => n === 1307);
+    const exists = query({ publications: [{ citationNumber: 1307, input: '01307' }] });
+    await expect(verifyCitation(source, exists, makeCall())).resolves.toBeUndefined();
+
+    const missing = query({ publications: [{ citationNumber: 999_999, input: '0999999' }] });
+    await expect(verifyCitation(source, missing, makeCall())).rejects.toMatchObject({
+      code: JsonRpcErrorCode.NotFound,
+      data: {
+        reason: 'unknown_term',
+        field: 'publication',
+        input: '0999999',
+        recovery: {
+          hint: expect.stringContaining('database astromat'),
+        },
+      },
+    });
+    expect(probed.map(({ citationNumber }) => citationNumber)).toEqual([1307, 999_999]);
+    expect(probed.every(({ call }) => call.optional === undefined)).toBe(true);
+  });
+
+  it.each([
+    [
+      'upstream_busy',
+      upstreamBusy({ cause: new Error('429'), database: 'petdb', retryAfterSeconds: 5 }),
+    ],
+    ['upstream_unavailable', upstreamUnavailable({ cause: new Error('503'), database: 'petdb' })],
+    ['Timeout', new McpError(JsonRpcErrorCode.Timeout, 'The call ran out of time.')],
+    ['HTTP 400', new McpError(JsonRpcErrorCode.ValidationError, 'Status: 400', { status: 400 })],
+    ['HTTP 403', new McpError(JsonRpcErrorCode.Forbidden, 'Status: 403', { status: 403 })],
+    ['HTTP 404', new McpError(JsonRpcErrorCode.NotFound, 'Status: 404', { status: 404 })],
+    ['HTTP 422', new McpError(JsonRpcErrorCode.ValidationError, 'Status: 422', { status: 422 })],
+  ])('returns citationUnchecked notice on %s without throwing', async (_label, failure) => {
+    const { source } = probing('petdb', () => Promise.reject(failure));
+    for (const input of ['999999', '0999999', '#999999', 'citation 999999']) {
+      const scope = query({ publications: [{ citationNumber: 999_999, input }] });
+      await expect(verifyCitation(source, scope, makeCall())).resolves.toBe(
+        'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.',
+      );
+    }
+  });
+
+  it('rethrows caller cancellation and non-availability errors untouched', async () => {
+    const caller = new AbortController();
+    const cancelled = new McpError(JsonRpcErrorCode.Timeout, 'Aborted.');
+    const { source: abortSource } = probing('petdb', () => {
+      caller.abort();
+      return Promise.reject(cancelled);
+    });
+    const scope = query({ publications: [{ citationNumber: 999_999, input: '999999' }] });
+    await expect(
+      verifyCitation(abortSource, scope, makeCall({ signal: caller.signal })),
+    ).rejects.toBe(cancelled);
+
+    for (const failure of [
+      new TypeError('broken'),
+      new McpError(JsonRpcErrorCode.InternalError, 'Bug.'),
+      new McpError(JsonRpcErrorCode.ValidationError, 'Bad.'),
+    ]) {
+      const { source } = probing('petdb', () => Promise.reject(failure));
+      await expect(verifyCitation(source, scope, makeCall())).rejects.toBe(failure);
+    }
+  });
 });

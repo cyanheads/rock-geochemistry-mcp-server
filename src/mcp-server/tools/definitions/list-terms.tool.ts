@@ -26,6 +26,7 @@ import { namesMeant, otherSettings } from '../../../services/vocabulary/term-ali
 import { expandVariableAlias } from '../../../services/vocabulary/variable-aliases.js';
 import { wordTest } from '../../../services/vocabulary/word-test.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
+import { verifyCitation } from '../shared/empty-result.js';
 import {
   areaCountNotices,
   filterAliases,
@@ -402,6 +403,10 @@ export const listTerms = tool('rockchem_list_terms', {
     const unused = activeFilters(given).filter((filter) => own.includes(filter));
     const isScoped = activeFilters(query).length > 0;
     const listed = await source.terms(field, isScoped ? query : undefined, call);
+    const citationNotice =
+      listed.length === 0 && call.discarded.size === 0
+        ? await verifyCitation(source, query, call)
+        : undefined;
     const unnamed = UNNAMED.get(field);
     const isNamed = ({ term }: Term) =>
       unnamed === undefined || withoutPlaceholder(term) !== undefined;
@@ -439,6 +444,7 @@ export const listTerms = tool('rockchem_list_terms', {
         ? [notices.methodCodesUnavailable]
         : []),
       ...(call.discarded.size === 0 && listed.length === 0 ? [emptyTexts.noTermsForFilters] : []),
+      ...(citationNotice === undefined ? [] : [citationNotice]),
       ...(call.discarded.size === 0 &&
       listed.length > 0 &&
       found.length === 0 &&

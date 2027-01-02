@@ -128,6 +128,15 @@ describe('a clash', () => {
     expect(names(each([variable('Name', 'VO')]), FIXED.sample)).toEqual(['Name__VO']);
     // It is no clash in a table without that column.
     expect(names(each([variable('YEAR', 'AGE')]), FIXED.sample)).toEqual(['YEAR']);
+    // Issue #40 and #41 fixed columns are reserved automatically.
+    expect(names(each([variable('BIBCODE', 'TE')]), FIXED.analysis)).toEqual(['BIBCODE__TE']);
+    expect(names(each([variable('BIBCODE', 'TE')]), FIXED.sample)).toEqual(['BIBCODE']);
+    for (const fixedName of ['SAMPLE_COMMENT', 'TEPHRA', 'VOLCANO', 'VOLCANO_NUMBER']) {
+      expect(names(each([variable(fixedName, 'TE')]), FIXED.sample)).toEqual([`${fixedName}__TE`]);
+      expect(names(each([variable(fixedName, 'TE')]), FIXED.analysis)).toEqual([
+        `${fixedName}__TE`,
+      ]);
+    }
   });
 
   it('gives one code in two groups both groups', () => {

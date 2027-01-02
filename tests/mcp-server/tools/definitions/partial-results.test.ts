@@ -35,7 +35,7 @@ const entries = (...data: unknown[]) => json({ status: 'success', data });
 
 it('keeps an exact empty listing and never loads codes for an unqueried method list', async () => {
   const { network } = installNamedSamples();
-  const empty = await succeed(searchSamples, { publication: '1307' });
+  const empty = await succeed(searchSamples, { bbox: { west: -1, south: -1, east: 1, north: 1 } });
   expect(empty.data).toMatchObject({ total: 0, total_is_exact: true });
   const names = await succeed(listTerms, { field: 'methods' });
   expect(names.data).toMatchObject({ total: 101 });

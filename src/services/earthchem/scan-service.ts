@@ -88,7 +88,10 @@ const VALUE_BYTES = 140;
 
 function estimateBytes({ analyses }: ScanResult, key: string): number {
   let bytes = ANALYSIS_BYTES * (analyses.length + 1) + key.length;
-  for (const { measurements } of analyses) {
+  for (const { measurements, sample } of analyses) {
+    if (sample.sampleComment) bytes += 2 * sample.sampleComment.length;
+    if (sample.tephra) bytes += 2 * sample.tephra.length;
+    if (sample.volcano) bytes += 2 * sample.volcano.length;
     bytes += VALUE_BYTES * measurements.length;
     for (const { methodNote } of measurements) {
       if (methodNote) bytes += 2 * methodNote.length;

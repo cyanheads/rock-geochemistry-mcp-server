@@ -117,6 +117,21 @@ describe('notices read as the design words them', () => {
       'Iron is recorded in several forms that are not interchangeable. iron_forms lists the others.',
     ],
     [
+      'otherForms',
+      notices.otherForms,
+      'Other recorded forms of these variables exist under the same filters and are left out of this result. other_forms lists them.',
+    ],
+    [
+      'otherFormsUncounted',
+      notices.otherFormsUncounted,
+      'Other recorded forms of these variables could not be counted under these filters.',
+    ],
+    [
+      'citationUnchecked',
+      notices.citationUnchecked(999_999),
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.',
+    ],
+    [
       'unreadable',
       notices.unreadable(9),
       '9 values could not be read as numbers and are left out.',
@@ -275,9 +290,14 @@ describe('texts of an empty result', () => {
       'No samples match. Try part of the name, remove one filter, or check names with rockchem_list_terms.',
     ],
     [
-      'no paper',
-      emptyTexts.noPublications,
-      'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing.',
+      'no paper on petdb',
+      emptyTexts.noPublications('petdb'),
+      'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing. Papers on lunar samples, meteorites, and asteroids are in database astromat.',
+    ],
+    [
+      'no paper on astromat',
+      emptyTexts.noPublications('astromat'),
+      "No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing. Papers on Earth's rocks are in database petdb.",
     ],
     [
       'no term for a query',

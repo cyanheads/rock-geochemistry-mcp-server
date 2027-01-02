@@ -6,7 +6,7 @@
 
 import { timeout } from '@cyanheads/mcp-ts-core/errors';
 import { remainingMs } from './call.js';
-import { ranOutOfTime } from './errors.js';
+import { isUnavailable, ranOutOfTime } from './errors.js';
 import type { Call, Discarded } from './types.js';
 
 /** Limits of one cache. */
@@ -34,6 +34,12 @@ export interface SharedCache<T> {
    * when a caller that joined a running load has no time left to wait for it.
    */
   get(key: string, call: Call, load: (call: Call) => Promise<T>): Promise<T>;
+
+  /**
+   * Returns the cached value if present and unexpired, without starting a load, refreshing LRU
+   * order, or touching any call's loss set. Removes an expired entry if found.
+   */
+  peek(key: string): T | undefined;
 }
 
 interface Loaded<T> {
@@ -48,6 +54,7 @@ interface Entry<T> extends Loaded<T> {
 
 interface Load<T> {
   readonly controller: AbortController;
+  readonly optional: boolean;
   readonly promise: Promise<Loaded<T>>;
   waiting: number;
 }
@@ -65,13 +72,23 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
     totalWeight -= entry.weight;
   }
 
-  function read(key: string): Entry<T> | undefined {
+  function liveEntry(key: string): Entry<T> | undefined {
     const entry = entries.get(key);
     if (!entry) return;
     if (entry.expiresAt <= Date.now()) {
       remove(key, entry);
       return;
     }
+    return entry;
+  }
+
+  function peek(key: string): T | undefined {
+    return liveEntry(key)?.value;
+  }
+
+  function read(key: string): Entry<T> | undefined {
+    const entry = liveEntry(key);
+    if (!entry) return;
     entries.delete(key);
     entries.set(key, entry);
     return entry;
@@ -102,6 +119,7 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
       ctx: { ...call.ctx, signal: controller.signal },
       deadline: call.deadline,
       discarded,
+      ...(call.optional !== undefined && { optional: call.optional }),
     });
     const loaded = { value, discarded };
     store(key, loaded);
@@ -111,7 +129,7 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
   function start(key: string, call: Call, load: (call: Call) => Promise<T>): Load<T> {
     const controller = new AbortController();
     const promise = run(key, call, controller, load);
-    const started: Load<T> = { controller, promise, waiting: 0 };
+    const started: Load<T> = { controller, optional: call.optional === true, promise, waiting: 0 };
     loads.set(key, started);
     // An abandoned load may have been replaced already, and must not take the newer one with it.
     const settle = () => {
@@ -169,13 +187,21 @@ export function createSharedCache<T>(options: SharedCacheOptions<T>): SharedCach
       for (const loss of loaded.discarded) call.discarded.add(loss);
       return loaded.value;
     } catch (error) {
-      // The load runs on the clock of the caller that started it. One that joined later has time left.
-      if (running && ranOutOfTime(error) && !signal.aborted && remainingMs(call) > 0) {
+      const optionalFailedForRequired =
+        running?.optional === true && call.optional !== true && isUnavailable(error);
+      // The load runs on the clock of the caller that started it, and an optional load may shed
+      // under contention or cooldown. A caller with time left retries on its own terms.
+      if (
+        running &&
+        (ranOutOfTime(error) || optionalFailedForRequired) &&
+        !signal.aborted &&
+        remainingMs(call) > 0
+      ) {
         return get(key, call, load);
       }
       throw error;
     }
   }
 
-  return { get };
+  return { get, peek };
 }

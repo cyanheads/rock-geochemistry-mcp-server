@@ -711,7 +711,7 @@ describe('groups of what the records hold', () => {
 describe('groups that the caller names', () => {
   const BORG_DOI = '10.1016/S0016-7037(99)00130-1';
 
-  beforeEach(() => useDatabase({ analyses: THIRTEEN }));
+  beforeEach(() => useDatabase({ analyses: THIRTEEN, other: holding({}) }));
 
   it('come in the order given, by the names given, and the rest last', async () => {
     const { data, notices } = await summarize({
@@ -914,7 +914,7 @@ describe('groups that the caller names', () => {
 describe('a scan that reads part of the matches', () => {
   it('up to the maximum, says so and gives a standard error', async () => {
     // Made up. 2, 4, 4, and 10 have a mean of 5 and squares of 9, 1, 1, and 25 around it.
-    useDatabase({ analyses: withMgO([2], [4], [4], [10], [500]) });
+    useDatabase({ analyses: withMgO([2], [4], [4], [10], [500]), other: holding({}) });
     const { data, notices, text } = await summarize({ ...MGO, max_analyses: 4 });
     expect(data.scan).toMatchObject([
       {
@@ -935,7 +935,7 @@ describe('a scan that reads part of the matches', () => {
   });
 
   it('has no standard error for a row of one number', async () => {
-    useDatabase({ analyses: withMgO([2], [4]) });
+    useDatabase({ analyses: withMgO([2], [4]), other: holding({}) });
     const { data } = await summarize({ ...MGO, max_analyses: 1 });
     expect(data.scan).toMatchObject([{ status: 'sampled' }]);
     expect(data.statistics[0]).not.toHaveProperty('sd');
@@ -943,7 +943,7 @@ describe('a scan that reads part of the matches', () => {
   });
 
   it('is complete when the maximum is the number of matches', async () => {
-    useDatabase({ analyses: withMgO([2], [4], [4], [10]) });
+    useDatabase({ analyses: withMgO([2], [4], [4], [10]), other: holding({}) });
     const { data, notices } = await summarize({ ...MGO, max_analyses: 4 });
     expect(data.scan).toMatchObject([{ status: 'complete', analyses_read: 4 }]);
     expect(data.scan[0]).not.toHaveProperty('stopped_by');
@@ -951,13 +951,18 @@ describe('a scan that reads part of the matches', () => {
     expect(notices).toEqual([]);
   });
 
-  it.each<[string, NonNullable<FakeDatabaseOptions['search']>]>([
+  it.each<[string, NonNullable<FakeDatabaseOptions['search']>, readonly string[]]>([
     // A call has 50 s, and a page starts only with time left for one half as slow again.
-    ['a first page that leaves no time for the next', (page) => answerAfter(25_000, page)],
-    ['a second page that never comes', (page, index) => (index === 0 ? page : hangs)],
-  ])('ends with what it has at %s', async (_when, search) => {
+    ['a first page that leaves no time for the next', (page) => answerAfter(25_000, page), []],
+    // Waiting on a hanging second page spends the whole 50 s budget, leaving no time to count other_forms.
+    [
+      'a second page that never comes',
+      (page, index) => (index === 0 ? page : hangs),
+      ['Other recorded forms of these variables could not be counted under these filters.'],
+    ],
+  ])('ends with what it has at %s', async (_when, search, extraNotices) => {
     // Made up: 7.00 to 7.99, twenty times each.
-    useDatabase({ analyses: rawRecords(2_001), search });
+    useDatabase({ analyses: rawRecords(2_001), other: holding({}), search });
     const { data, notices } = await summarize(MGO);
     expect(data.scan).toMatchObject([
       { status: 'sampled', stopped_by: 'time', analyses_read: 2_000, matching_approx: 2_001 },
@@ -969,11 +974,12 @@ describe('a scan that reads part of the matches', () => {
     expect(row?.standard_error).toBeCloseTo(Math.sqrt(166.65 / 1_999 / 2_000), 10);
     expect(notices).toEqual([
       'Read 2000 of about 2001 matching analyses. The figures are estimates from that sample; standard_error is given for each row with n above 1.',
+      ...extraNotices,
     ]);
   });
 
   it('serves a maximum above 20,000 as 20,000, and says so', async () => {
-    useDatabase({ analyses: withMgO([7]) });
+    useDatabase({ analyses: withMgO([7]), other: holding({}) });
     const above = await summarize({ ...MGO, max_analyses: 50_000 });
     expect(above.notices).toEqual([
       'max_analyses was 50000, above the maximum, so 20000 was used.',
@@ -1034,6 +1040,7 @@ describe('units', () => {
         valueIn('La', 5, 'ppm', 'REE'),
         valueIn('La', 7, 'ppm', 'REE'),
       ]),
+      other: holding({}),
     });
     const { data, notices, text } = await summarize({ ...MGO, variables: ['La'] });
     expect(data.statistics.map(({ median, n, unit }) => [unit, n, median])).toEqual([
@@ -1189,10 +1196,11 @@ describe('iron', () => {
     }
   });
 
-  it('is not counted for another variable', async () => {
+  it('is not counted for a non-pairable variable', async () => {
     useDatabase({ analyses: THIRTEEN, other: holding(HELD) });
-    const { data, notices, text } = await summarize(MGO);
+    const { data, notices, text } = await summarize({ ...MGO, variables: ['Sr87_Sr86'] });
     expect(data).not.toHaveProperty('iron_forms');
+    expect(data).not.toHaveProperty('other_forms');
     for (const notice of notices) expect(notice).not.toContain('Iron');
     expect(text.toLowerCase()).not.toContain('iron');
     expect(counts()).toEqual([]);
@@ -1258,9 +1266,9 @@ describe('iron', () => {
 });
 
 describe('notices', () => {
-  /** The notices of a call. */
+  /** The notices of a call, with no extra forms in the scoped vocabulary unless the test asks for them. */
   async function said(input: Arguments, analyses: readonly unknown[]) {
-    useDatabase({ analyses });
+    useDatabase({ analyses, other: holding({}) });
     return (await summarize(input)).notices;
   }
 
@@ -1459,7 +1467,7 @@ describe('notices', () => {
       if (index === 2) return { variables: 'none' };
       return index === 3 ? { batchId: null } : {};
     });
-    useDatabase({ analyses });
+    useDatabase({ analyses, other: holding({}) });
     const { data, notices } = await summarize(MGO);
     expect(notices).toEqual([
       '2 values could not be read as numbers and are left out.',
@@ -1476,7 +1484,7 @@ describe('notices', () => {
 
   it('no value could be read at all', async () => {
     const comma = { ...rawValue('MgO', 5_456), value: '54,56' };
-    useDatabase({ analyses: rawRecords(2, () => ({ variables: [comma] })) });
+    useDatabase({ analyses: rawRecords(2, () => ({ variables: [comma] })), other: holding({}) });
     const { data, notices } = await summarize(MGO);
     expect(data).toMatchObject({ statistics: [], total_rows: 0 });
     expect(notices).toEqual([
@@ -1576,7 +1584,7 @@ describe('an empty result', () => {
   });
 
   it('says when only part was read, and none of that passed', async () => {
-    useDatabase({ analyses: withMgO([7], [8], [9]) });
+    useDatabase({ analyses: withMgO([7], [8], [9]), other: holding({}) });
     // None of the records has coordinates.
     const { features: _features, ...anywhere } = MGO;
     const { data, notices } = await summarize({
@@ -1601,6 +1609,7 @@ describe('an empty result', () => {
     expect(data.statistics).toEqual([]);
     expect(notices).toEqual([
       'No analyses match all filters together. Remove one, or call rockchem_list_terms with field variables and fewer filters to see what exists.',
+      'Other recorded forms of these variables could not be counted under these filters.',
     ]);
   });
 });
@@ -1612,7 +1621,10 @@ describe('both surfaces', () => {
     const feature = { name: place, type: index < 4 ? 'SPREADING_CENTER' : 'COUNTRY' };
     return {
       citationCode: `PAPER${index % 2}, 2000`,
-      citationIdentifiers: [{ identifierType: 'DOI', identifier: `10.1000/${index % 2}` }],
+      citationIdentifiers:
+        index % 2 === 0
+          ? [{ identifierType: 'DOI', identifier: '10.1000/0' }]
+          : [{ identifierType: 'BIBCODE', identifier: '2000JGR...105.1234P' }],
       citationNum: index % 2,
       sampleGeoFeatures: index === 5 ? null : [feature],
       sampleGeometry: { coordinates: index === 6 ? [40, 40] : [0, 0] },
@@ -1644,7 +1656,7 @@ describe('both surfaces', () => {
   });
 
   it('hold a sparse answer, and an empty one', async () => {
-    useDatabase({ analyses: rawRecords(1, () => ({ citationNum: null })) });
+    useDatabase({ analyses: rawRecords(1, () => ({ citationNum: null })), other: holding({}) });
     const filters = { features: 'Loihi', material: 'whole_rock', variables: 'MgO' };
     const sparse = await summarize(filters);
     // The record names no paper.
@@ -1654,7 +1666,7 @@ describe('both surfaces', () => {
     expect(sparse.data.notices).toBeUndefined();
     expectBothSurfaces(summarizeValues, sparse);
 
-    useDatabase({});
+    useDatabase({ other: holding({}) });
     const empty = await summarize({ ...filters, variables: 'TiO2' });
     expect(empty.data).toMatchObject({
       statistics: [],
@@ -1712,7 +1724,7 @@ describe('pages', () => {
     [{ limit: 10, offset: 50 }, 10, undefined],
     [{ limit: 10, offset: 55 }, 5, undefined],
   ])('of %j hold %i of 60 rows, with the next at %s', async (page, rows, next) => {
-    useDatabase({ analyses: samples(60) });
+    useDatabase({ analyses: samples(60), other: holding({}) });
     const { data, notices, text } = await summarize({ ...INPUT, ...page });
     expect(data.statistics).toHaveLength(rows);
     expect(data.total_rows).toBe(60);
@@ -1722,7 +1734,7 @@ describe('pages', () => {
   });
 
   it('hold every row once from the first to the last, all from one search', async () => {
-    useDatabase({ analyses: samples(60) });
+    useDatabase({ analyses: samples(60), other: holding({}) });
     const groups: unknown[] = [];
     let offset: number | undefined = 0;
     while (offset !== undefined) {
@@ -1736,7 +1748,7 @@ describe('pages', () => {
   });
 
   it('hold 1,000 rows when more are asked for, and a notice says so', async () => {
-    useDatabase({ analyses: samples(1_001) });
+    useDatabase({ analyses: samples(1_001), other: holding({}) });
     // Read directly: a search of the text for each of 20,000 numbers takes too long.
     const result = await callTool(summarizeValues, { ...INPUT, limit: 5_000 });
     const data = result.structuredContent as Summary & { notices: string[] };
@@ -1749,7 +1761,7 @@ describe('pages', () => {
   });
 
   it.each([60, 9_000])('are empty from offset %i of 60, and say so', async (offset) => {
-    useDatabase({ analyses: samples(60) });
+    useDatabase({ analyses: samples(60), other: holding({}) });
     const { data, notices } = await summarize({ ...INPUT, offset });
     expect(data).toMatchObject({ statistics: [], total_rows: 60 });
     expect(data).not.toHaveProperty('next_offset');
@@ -1791,13 +1803,14 @@ describe('what is sent', () => {
         },
       ],
     ]);
-    // Everything else is a whole list of names, each asked for once.
+    // Whole lists of names asked for once each, plus at most 1 scoped variable lookup for other_forms.
     const lists = requests.filter(([route]) => route !== '/search/results');
-    for (const [route, filters] of lists) {
-      expect(route).toMatch(/^\/vocabularies\//);
-      expect(filters).toEqual({});
-    }
-    expect(new Set(lists.map(([route]) => route)).size).toBe(lists.length);
+    const whole = lists.filter(([, filters]) => Object.keys(filters).length === 0);
+    const scoped = lists.filter(([, filters]) => Object.keys(filters).length > 0);
+    for (const [route] of whole) expect(route).toMatch(/^\/vocabularies\//);
+    expect(new Set(whole.map(([route]) => route)).size).toBe(whole.length);
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0]?.[0]).toBe('/vocabularies/variables');
   });
 
   it('is nothing more to group, to page, or to count values', async () => {
@@ -2087,7 +2100,7 @@ describe('failures', () => {
     expectFailure(paper, {
       code: NotFound,
       reason: 'unknown_term',
-      hint: 'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+      hint: 'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
     });
     installNamedSamples({});
     const sample = await fail({ variables: ['MgO'], samples: ['zzqx'] });
@@ -2353,11 +2366,378 @@ describe('methods filter (#9)', () => {
   });
 });
 
+describe('other recorded variable forms (#35) and unit description (#34)', () => {
+  const OTHER_NOTICE =
+    'Other recorded forms of these variables exist under the same filters and are left out of this result. other_forms lists them.';
+  const OTHER_UNCOUNTED =
+    'Other recorded forms of these variables could not be counted under these filters.';
+  const IRON_NOTICE =
+    'Iron is recorded in several forms that are not interchangeable. iron_forms lists the others.';
+
+  const scopedVariableRequests = () =>
+    sentTo(database.network).filter(
+      ([route, filters]) => route === '/vocabularies/variables' && Object.keys(filters).length > 0,
+    );
+
+  it('reports NiO for Ni in Hawaii olivine using recorded scoped counts on both surfaces', async () => {
+    const hawaiiOlivineVocab = recorded('petdb-vocabularies-variables-olivine-hawaii');
+    useDatabase({
+      analyses: rawRecords(2, () => ({
+        analysisType: 'Mineral Analysis',
+        analyzedMaterialName: 'OLIVINE',
+        variables: [{ ...rawValue('Ni', 2500, 'TE'), unit: 'ppm', displayUnit: 'ppm' }],
+      })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures
+          ? json(hawaiiOlivineVocab)
+          : undefined,
+    });
+    const answer = await summarize({
+      features: ['East Pacific Rise'],
+      minerals: ['olivine'],
+      variables: ['Ni'],
+    });
+    expect(answer.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 902 },
+    ]);
+    expect(answer.notices).toContain(OTHER_NOTICE);
+    expect(answer.text).toContain('**Other forms:**\n- NiO for Ni (about 902 values)');
+    expect(scopedVariableRequests()).toHaveLength(1);
+    expectBothSurfaces(summarizeValues, answer);
+  });
+
+  it('reports MU_Ni60 for E_Ni60 on Astromat and pairs iron isotope anomalies E_Fe54/MU_Fe54', async () => {
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        variables: [{ ...rawValue('E_Ni60', 0.12, 'IS'), unit: 'epsilon', displayUnit: 'epsilon' }],
+      })),
+      other: holding({
+        IS: { E_Ni60: 3, MU_Ni60: 116 },
+      }),
+    });
+    const ni60 = await summarize({
+      database: 'astromat',
+      sample_types: ['CI chondrite'],
+      material: 'whole_rock',
+      variables: ['E_Ni60'],
+    });
+    expect(ni60.data.other_forms).toEqual([
+      { for_variable: 'E_Ni60', variable: 'MU_Ni60', approx_values: 116 },
+    ]);
+    expect(ni60.notices).toContain(OTHER_NOTICE);
+    expectBothSurfaces(summarizeValues, ni60);
+
+    // E_Fe54 is an isotope anomaly (not in the subset fixture, so supplied via whole+scoped vocab).
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        variables: [{ ...rawValue('E_Fe54', 0.08, 'IS'), unit: 'epsilon', displayUnit: 'epsilon' }],
+      })),
+      other: ({ url }) =>
+        url.pathname.endsWith('/variables')
+          ? json({
+              status: 'success',
+              data: [
+                {
+                  name: 'IS',
+                  docCount: 23,
+                  subValues: [
+                    { name: 'E_Fe54', docCount: 5 },
+                    { name: 'MU_Fe54', docCount: 18 },
+                  ],
+                },
+              ],
+            })
+          : undefined,
+    });
+    const fe54 = await summarize({
+      database: 'astromat',
+      sample_types: ['CI chondrite'],
+      material: 'whole_rock',
+      variables: ['E_Fe54'],
+    });
+    expect(fe54.data).not.toHaveProperty('iron_forms');
+    expect(fe54.data.other_forms).toEqual([
+      { for_variable: 'E_Fe54', variable: 'MU_Fe54', approx_values: 18 },
+    ]);
+  });
+
+  it('shares at most one scoped variable request for iron_forms and other_forms together, with combined area prefix', async () => {
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        sampleGeometry: { coordinates: [-105, 0] },
+        variables: [
+          rawValue('FeO', 9),
+          { ...rawValue('Ni', 200, 'TE'), unit: 'ppm', displayUnit: 'ppm' },
+        ],
+      })),
+      other: holding({
+        MAJ: { FeO: 100, FeOT: 500, NiO: 902, NiO2: 12 },
+        TE: { Ni: 109 },
+      }),
+    });
+    const answer = await summarize({
+      ...PLACE,
+      material: 'rock',
+      near: { latitude: 0, longitude: -105, radius_km: 50 },
+      variables: ['FeO', 'Ni'],
+    });
+    expect(scopedVariableRequests()).toHaveLength(1);
+    expect(answer.data.iron_forms).toEqual([{ variable: 'FeOT', approx_values: 500 }]);
+    expect(answer.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 902 },
+      { for_variable: 'Ni', variable: 'NiO2', approx_values: 12 },
+    ]);
+    expect(answer.notices).toEqual([
+      IRON_NOTICE,
+      OTHER_NOTICE,
+      "iron_forms and other_forms: Counts cover the area's bounding box.",
+    ]);
+    expectBothSurfaces(summarizeValues, answer);
+  });
+
+  it('makes 0 scoped requests for non-pairable variables and when all database forms are requested', async () => {
+    useDatabase({
+      analyses: rawRecords(1, () => ({ variables: [rawValue('Sr87_Sr86', 0.703, 'IR')] })),
+    });
+    for (const nonPairable of ['Sr87_Sr86', 'H2O', 'CO2', 'E_Nd', 'Au']) {
+      useDatabase({ analyses: rawRecords(1) });
+      const res = await summarize({ ...PLACE, material: 'rock', variables: [nonPairable] });
+      expect(res.data, nonPairable).not.toHaveProperty('other_forms');
+      expect(res.text, nonPairable).not.toContain('**Other forms:**');
+      expect(scopedVariableRequests(), nonPairable).toEqual([]);
+    }
+
+    // Astromat has Ni and NiO (no NiO2): requesting both needs 0 scoped requests and yields [].
+    useDatabase({ analyses: rawRecords(1) });
+    const allRequested = await summarize({
+      database: 'astromat',
+      sample_types: ['CI chondrite'],
+      material: 'whole_rock',
+      variables: ['Ni', 'NiO'],
+    });
+    expect(allRequested.data.other_forms).toEqual([]);
+    expect(allRequested.text).toContain('**Other forms:**\nnone');
+    expect(allRequested.notices).not.toContain(OTHER_NOTICE);
+    expect(allRequested.notices).not.toContain(OTHER_UNCOUNTED);
+    expect(scopedVariableRequests()).toEqual([]);
+
+    // Non-mass-fraction EM:Si and MODE:SiO2 never pair.
+    useDatabase({ analyses: rawRecords(1) });
+    const nonMassFraction = await summarize({
+      database: 'astromat',
+      sample_types: ['CI chondrite'],
+      material: 'whole_rock',
+      variables: ['EM:Si', 'MODE:SiO2'],
+    });
+    expect(nonMassFraction.data).not.toHaveProperty('other_forms');
+    expect(scopedVariableRequests()).toEqual([]);
+  });
+
+  it('deduplicates multi-oxide families by first requested variable in caller order and sorts by approx_values desc', async () => {
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        variables: [rawValue('NiO', 0.2), rawValue('Ni', 1500, 'TE')],
+      })),
+      other: holding({
+        MAJ: { NiO: 100, NiO2: 50, Cr2O3: 50, CrO3: 200 },
+        TE: { Ni: 40, Cr: 10 },
+      }),
+    });
+    const answer = await summarize({
+      ...PLACE,
+      material: 'rock',
+      variables: ['NiO', 'Ni', 'Cr'],
+    });
+    expect(answer.data.other_forms).toEqual([
+      { for_variable: 'Cr', variable: 'CrO3', approx_values: 200 },
+      { for_variable: 'Cr', variable: 'Cr2O3', approx_values: 50 },
+      { for_variable: 'NiO', variable: 'NiO2', approx_values: 50 },
+    ]);
+  });
+
+  it('works on empty scans, offset past end, and bracketed variables; degrades cleanly on failures and rethrows abort', async () => {
+    // Empty scan with pairable variable.
+    useDatabase({
+      other: holding({ MAJ: { NiO: 902 } }),
+    });
+    const empty = await summarize({ ...PLACE, material: 'rock', variables: ['Ni'] });
+    expect(empty.data.statistics).toEqual([]);
+    expect(empty.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 902 },
+    ]);
+    expect(empty.notices).toContain(OTHER_NOTICE);
+
+    // Offset past end + bracketed variable FO[EM].
+    useDatabase({
+      analyses: rawRecords(1, () => ({
+        variables: [rawValue('Ni', 100, 'TE'), rawValue('FO[EM]', 88, 'EM')],
+      })),
+      other: holding({ MAJ: { NiO: 45 } }),
+    });
+    const past = await summarize({
+      ...PLACE,
+      material: 'rock',
+      variables: ['Ni', 'FO[EM]'],
+      offset: 99,
+    });
+    expect(past.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 45 },
+    ]);
+
+    // 503 failure -> omit other_forms, emit otherFormsUncounted.
+    useDatabase({
+      analyses: rawRecords(1, () => ({ variables: [rawValue('Ni', 100, 'TE')] })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures ? status(503) : undefined,
+    });
+    const down = await summarize({ ...PLACE, material: 'rock', variables: ['Ni'] });
+    expect(down.data.statistics).toHaveLength(1);
+    expect(down.data).not.toHaveProperty('other_forms');
+    expect(down.notices).toContain(OTHER_UNCOUNTED);
+
+    // Caller cancellation rethrows.
+    const signals: AbortSignal[] = [];
+    useDatabase({
+      analyses: rawRecords(1, () => ({ variables: [rawValue('Ni', 100, 'TE')] })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures ? holds(signals) : undefined,
+    });
+    const cancelled = await fail(
+      { ...PLACE, material: 'rock', variables: ['Ni'] },
+      leavesAfter(9_000),
+    );
+    expect(cancelled.code).toBe(RequestCancelled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+  });
+
+  it('updates statistics[].unit description for isotope-group handling (#34)', () => {
+    const schema = z.toJSONSchema(summarizeValues.output) as unknown as {
+      properties: {
+        statistics: { items: { properties: { unit: { description: string } } } };
+      };
+    };
+    const unitDesc = schema.properties.statistics.items.properties.unit.description;
+    expect(unitDesc).toMatch(/isotope/i);
+    expect(unitDesc).toMatch(/nuclides/i);
+  });
+});
+
+describe('unknown citation number (#37)', () => {
+  const PETDB_PUB_HINT =
+    'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+  const ASTROMAT_PUB_HINT =
+    "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.";
+
+  it('throws unknown_term before otherVariableForms and explainEmpty with 0 scoped vocab requests', async () => {
+    useDatabase({
+      analyses: [],
+      other: ({ parameters, url }) => {
+        if (
+          url.pathname.endsWith('/vocabularies/variables') &&
+          Object.keys(parameters).some((key) => key !== 'size')
+        ) {
+          throw new Error('Scoped variable counts must not run for an unknown citation');
+        }
+        return;
+      },
+    });
+    const failure = await fail({ variables: ['MgO'], publication: 'citation 999999' });
+    expectFailure(failure, { code: NotFound, hint: PETDB_PUB_HINT, reason: 'unknown_term' });
+    expect(failure.data).toMatchObject({ field: 'publication', input: 'citation 999999' });
+    expect(database.searches()).toEqual([
+      {
+        analysisTypes: 'rock',
+        citation: 'citationNum::[999999]',
+        size: '2000',
+        variables: 'MAJ::[MgO]',
+      },
+      { citation: 'citationNum::[999999]', size: '1' },
+    ]);
+  });
+
+  it('keeps Astromat /citations-absent citation 575 working and rejects unknown Astromat citation', async () => {
+    useDatabase({
+      analyses: recorded('astromat-search-citation-575').data,
+    });
+    const valid = await summarize({
+      database: 'astromat',
+      variables: ['Li'],
+      publication: '575',
+      material: 'any',
+    });
+    expect(valid.data.statistics.length).toBeGreaterThan(0);
+    expect(database.searches()).toHaveLength(1);
+
+    useDatabase({ analyses: [] });
+    const missing = await fail({
+      database: 'astromat',
+      variables: ['MgO'],
+      publication: '999999',
+    });
+    expectFailure(missing, { code: NotFound, hint: ASTROMAT_PUB_HINT, reason: 'unknown_term' });
+  });
+
+  it('makes 0 citation probes on sampled-empty, malformed-only, DOI-resolved, or cached citations', async () => {
+    // 1. sampled with analysesUsed === 0 (analysesRead > 0).
+    useDatabase({ analyses: withMgO([7], [8], [9]), other: holding({}) });
+    const sampled = await summarize({
+      publication: '999999',
+      material: 'rock',
+      variables: ['MgO'],
+      max_analyses: 2,
+      near: { latitude: 0, longitude: 0, radius_km: 10 },
+    });
+    expect(sampled.data.scan[0]).toMatchObject({ status: 'sampled', analyses_used: 0 });
+    expect(database.searches()).toHaveLength(1);
+
+    // 2. malformed-only empty scan (setAside.length > 0).
+    useDatabase({ analyses: [{ ...rawRecords(1)[0], batchId: null }], other: holding({}) });
+    const malformed = await summarize({
+      publication: '999999',
+      material: 'rock',
+      variables: ['MgO'],
+    });
+    expect(malformed.data.scan[0]).toMatchObject({ status: 'empty', analyses_read: 0 });
+    expect(database.searches()).toHaveLength(1);
+
+    // 3. DOI-resolved empty scan warms index -> subsequent cached citation 6 under another material makes 0 probes.
+    useDatabase({ analyses: [], other: holding({}) });
+    await summarize({ publication: '10.1029/JB086iB10p09469', variables: ['MgO'] });
+    expect(database.searches()).toHaveLength(1);
+    await summarize({ publication: '6', material: 'whole_rock', variables: ['MgO'] });
+    expect(database.searches()).toHaveLength(2);
+  });
+
+  it('degrades to citationUnchecked on transient probe outage and rethrows cancellation', async () => {
+    useDatabase({
+      analyses: [],
+      search: (page, index) => (index >= 1 ? status(503) : page),
+      other: holding({}),
+    });
+    const answer = await summarize({ variables: ['MgO'], publication: '0999999' });
+    const unchecked =
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.';
+    expect(answer.data.statistics).toEqual([]);
+    expect(answer.notices).toContain(unchecked);
+    expect(answer.seen).toContain(unchecked);
+    expectBothSurfaces(summarizeValues, answer);
+
+    const signals: AbortSignal[] = [];
+    useDatabase({
+      analyses: [],
+      search: (page, index) => (index >= 1 ? holds(signals) : page),
+    });
+    const cancelled = await fail({ variables: ['MgO'], publication: '999999' }, leavesAfter(6_000));
+    expect(cancelled.code).toBe(RequestCancelled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+  });
+});
+
 it('is declared as the design says', () => {
   expect(summarizeValues.name).toBe('rockchem_summarize_values');
   expect(summarizeValues.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true });
   expect(summarizeValues.description).toBe(
-    'Summarize measured values of one or more variables over a filtered set of analyses: median, mean, spread, and percentiles, with sample, analysis, and paper counts. Answers "what is the typical MgO in East Pacific Rise basalts" and compares groups with group_by. Each mineral, inclusion kind, and component gets its own row. Results use one value per sample unless per is analysis, which shows the scatter within one much-studied sample. They cover rock material unless material says otherwise, and state when a large set was sampled.',
+    'Summarize measured values of one or more variables over a filtered set of analyses: median, mean, spread, and percentiles, with sample, analysis, and paper counts. Answers "what is the typical MgO in East Pacific Rise basalts" and compares groups with group_by. Each mineral, inclusion kind, and component gets its own row. Results use one value per sample unless per is analysis, which shows the scatter within one much-studied sample. They cover rock material unless material says otherwise, state when a large set was sampled, and report other recorded variable forms under the same non-variable filters.',
   );
   expect(summarizeValues.errors?.map(({ code, reason }) => [reason, code])).toEqual([
     ['limit_above_cap', ValidationError],

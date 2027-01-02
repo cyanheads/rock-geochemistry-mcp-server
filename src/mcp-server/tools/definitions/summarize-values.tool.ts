@@ -37,14 +37,20 @@ import {
 import { exactForm } from '../../../services/vocabulary/name-folding.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
-import { explainEmpty } from '../shared/empty-result.js';
+import { explainEmpty, verifyCitation } from '../shared/empty-result.js';
 import {
   analysisFilterFields,
   filterAliases,
   filterNotices,
   readFilters,
 } from '../shared/filters.js';
-import { ironFormsSchema, otherIronForms, renderIronForms } from '../shared/iron-forms.js';
+import {
+  ironFormsSchema,
+  otherFormsSchema,
+  otherVariableForms,
+  renderIronForms,
+  renderOtherForms,
+} from '../shared/iron-forms.js';
 import { notices } from '../shared/notices.js';
 import {
   type Column,
@@ -327,7 +333,7 @@ const statisticSchema = z
     unit: z
       .string()
       .describe(
-        'Unit of every number in the row: ppm for elements and wt% for other mass fractions. Values in a unit that cannot be converted have a row of their own.',
+        'Unit of every number in the row: ppm for elements (and bare elements or nuclides in isotope groups) and wt% for other mass fractions. Non-mass-fraction codes in isotope groups (anomalies, deltas, ratios) stay as recorded, and values in a unit that cannot be converted have a row of their own.',
       ),
     per: z.enum(PER_UNITS).describe('What each of the n numbers is: one sample, or one value.'),
     n: z
@@ -543,7 +549,7 @@ function statisticNotices(result: {
 /** `rockchem_summarize_values`. */
 export const summarizeValues = tool('rockchem_summarize_values', {
   description:
-    'Summarize measured values of one or more variables over a filtered set of analyses: median, mean, spread, and percentiles, with sample, analysis, and paper counts. Answers "what is the typical MgO in East Pacific Rise basalts" and compares groups with group_by. Each mineral, inclusion kind, and component gets its own row. Results use one value per sample unless per is analysis, which shows the scatter within one much-studied sample. They cover rock material unless material says otherwise, and state when a large set was sampled.',
+    'Summarize measured values of one or more variables over a filtered set of analyses: median, mean, spread, and percentiles, with sample, analysis, and paper counts. Answers "what is the typical MgO in East Pacific Rise basalts" and compares groups with group_by. Each mineral, inclusion kind, and component gets its own row. Results use one value per sample unless per is analysis, which shows the scatter within one much-studied sample. They cover rock material unless material says otherwise, state when a large set was sampled, and report other recorded variable forms under the same non-variable filters.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -572,6 +578,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     resolved: resolvedSchema,
     similar_not_included: similarSchema,
     iron_forms: ironFormsSchema,
+    other_forms: otherFormsSchema,
     citation: z.array(citationSchema).describe('What to cite, by database.'),
     next_offset: z
       .number()
@@ -697,6 +704,14 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       call,
     );
 
+    const citationNotice =
+      status.analysesUsed === 0 &&
+      status.analysesRead === 0 &&
+      status.setAside.length === 0 &&
+      status.matchingApprox === 0
+        ? await verifyCitation(source, query, call)
+        : undefined;
+
     const variables = query.variables.map(({ id }) => id);
     const values = attributeValues(analyses, variables);
     const { signal } = ctx;
@@ -712,7 +727,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
     const nextOffset = offset + limit.value;
     const page = await toRows(cells.slice(offset, nextOffset), options, signal);
 
-    const iron = await otherIronForms(source, query, call);
+    const forms = await otherVariableForms(source, query, call);
 
     const onPage = new Set(page.map(({ variable }) => variable));
     const facts = await describeAnalyses(
@@ -732,8 +747,9 @@ export const summarizeValues = tool('rockchem_summarize_values', {
               : []),
             ...statisticNotices({ cells, facts, page, per, status, values: values.counted }),
           ]),
+      ...(citationNotice === undefined ? [] : [citationNotice]),
       ...valueNotices(status, facts),
-      ...iron.notices,
+      ...forms.notices,
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
@@ -743,7 +759,8 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       scan: [toScan(status)],
       resolved: toResolved(query),
       similar_not_included: toSimilar(query.similar),
-      ...(iron.forms && { iron_forms: iron.forms }),
+      ...(forms.ironForms && { iron_forms: forms.ironForms }),
+      ...(forms.otherForms && { other_forms: forms.otherForms }),
       citation: [
         buildCitation({
           database: query.database,
@@ -757,7 +774,8 @@ export const summarizeValues = tool('rockchem_summarize_values', {
   },
 
   format: (result) => {
-    const { citation, iron_forms, next_offset, resolved, scan, similar_not_included } = result;
+    const { citation, iron_forms, next_offset, other_forms, resolved, scan, similar_not_included } =
+      result;
     const { statistics, total_rows } = result;
     const byVariable = Map.groupBy(statistics, ({ variable }) => variable);
     const counts = [
@@ -773,6 +791,7 @@ export const summarizeValues = tool('rockchem_summarize_values', {
       renderScan(scan),
       renderSimilar(similar_not_included),
       renderIronForms(iron_forms),
+      renderOtherForms(other_forms),
       renderCitations(citation),
     ];
     return [{ type: 'text', text: joinSections(sections) }];

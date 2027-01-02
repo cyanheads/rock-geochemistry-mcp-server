@@ -4,9 +4,9 @@
  * @module services/measurements/values
  */
 
-import { decodeMarkup } from '../earthchem/decode-markup.js';
+import { decodeEntities, decodeMarkup } from '../earthchem/decode-markup.js';
 import type { AnalysisRecord, RecordedValue } from '../earthchem/earthchem-schemas.js';
-import type { Measurement, NumberProblem } from '../types.js';
+import { ISOTOPE_GROUPS, type Measurement, type NumberProblem } from '../types.js';
 import { ELEMENT_NAMES } from '../vocabulary/element-names.js';
 import type { VariableNamer } from '../vocabulary/vocabulary-service.js';
 import { getOrAdd } from './order.js';
@@ -87,16 +87,45 @@ const MA_PER_UNIT = new Map([
   ['ka', 1e-3],
 ]);
 
+const ISOTOPE_GROUP_SET: ReadonlySet<string> = new Set(ISOTOPE_GROUPS);
+
+/** A bare nuclide such as `La139`, `Ra226`, `Be9`, or `He4`. */
+const BARE_NUCLIDE = /^([A-Z][a-z]?)\d+$/;
+
 /** `Os` and `Os(I)` are osmium; `FeOT` and `C_TOT` aren't elements. */
 function isElement(code: string): boolean {
   return ELEMENT_NAMES.has(code.replace(/\([^()]*\)$/, '').trim());
 }
 
+/**
+ * Bare element or bare nuclide inside an isotope group. Parenthetical suffixes stay intact so
+ * `IS:F(Mg)` (Mg fractionation) is not read as fluorine.
+ */
+function isBareElementOrNuclide(code: string): boolean {
+  const trimmed = code.trim();
+  if (ELEMENT_NAMES.has(trimmed)) return true;
+  const match = BARE_NUCLIDE.exec(trimmed);
+  return match !== null && ELEMENT_NAMES.has(match[1] ?? '');
+}
+
+/**
+ * Whether `code` in `group` is a mass fraction whose mass units (`wt%`, `ppm`, `ppb`, `ppt`, etc.)
+ * convert to one fixed unit. Outside isotope groups every code converts; inside isotope groups
+ * (`IS`, `IR`, `US`, `NGAS`) only bare elements and bare nuclides are mass fractions, while
+ * anomalies, deltas, ratios, and activities keep recorded mass units unchanged.
+ */
+export function isMassFraction(code: string, group: string): boolean {
+  return !ISOTOPE_GROUP_SET.has(group) || isBareElementOrNuclide(code);
+}
+
 /** The variable's fixed unit, and what one of the given unit is in it. */
-function fixedUnit(code: string, recordedUnit: string | undefined) {
+function fixedUnit(code: string, recordedUnit: string | undefined, group?: string) {
   const unit = recordedUnit?.trim() || 'unrecorded';
   const ppm = ppmPerUnit(unit);
   if (ppm !== undefined) {
+    if (group !== undefined && ISOTOPE_GROUP_SET.has(group)) {
+      return isBareElementOrNuclide(code) ? { unit: 'ppm', factor: ppm } : { unit };
+    }
     return isElement(code) ? { unit: 'ppm', factor: ppm } : { unit: 'wt%', factor: ppm / 1e4 };
   }
   const ma = MA_PER_UNIT.get(unit);
@@ -105,21 +134,31 @@ function fixedUnit(code: string, recordedUnit: string | undefined) {
 }
 
 /**
- * Converts to the variable's fixed unit: mass fractions to `ppm` for an element symbol and `wt%`
- * otherwise, ages to `Ma`, `Not Applicable` to `unitless`. Any other unit comes back as recorded,
- * and a missing one as `unrecorded`. Mass fractions and ages are rounded to 12 significant digits,
- * also when the database had already converted them.
+ * Converts to the variable's fixed unit: mass fractions to `ppm` for an element symbol (or a bare
+ * element / bare nuclide in an isotope group) and `wt%` otherwise, ages to `Ma`, `Not Applicable`
+ * to `unitless`. Non-mass-fraction codes in isotope groups (`IS`, `IR`, `US`, `NGAS`) keep recorded
+ * mass units and values unchanged. Any other unit comes back as recorded, and a missing one as
+ * `unrecorded`. Converted mass fractions and ages are rounded to 12 significant digits, also when
+ * the database had already converted them.
  *
- * @param code - Upstream code. A suffix in parentheses doesn't stop it from being an element.
+ * @param code - Upstream code. Outside isotope groups, a suffix in parentheses doesn't stop it from
+ * being an element.
  * @param value - Null for a value set aside, which still gets the unit it would have had.
+ * @param group - Upstream variable group (`MAJ`, `TE`, `IS`, `IR`, `US`, `NGAS`, etc.).
  */
 export function convertUnit<T extends number | null>(
   code: string,
   value: T,
   recordedUnit: string | undefined,
+  group?: string,
 ): { readonly unit: string; readonly value: T extends number ? number : null };
-export function convertUnit(code: string, value: number | null, recordedUnit: string | undefined) {
-  const { factor, unit } = fixedUnit(code, recordedUnit);
+export function convertUnit(
+  code: string,
+  value: number | null,
+  recordedUnit: string | undefined,
+  group?: string,
+) {
+  const { factor, unit } = fixedUnit(code, recordedUnit, group);
   const convertible = value !== null && factor !== undefined;
   return { unit, value: convertible ? roundNoise(value * factor) : value };
 }
@@ -150,15 +189,20 @@ export function withoutPlaceholder(text: string | undefined): string | undefined
  * The number in its fixed unit. It starts from the database's conversion, which covers units that
  * aren't converted here. Where that is missing, it starts from the reported number and unit.
  */
-function readValue(code: string, entry: RecordedValue) {
+function readValue(code: string, group: string, entry: RecordedValue) {
   const { displayUnit, displayValue, unit, value, valueMeas } = entry;
   const reading = readNumber(value, valueMeas);
   if (reading.problem) {
-    return { ...convertUnit(code, null, displayUnit ?? unit), problem: reading.problem };
+    return { ...convertUnit(code, null, displayUnit ?? unit, group), problem: reading.problem };
   }
   return displayValue === undefined || displayUnit === undefined
-    ? convertUnit(code, reading.value, unit)
-    : convertUnit(code, displayValue, displayUnit);
+    ? convertUnit(code, reading.value, unit, group)
+    : convertUnit(code, displayValue, displayUnit, group);
+}
+
+/** Decodes HTML character references and drops "not recorded" placeholders. */
+function decodedField(text: string | undefined): string | undefined {
+  return text === undefined ? undefined : withoutPlaceholder(decodeEntities(text));
 }
 
 /** Some preparation descriptions escape an ordinary space. */
@@ -182,13 +226,13 @@ export function readMeasurements(
 ): Measurement[] {
   const recordNote = preparation(petdb?.analysisActionDescription);
   const recordMethod = withoutPlaceholder(petdb?.methodCode);
-  const recordLab = withoutPlaceholder(petdb?.laboratory);
+  const recordLab = decodedField(petdb?.laboratory);
   return values.flatMap((entry): Measurement[] => {
     const { stdevType, stdevValue, unit: reportedUnit, variable: code, variableGroup } = entry;
     if (code === undefined || variableGroup === undefined) return [];
-    const laboratory = withoutPlaceholder(entry.laboratory);
+    const laboratory = decodedField(entry.laboratory);
     const method = withoutPlaceholder(entry.methodCode);
-    const methodName = withoutPlaceholder(entry.methodName);
+    const methodName = decodedField(entry.methodName);
     let methodNote: string | undefined;
     if (!petdb) {
       methodNote = preparation(entry.analysisActionDescription);
@@ -200,7 +244,7 @@ export function readMeasurements(
         code,
         group: variableGroup,
         variable: nameVariable(variableGroup, code),
-        ...readValue(code, entry),
+        ...readValue(code, variableGroup, entry),
         reportedValue: entry.value ?? '',
         ...(reportedUnit !== undefined && { reportedUnit }),
         ...(stdevValue !== undefined && { deviation: stdevValue }),

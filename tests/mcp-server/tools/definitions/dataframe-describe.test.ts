@@ -16,6 +16,7 @@ import {
 } from '@/services/canvas/canvas-bridge.js';
 import {
   analysis,
+  analysisRow,
   measurement,
   provenance,
   rowValue,
@@ -166,6 +167,62 @@ describe('the staged tables', () => {
       );
       expect(rowCount).toBe(row_count);
     }
+  });
+
+  it('reports non-DOI bibcode in citation (#40) and staged sample_comment/tephra/volcano/volcano_number/bibcode columns (#41) on both surfaces', async () => {
+    const prov = provenance({
+      citation: [
+        {
+          database: 'astromat',
+          url: 'https://www.astromat.org',
+          accessed: '2026-12-23',
+          query: 'material: whole_rock; samples: 15555',
+          publications: [
+            {
+              citation_number: 90,
+              code: 'CHRISTIAN,1972',
+              year: 1972,
+              bibcode: '1973E&PSL..18..237C',
+              n_analyses: 1,
+            },
+          ],
+          publication_count: 1,
+        },
+      ],
+    });
+    const analysisStaged = await getCanvasBridge().stage(
+      {
+        analyses: [analysis('an-bib', { measurements: [measurement('MgO', 11.3)] })],
+        per: 'analysis',
+        provenance: prov,
+        rows: [analysisRow('an-bib', { values: [rowValue('MgO', 11.3)] })],
+        variables: [variable('MgO')],
+      },
+      { ctx: Object.assign(createMockContext(), { state }), recoveries: {} },
+    );
+    if (!analysisStaged) throw new Error('Expected staged tables.');
+
+    const result = await run({ canvas_id: analysisStaged.canvasId });
+    expect(result.isError).toBeFalsy();
+    const described = result.structuredContent as unknown as Described & {
+      tables: {
+        citation: { publications: { bibcode?: string }[] }[];
+        columns: { name: string; type: string }[];
+      }[];
+    };
+    expect(described.tables[0]?.citation[0]?.publications[0]?.bibcode).toBe('1973E&PSL..18..237C');
+    const colNames = (index: number) =>
+      described.tables[index]?.columns.map(({ name }) => name) ?? [];
+    for (const col of ['sample_comment', 'tephra', 'volcano', 'volcano_number', 'bibcode']) {
+      expect(colNames(0)).toContain(col);
+      expect(colNames(1)).toContain(col);
+    }
+    const text = textOf(result);
+    expect(readBack(text)).toContain('1973E&PSL..18..237C');
+    const bibLine = text.split('\n').find((line) => line.includes('CHRISTIAN,1972')) ?? '';
+    expect(bibLine).not.toContain('http');
+    expect(bibLine).not.toContain('](');
+    for (const leaf of leaves(described)) expect(readBack(text)).toContain(leaf);
   });
 });
 

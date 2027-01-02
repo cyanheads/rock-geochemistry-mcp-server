@@ -623,9 +623,14 @@ describe('the two surfaces', () => {
         analysisComment: 'Fresh core of a pillow',
         rimCore: 'Core',
         mineralSize: '0.5-1 mm',
+        sampleComment: 'PUMICE #3\nSECOND LINE',
+        tephraName: 'PUMICE #3',
+        tephraVolcanoSource: 'BOSET-BERICHA',
+        tephraVolcanoNumber: '221210',
       },
       {
         ...recordedEntry('petdb-search-ratios-kimberlite', 1),
+        citationIdentifiers: [{ identifierType: 'BIBCODE', identifier: '1973E&PSL..18..237C' }],
         heated: 'YES',
         temperature: '1250',
         inclusionSize: '82x47 μm',
@@ -694,6 +699,10 @@ describe('the two surfaces', () => {
       ...record,
       sampleName: `name ${odd}`,
       rootParent: `parent ${odd}`,
+      sampleComment: `sample_comment ${odd}`,
+      tephraName: `tephra ${odd}`,
+      tephraVolcanoSource: `volcano ${odd}`,
+      tephraVolcanoNumber: `vnum ${odd}`,
       analysisComment: `comment ${odd}`,
       analyzedMaterialName: `material ${odd}`,
       spotId: `spot ${odd}`,
@@ -705,6 +714,7 @@ describe('the two surfaces', () => {
       numberOfReplicates: `replicates ${odd}`,
       citationCode: `code ${odd}`,
       citationTitle: `title ${odd}`,
+      citationIdentifiers: [{ identifierType: 'BIBCODE', identifier: `1973E&PSL..${odd}` }],
       variables: [
         {
           ...rawValue('MgO', 7),
@@ -721,7 +731,14 @@ describe('the two surfaces', () => {
     const { data, seen, text } = await read(PETDB);
     const [first] = data.analyses;
     expect(first).toMatchObject({
-      sample: { name: `name ${odd}`, parent: `parent ${odd}` },
+      sample: {
+        name: `name ${odd}`,
+        parent: `parent ${odd}`,
+        sample_comment: `sample_comment ${odd}`,
+        tephra: `tephra ${odd}`,
+        volcano: `volcano ${odd}`,
+        volcano_number: `vnum ${odd}`,
+      },
       comment: `comment ${odd}`,
       spot: `spot ${odd}`,
       temperature: `temp ${odd}`,
@@ -729,6 +746,7 @@ describe('the two surfaces', () => {
       rim_core: `rim ${odd}`,
       inclusion_size: `incsize ${odd}`,
       mineral_size: `minsize ${odd}`,
+      publication: { bibcode: `1973E&PSL..${odd}` },
     });
     // Line breaks and double spaces in a title are its layout on the page it was copied from.
     const title = 'title a | b *c* [d](https://example.com) # e - `f` | --- |';
@@ -759,6 +777,112 @@ describe('the two surfaces', () => {
     expect(decodeURIComponent(target.replaceAll('\\', ''))).toBe(
       'https://doi.org/10.1016/0012-821x(71)90050-1',
     );
+  });
+
+  it('includes plain escaped bibcode without a link only for non-DOI papers and preserves publication schema order (#40)', async () => {
+    const schema = z.toJSONSchema(searchAnalyses.output) as unknown as {
+      properties: {
+        analyses: {
+          items: {
+            properties: {
+              publication: { properties: Record<string, unknown> };
+              values: { items: { properties: { unit: { description: string } } } };
+            };
+          };
+        };
+      };
+    };
+    const pubKeys = Object.keys(schema.properties.analyses.items.properties.publication.properties);
+    expect(pubKeys).toEqual(['citation_number', 'code', 'year', 'title', 'doi', 'bibcode']);
+    // #34 unit schema description reflects isotope-group behavior.
+    const unitDesc =
+      schema.properties.analyses.items.properties.values.items.properties.unit.description;
+    expect(unitDesc).toMatch(/isotope/i);
+    expect(unitDesc).toMatch(/nuclides/i);
+
+    useAnalyses(APOLLO);
+    const answer = await read({ ...APOLLO_MGO, limit: 30 });
+    const { data, text } = answer;
+    const christian = data.analyses.find(({ publication }) => publication?.citation_number === 90);
+    expect(christian?.publication).toMatchObject({
+      bibcode: '1972afls.conf..206C',
+      citation_number: 90,
+      code: 'CHRISTIAN,1972',
+      year: 1972,
+    });
+    expect(christian?.publication).not.toHaveProperty('doi');
+
+    // Paper 84 (CHAPPELL,1973) has both DOI and BIBCODE upstream -> bibcode must stay absent.
+    const chappell = data.analyses.find(({ publication }) => publication?.citation_number === 84);
+    expect(chappell?.publication?.doi).toBe('10.1016/0012-821x(73)90062-9');
+    expect(chappell?.publication).not.toHaveProperty('bibcode');
+
+    const citedByNum = new Map(
+      data.citation[0]?.publications.map((paper) => [paper.citation_number, paper]),
+    );
+    expect(citedByNum.get(90)).toMatchObject({ bibcode: '1972afls.conf..206C' });
+    expect(citedByNum.get(109)).toMatchObject({ bibcode: '1973LPSC....4.1081C' });
+    expect(citedByNum.get(84)).not.toHaveProperty('bibcode');
+    expect(citedByNum.get(112)).not.toHaveProperty('bibcode');
+
+    const christianPubLine =
+      text.split('\n').find((line) => line.includes('**Publication:** CHRISTIAN,1972')) ?? '';
+    expect(christianPubLine).toContain('**bibcode:** 1972afls.conf..206C');
+    expect(christianPubLine).not.toContain('http');
+    expect(christianPubLine).not.toContain('](');
+    expectBothSurfaces(searchAnalyses, answer);
+  });
+
+  it('returns PetDB sample_comment, tephra, volcano, and volcano_number separately from analysis comment and omits them on Astromat (#41)', async () => {
+    const earRecords = entriesOf('petdb-search-ear-tephra');
+    const merWithAnalysisComment = {
+      ...earRecords[0],
+      analysisComment: 'Analysis-level note',
+      sampleComment: 'PUMICE #3\nCollected <1 hr & fresh',
+    };
+    useAnalyses([merWithAnalysisComment, ...earRecords.slice(1)]);
+    const petdbAnswer = await read(PETDB);
+    const [mer, mer010e, aluto, suswa] = petdbAnswer.data.analyses;
+    expect(mer?.comment).toBe('Analysis-level note');
+    expect(mer?.sample).toMatchObject({
+      name: 'MER108C',
+      sample_comment: 'PUMICE #3\nCollected <1 hr & fresh',
+      tephra: 'PUMICE #3',
+      volcano: 'BOSET-BERICHA',
+      volcano_number: '221210',
+    });
+    expect(mer010e?.sample).toMatchObject({
+      name: 'MER010E',
+      sample_comment: 'NA (#3)',
+      tephra: 'NA (#3)',
+      volcano: 'CORBETTI',
+      volcano_number: '221290',
+    });
+    expect(aluto?.sample).toMatchObject({
+      name: 'WH_160210',
+      volcano: 'ALUTO',
+      volcano_number: '221270',
+    });
+    expect(aluto?.sample).not.toHaveProperty('sample_comment');
+    expect(aluto?.sample).not.toHaveProperty('tephra');
+    expect(suswa?.sample).toMatchObject({
+      name: 'KS/94/49',
+      sample_comment: 'RING TRENCH GROUP',
+      volcano: 'SUSWA',
+      volcano_number: '222110',
+    });
+    expect(suswa?.sample).not.toHaveProperty('tephra');
+    expectBothSurfaces(searchAnalyses, petdbAnswer);
+
+    // Astromat analyses omit all four fields.
+    useAnalyses(APOLLO.slice(0, 2));
+    const astromatAnswer = await read(ASTROMAT);
+    for (const analysis of astromatAnswer.data.analyses) {
+      expect(analysis.sample).not.toHaveProperty('sample_comment');
+      expect(analysis.sample).not.toHaveProperty('tephra');
+      expect(analysis.sample).not.toHaveProperty('volcano');
+      expect(analysis.sample).not.toHaveProperty('volcano_number');
+    }
   });
 });
 
@@ -1700,7 +1824,7 @@ describe('failures', () => {
     useAnalyses([], loihiPapers);
     expectFailure(await fail({ publication: '10.1029/93JB01707' }), {
       code: NotFound,
-      hint: 'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+      hint: 'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
       reason: 'unknown_term',
     });
     expect(database.searches()).toEqual([]);
@@ -2049,6 +2173,174 @@ describe('methods filter (#9)', () => {
       reason: 'unsupported_filter',
       hint: 'Add another narrowing filter such as features, sample_types, authors, expeditions, samples, or publication beside methods on astromat.',
     });
+  });
+});
+
+describe('unknown citation number (#37)', () => {
+  const PETDB_PUB_HINT =
+    'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+  const ASTROMAT_PUB_HINT =
+    "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.";
+
+  it.each(['7455', 'citation 999999', '0999999', '#999999'])(
+    'reuses a publication-only /search/results read and throws unknown_term with 0 extra probes for %j',
+    async (publication) => {
+      useAnalyses([]);
+      const failure = await fail({ database: 'petdb', publication, material: 'any' });
+      expectFailure(failure, { code: NotFound, hint: PETDB_PUB_HINT, reason: 'unknown_term' });
+      expect(failure.data).toMatchObject({ field: 'publication', input: publication });
+      // Main /search/results page only — zero duplicate probe and zero explainEmpty vocab counts.
+      expect(database.searches()).toHaveLength(1);
+      expect(
+        database.network.requests.some(
+          ({ parameters, url }) =>
+            url.pathname.endsWith('/vocabularies/variables') &&
+            Object.keys(parameters).some((key) => key !== 'size'),
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it('probes /search/results on filtered empty page and throws unknown_term before explainEmpty', async () => {
+    useAnalyses([], {
+      other: ({ parameters, url }) => {
+        if (url.pathname.endsWith('/vocabularies/variables') && parameters.analysisTypes) {
+          throw new Error('explainEmpty must not run for an unknown citation');
+        }
+        return;
+      },
+    });
+    const failure = await fail({ publication: '999999' });
+    expectFailure(failure, { code: NotFound, hint: PETDB_PUB_HINT, reason: 'unknown_term' });
+    expect(failure.data).toMatchObject({ field: 'publication', input: '999999' });
+    expect(database.searches()).toEqual([
+      { analysisTypes: 'rock', citation: 'citationNum::[999999]', size: '11' },
+      { citation: 'citationNum::[999999]', size: '1' },
+    ]);
+  });
+
+  it('keeps normal empty result when citation exists in /search/results (including Astromat /citations-absent 575)', async () => {
+    useAnalyses((parameters) =>
+      parameters.analysisTypes === undefined && parameters.citation === 'citationNum::[1307]'
+        ? recorded('petdb-search-citation-1307').data
+        : [],
+    );
+    const petdbEmpty = await read({ publication: '1307', material: 'inclusion' });
+    expect(petdbEmpty.data.analyses).toEqual([]);
+    expect(petdbEmpty.notices).toContainEqual(
+      expect.stringContaining('No analyses match all filters together.'),
+    );
+
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useAnalyses((parameters) =>
+      parameters.geoFeatures === undefined && parameters.citation === 'citationNum::[575]'
+        ? recorded('astromat-search-citation-575').data
+        : [],
+    );
+    const astromatEmpty = await read({
+      database: 'astromat',
+      features: ['Australia'],
+      material: 'any',
+      publication: '575',
+    });
+    expect(astromatEmpty.data.analyses).toEqual([]);
+    expect(astromatEmpty.notices).toContainEqual(
+      expect.stringContaining('No analyses match all filters together.'),
+    );
+    expect(database.searches().at(-1)).toEqual({ citation: 'citationNum::[575]', size: '1' });
+
+    // Confirm Astromat unknown citation uses PetDB-pointing recovery hint.
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useAnalyses([]);
+    const astromatMissing = await fail({
+      database: 'astromat',
+      publication: '999999',
+      material: 'any',
+    });
+    expectFailure(astromatMissing, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+  });
+
+  it('skips citation probe on cursor empty last page and keeps noMoreAnalyses', async () => {
+    useAnalyses((parameters) => (parameters.afterKey ? [] : rawRecords(3)));
+    const first = await read({ publication: '999999', material: 'any', limit: 2 });
+    expect(first.data.analyses).toHaveLength(2);
+    expect(first.data.next_cursor).toBeDefined();
+
+    // Next page after the last record is empty.
+    const last = await read({
+      publication: '999999',
+      material: 'any',
+      limit: 2,
+      cursor: first.data.next_cursor,
+    });
+    expect(last.data.analyses).toEqual([]);
+    expect(last.notices).toEqual(['No more analyses match these filters. This is the last page.']);
+    expect(database.searches()).toHaveLength(2);
+  });
+
+  it('makes zero citation probes when analysesRead > 0, malformed > 0, DOI resolved, or index caches citation', async () => {
+    // 1. Local filter dropped all read records (analysesRead > 0).
+    useAnalyses(rawRecords(2));
+    const filteredOut = await read({
+      publication: '999999',
+      material: 'any',
+      near: { latitude: -80, longitude: 0, radius_km: 1 },
+    });
+    expect(filteredOut.data.analyses).toEqual([]);
+    expect(filteredOut.data.analyses_read).toBe(2);
+    expect(database.searches()).toHaveLength(1);
+
+    // 2. Malformed-only page (malformed > 0, analysesRead === 0).
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useAnalyses([{ ...rawRecords(1)[0], batchId: null }]);
+    const malformedOnly = await read({ publication: '999999', material: 'any' });
+    expect(malformedOnly.data.analyses).toEqual([]);
+    expect(malformedOnly.notices).toContain(
+      '1 record from the database could not be read and is left out.',
+    );
+    expect(database.searches()).toHaveLength(1);
+
+    // 3. DOI-resolved empty page makes 0 probes and warms index so citation 6 also makes 0 probes.
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useAnalyses([]);
+    const byDoi = await read({ publication: '10.1029/JB086iB10p09469', material: 'rock' });
+    expect(byDoi.data.analyses).toEqual([]);
+    expect(database.searches()).toHaveLength(1);
+
+    const cachedNum = await read({ publication: '6', material: 'rock' });
+    expect(cachedNum.data.analyses).toEqual([]);
+    expect(database.searches()).toHaveLength(2);
+  });
+
+  it('appends citationUnchecked notice on transient probe failure on both surfaces', async () => {
+    useAnalyses([], {
+      search: (page, index) => (index >= 1 ? status(503) : page),
+    });
+    const answer = await read({ publication: 'citation 999999' });
+    const unchecked =
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.';
+    expect(answer.data.analyses).toEqual([]);
+    expect(answer.notices).toContain(unchecked);
+    expect(answer.seen).toContain(unchecked);
+    expectBothSurfaces(searchAnalyses, answer);
+  });
+
+  it('rethrows caller cancellation during citation probe', async () => {
+    const signals: AbortSignal[] = [];
+    useAnalyses([], {
+      search: (page, index) => (index >= 1 ? holds(signals) : page),
+    });
+    const failure = await fail({ publication: '999999' }, leavesAfter(5_000));
+    expect(failure.code).toBe(RequestCancelled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
   });
 });
 

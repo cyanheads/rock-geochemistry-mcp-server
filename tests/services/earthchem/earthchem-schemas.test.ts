@@ -150,6 +150,7 @@ describe('an analysis', () => {
     'numberOfReplicates',
     'rimCore',
     'rootParent',
+    'sampleComment',
     'sampleExpedition',
     'sampleGeologicAgeAge',
     'sampleId',
@@ -158,6 +159,9 @@ describe('an analysis', () => {
     'sampleTaxon',
     'spotId',
     'temperature',
+    'tephraName',
+    'tephraVolcanoNumber',
+    'tephraVolcanoSource',
     'citationNum',
     'citationPublicationYear',
     'sampleGeometry',
@@ -252,6 +256,50 @@ describe('an analysis', () => {
       rimCore: 'Core',
       mineralSize: '0.4-2.0 mm',
     });
+  });
+
+  it('reads sampleComment, tephraName, tephraVolcanoSource, and tephraVolcanoNumber from PetDB records (#41)', () => {
+    const ear = recorded('petdb-search-ear-tephra').data.map((raw) =>
+      analysisRecordSchema.parse(raw),
+    );
+    expect(ear[0]).toMatchObject({
+      sampleName: 'MER108C',
+      sampleComment: 'PUMICE #3',
+      tephraName: 'PUMICE #3',
+      tephraVolcanoSource: 'BOSET-BERICHA',
+      tephraVolcanoNumber: '221210',
+    });
+    expect(ear[1]).toMatchObject({
+      sampleName: 'MER010E',
+      sampleComment: 'NA (#3)',
+      tephraName: 'NA (#3)',
+      tephraVolcanoSource: 'CORBETTI',
+      tephraVolcanoNumber: '221290',
+    });
+    expect(ear[2]).toMatchObject({
+      sampleName: 'WH_160210',
+      tephraVolcanoSource: 'ALUTO',
+      tephraVolcanoNumber: '221270',
+    });
+    expect(ear[2]?.sampleComment).toBeUndefined();
+    expect(ear[2]?.tephraName).toBeUndefined();
+
+    const harz = analysisRecordSchema.parse(recordedEntry('petdb-search-harzburgite-oman'));
+    expect(harz.sampleComment).toBe('PARTIALLY SERPENTINIZED HARZBURGITE');
+    expect(harz.tephraName).toBeUndefined();
+
+    // Numeric volcano number coerces to text via optionalText.
+    const numeric = analysisRecordSchema.parse({ ...bare, tephraVolcanoNumber: 221270 });
+    expect(numeric.tephraVolcanoNumber).toBe('221270');
+
+    // Astromat records omit all four fields.
+    const astromat = analysisRecordSchema.parse(
+      recordedEntry('astromat-search-apollo-15555-whole-rock'),
+    );
+    expect(astromat.sampleComment).toBeUndefined();
+    expect(astromat.tephraName).toBeUndefined();
+    expect(astromat.tephraVolcanoSource).toBeUndefined();
+    expect(astromat.tephraVolcanoNumber).toBeUndefined();
   });
 
   it('reads a zero as a number, never as missing', () => {
@@ -390,6 +438,33 @@ describe('a sample record', () => {
       sampleElevationMin: -2_500,
     });
     expect(sample).toMatchObject({ sampleElevationMax: 0, sampleElevationMin: -2_500 });
+  });
+
+  it('reads tephra fields on recorded PetDB sample profiles and omits them on Astromat (#41)', () => {
+    const mer = sampleRecordSchema.parse(recordedEntry('petdb-samples-profile-mer108c'));
+    expect(mer).toMatchObject({
+      sampleId: '046a6204f43432f0f7869ac1eab012d9',
+      sampleComment: 'PUMICE #3',
+      tephraName: 'PUMICE #3',
+      tephraVolcanoSource: 'BOSET-BERICHA',
+      tephraVolcanoNumber: '221210',
+    });
+    const suswa = sampleRecordSchema.parse(recordedEntry('petdb-samples-profile-suswa'));
+    expect(suswa).toMatchObject({
+      sampleComment: 'RING TRENCH GROUP',
+      tephraVolcanoSource: 'SUSWA',
+      tephraVolcanoNumber: '222110',
+    });
+    expect(suswa.tephraName).toBeUndefined();
+
+    const numeric = sampleRecordSchema.parse({ sampleId: 'x', tephraVolcanoNumber: 221270 });
+    expect(numeric.tephraVolcanoNumber).toBe('221270');
+
+    const apollo = sampleRecordSchema.parse(recordedEntry('astromat-samples-profile'));
+    expect(apollo.sampleComment).toBeUndefined();
+    expect(apollo.tephraName).toBeUndefined();
+    expect(apollo.tephraVolcanoSource).toBeUndefined();
+    expect(apollo.tephraVolcanoNumber).toBeUndefined();
   });
 });
 

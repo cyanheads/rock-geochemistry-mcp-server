@@ -549,7 +549,9 @@ export const searchPublications = tool('rockchem_search_publications', {
         : []),
       ...notices.discardedEntries(call.discarded),
       ...noteNotices.flat(),
-      ...(call.discarded.size === 0 && found.length === 0 ? [emptyTexts.noPublications] : []),
+      ...(call.discarded.size === 0 && found.length === 0
+        ? [emptyTexts.noPublications(query.database)]
+        : []),
       ...(found.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: found.length })]
         : []),

@@ -9,6 +9,8 @@ import type { z } from '@cyanheads/mcp-ts-core';
 import {
   JsonRpcErrorCode,
   McpError,
+  rateLimited,
+  requestCancelled,
   serviceUnavailable,
   timeout,
 } from '@cyanheads/mcp-ts-core/errors';
@@ -65,6 +67,18 @@ const ATTEMPT_TIMEOUT_MS = 30_000;
 
 /** Longest one request waits for its turn before the call is told the server is busy. */
 const MAX_QUEUE_WAIT_MS = 30_000;
+
+/** Minimum gap between consecutive upstream request starts. */
+const MIN_START_GAP_MS = 1_000;
+
+/** Maximum concurrent upstream requests allowed per host. */
+const MAX_CONCURRENT = 2;
+
+/** Longest an optional request waits in the priority gate before shedding. */
+const MAX_OPTIONAL_WAIT_MS = 5_000;
+
+/** Maximum optional requests queued behind required or in-flight work. */
+const MAX_OPTIONAL_QUEUE = 10;
 
 /** Wait before the one retry. A failing host needs seconds, not milliseconds. */
 const RETRY_DELAY_MS = 5_000;
@@ -214,15 +228,224 @@ interface ApiRequest {
   readonly what: string;
 }
 
+/** One optional caller waiting behind required or in-flight work before entering the host pacer. */
+interface OptionalWaiter {
+  onAbort?: (() => void) | undefined;
+  readonly reject: (reason: unknown) => void;
+  readonly run: () => void;
+  shedTimer?: ReturnType<typeof setTimeout> | undefined;
+  readonly signal: AbortSignal;
+}
+
 /** Creates the client for one database, with its own request queue. */
 export function createEarthchemClient(database: DatabaseId): EarthchemClient {
   const pacer = createPacer({
     name: database,
-    minStartGapMs: 1_000,
-    maxConcurrent: 2,
+    minStartGapMs: MIN_START_GAP_MS,
+    maxConcurrent: MAX_CONCURRENT,
     maxQueueDepth: 50,
     cooldown: { baseMs: 5_000, maxMs: 60_000 },
   });
+
+  let disposed = false;
+  let lastStartAt = Number.NEGATIVE_INFINITY;
+  let optionalInFlight = 0;
+  let optionalTimer: ReturnType<typeof setTimeout> | undefined;
+  let requiredInFlight = 0;
+  let requiredWaiting = 0;
+  const optionalQueue: OptionalWaiter[] = [];
+
+  function clearOptionalTimer(): void {
+    if (optionalTimer === undefined) return;
+    clearTimeout(optionalTimer);
+    optionalTimer = undefined;
+  }
+
+  function detachOptional(waiter: OptionalWaiter): void {
+    if (waiter.shedTimer !== undefined) {
+      clearTimeout(waiter.shedTimer);
+      waiter.shedTimer = undefined;
+    }
+    if (waiter.onAbort) {
+      waiter.signal.removeEventListener('abort', waiter.onAbort);
+      waiter.onAbort = undefined;
+    }
+  }
+
+  function removeOptional(waiter: OptionalWaiter): boolean {
+    const index = optionalQueue.indexOf(waiter);
+    if (index === -1) return false;
+    optionalQueue.splice(index, 1);
+    detachOptional(waiter);
+    return true;
+  }
+
+  /**
+   * Builds a local `pacer_shed` error so `withRetry` rethrows it untouched and `getBody` translates
+   * it into `upstreamBusy` with the remaining cooldown or fallback delay.
+   */
+  function optionalShedError(shedKind: 'cooldown' | 'queue_full' | 'wait_elapsed'): McpError {
+    const waitMs =
+      shedKind === 'cooldown'
+        ? pacer.cooldown.remainingMs
+        : Math.max(pacer.cooldown.remainingMs, RETRY_DELAY_MS);
+    const retryAfter = Math.max(1, Math.ceil(waitMs / 1_000));
+    return rateLimited(`Skipped optional ${database} request (${shedKind}).`, {
+      reason: 'pacer_shed',
+      shedKind,
+      retryAfter,
+    });
+  }
+
+  function drainOptionalQueue(makeError: () => unknown): void {
+    clearOptionalTimer();
+    for (const waiter of optionalQueue.splice(0, optionalQueue.length)) {
+      detachOptional(waiter);
+      waiter.reject(makeError());
+    }
+  }
+
+  function shedOptionalQueue(): void {
+    drainOptionalQueue(() => optionalShedError('cooldown'));
+  }
+
+  function canDispatchOptional(now: number): boolean {
+    return (
+      !disposed &&
+      requiredWaiting === 0 &&
+      optionalInFlight === 0 &&
+      requiredInFlight < MAX_CONCURRENT &&
+      pacer.cooldown.remainingMs === 0 &&
+      now - lastStartAt >= MIN_START_GAP_MS
+    );
+  }
+
+  function pumpOptional(): void {
+    clearOptionalTimer();
+    if (disposed || optionalQueue.length === 0) return;
+    if (pacer.cooldown.remainingMs > 0) {
+      shedOptionalQueue();
+      return;
+    }
+    if (requiredWaiting > 0 || optionalInFlight > 0 || requiredInFlight >= MAX_CONCURRENT) return;
+    const now = Date.now();
+    const gapRemaining = lastStartAt + MIN_START_GAP_MS - now;
+    if (gapRemaining > 0) {
+      optionalTimer = setTimeout(() => {
+        optionalTimer = undefined;
+        pumpOptional();
+      }, gapRemaining);
+      optionalTimer.unref?.();
+      return;
+    }
+    const waiter = optionalQueue.shift();
+    if (!waiter) return;
+    detachOptional(waiter);
+    optionalInFlight += 1;
+    waiter.run();
+  }
+
+  function onPacerSettled(): void {
+    if (pacer.cooldown.remainingMs > 0) {
+      shedOptionalQueue();
+      return;
+    }
+    pumpOptional();
+  }
+
+  async function runRequired<T>(
+    signal: AbortSignal,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    requiredWaiting += 1;
+    let started = false;
+    try {
+      return await pacer.run(
+        (runSignal) => {
+          started = true;
+          requiredWaiting -= 1;
+          requiredInFlight += 1;
+          lastStartAt = Date.now();
+          pumpOptional();
+          return task(runSignal);
+        },
+        { signal, maxWaitMs: MAX_QUEUE_WAIT_MS },
+      );
+    } finally {
+      if (started) {
+        requiredInFlight -= 1;
+      } else {
+        requiredWaiting -= 1;
+      }
+      onPacerSettled();
+    }
+  }
+
+  function runOptional<T>(
+    signal: AbortSignal,
+    task: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    if (disposed) {
+      return Promise.reject(requestCancelled(`The ${database} client has been disposed.`));
+    }
+    if (signal.aborted) return Promise.reject(signal.reason);
+    if (pacer.cooldown.remainingMs > 0) return Promise.reject(optionalShedError('cooldown'));
+
+    const execute = (resolve: (value: T) => void, reject: (reason: unknown) => void) => {
+      pacer
+        .run(
+          (runSignal) => {
+            lastStartAt = Date.now();
+            return task(runSignal);
+          },
+          { signal, maxWaitMs: MAX_OPTIONAL_WAIT_MS },
+        )
+        .then(
+          (value) => {
+            optionalInFlight -= 1;
+            onPacerSettled();
+            resolve(value);
+          },
+          (error) => {
+            optionalInFlight -= 1;
+            onPacerSettled();
+            reject(error);
+          },
+        );
+    };
+
+    if (optionalQueue.length === 0 && canDispatchOptional(Date.now())) {
+      optionalInFlight += 1;
+      return new Promise<T>(execute);
+    }
+    if (optionalQueue.length >= MAX_OPTIONAL_QUEUE) {
+      return Promise.reject(optionalShedError('queue_full'));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const waiter: OptionalWaiter = {
+        reject,
+        signal,
+        run: () => execute(resolve, reject),
+      };
+      waiter.shedTimer = setTimeout(() => {
+        waiter.shedTimer = undefined;
+        pumpOptional();
+        if (!removeOptional(waiter)) return;
+        reject(optionalShedError('wait_elapsed'));
+        pumpOptional();
+      }, MAX_OPTIONAL_WAIT_MS);
+      waiter.shedTimer.unref?.();
+      waiter.onAbort = () => {
+        if (!removeOptional(waiter)) return;
+        reject(signal.reason);
+        pumpOptional();
+      };
+      signal.addEventListener('abort', waiter.onAbort, { once: true });
+      optionalQueue.push(waiter);
+      pumpOptional();
+    });
+  }
 
   /** One paced and retried GET. `parse` runs inside the retry, so a garbled body is asked for again. */
   async function getBody<T>(
@@ -232,24 +455,26 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
   ): Promise<T> {
     const { parameters = {}, path, what } = request;
     const { ctx } = call;
+    ctx.signal.throwIfAborted();
     const budgetMs = remainingMs(call);
     if (budgetMs === 0) {
       throw timeout(`This call ran out of time before it could read ${what} from ${database}.`);
     }
+    const optional = call.optional === true;
     const url = requestUrl(BASE_URLS[database], path, parameters);
     try {
       return await withRetry(
         async (attempt) => {
-          const body = await pacer.run(
-            async (signal) => {
-              const response = await fetchWithTimeout(url, ATTEMPT_TIMEOUT_MS, ctx, {
-                headers: { accept: 'application/json' },
-                signal,
-              });
-              return readBody(response, `${what} from ${database}`);
-            },
-            { signal: attempt.signal, maxWaitMs: MAX_QUEUE_WAIT_MS },
-          );
+          const fetchBody = async (signal: AbortSignal) => {
+            const response = await fetchWithTimeout(url, ATTEMPT_TIMEOUT_MS, ctx, {
+              headers: { accept: 'application/json' },
+              signal,
+            });
+            return readBody(response, `${what} from ${database}`);
+          };
+          const body = await (optional
+            ? runOptional(attempt.signal, fetchBody)
+            : runRequired(attempt.signal, fetchBody));
           return parse(body);
         },
         {
@@ -257,7 +482,7 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
           context: ctx,
           signal: ctx.signal,
           deadlineMs: budgetMs,
-          maxRetries: 1,
+          maxRetries: optional ? 0 : 1,
           baseDelayMs: RETRY_DELAY_MS,
           jitter: 0,
           isTransient,
@@ -364,6 +589,8 @@ export function createEarthchemClient(database: DatabaseId): EarthchemClient {
     },
 
     dispose() {
+      disposed = true;
+      drainOptionalQueue(() => requestCancelled(`The ${database} client has been disposed.`));
       pacer.dispose();
     },
 

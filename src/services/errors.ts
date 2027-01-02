@@ -30,12 +30,21 @@ export interface TermCandidate {
   readonly term: string;
 }
 
-const RECOVERY_FOR_UNLISTED: Partial<Record<FilterName, string>> = {
-  samples:
-    'Call rockchem_search_samples with part of the name as name, then use an id it returns. Lunar samples and meteorites need database astromat.',
-  publication:
-    'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+/** Cross-database pointer appended to publication lookup misses and empty publication searches. */
+export const OTHER_DATABASE_PAPERS: Readonly<Record<DatabaseId, string>> = {
+  petdb: 'Papers on lunar samples, meteorites, and asteroids are in database astromat.',
+  astromat: "Papers on Earth's rocks are in database petdb.",
 };
+
+function unlistedRecovery(field: FilterName, database: DatabaseId): string | undefined {
+  if (field === 'samples') {
+    return 'Call rockchem_search_samples with part of the name as name, then use an id it returns. Lunar samples and meteorites need database astromat.';
+  }
+  if (field === 'publication') {
+    return `Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). ${OTHER_DATABASE_PAPERS[database]}`;
+  }
+  return undefined;
+}
 
 /** Candidates that share a name can only be told apart by ID, and `name` takes no ID. */
 const RECOVERY_FOR_SEVERAL_SAMPLES: Partial<Record<FilterName, string>> = {
@@ -104,7 +113,7 @@ export function unknownTerm(details: {
     details.hint ??
     (isWholeList
       ? `Use the names this error lists that cover what you mean, or leave ${field} out.`
-      : RECOVERY_FOR_UNLISTED[field]);
+      : unlistedRecovery(field, database));
   const heading = isWholeList ? `All the names for ${field}` : 'Nearest names';
   const suggestion =
     nearest.length > 0 ? ` ${heading}: ${nearest.map(describeCandidate).join('; ')}.` : '';

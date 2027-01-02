@@ -5,7 +5,7 @@
  */
 
 import { readLookup } from '../call.js';
-import { decodeMarkup } from '../earthchem/decode-markup.js';
+import { decodeEntities, decodeMarkup } from '../earthchem/decode-markup.js';
 import type { EarthchemClient } from '../earthchem/earthchem-client.js';
 import type { AnalysisRecord, CitationRow, MethodRow } from '../earthchem/earthchem-schemas.js';
 import { unknownTerm } from '../errors.js';
@@ -33,6 +33,12 @@ import { exactForm, plainText, tidySpaces, umlautBareForm } from '../vocabulary/
 /** Papers of one database. */
 interface PublicationService {
   /**
+   * Whether `citationNumber` is present in an already-cached publication index. Never triggers a
+   * load; returns `false` when the index is uncached or expired.
+   */
+  hasCachedCitation(citationNumber: number): boolean;
+
+  /**
    * Every paper, read as one request for each of the client's `citationParts` and merged by citation
    * number. Kept for 24 hours. A load takes about 15 seconds.
    *
@@ -58,6 +64,7 @@ interface PublicationService {
   resolve(input: string, call: Call): Promise<readonly ResolvedPublication[]>;
 }
 
+const INDEX_KEY = 'index';
 const INDEX_TTL_MS = 24 * 3_600_000;
 
 /** A citation number alone, or as the responses write it: `citation 5072`. */
@@ -91,7 +98,10 @@ export function createPublicationService(client: EarthchemClient): PublicationSe
   }
 
   const service: PublicationService = {
-    index: (call) => indexes.get('index', call, loadIndex),
+    hasCachedCitation: (citationNumber) =>
+      indexes.peek(INDEX_KEY)?.byCitationNumber.has(citationNumber) === true,
+
+    index: (call) => indexes.get(INDEX_KEY, call, loadIndex),
 
     async methodNotes(citationId, call) {
       return toMethodNotes(await client.citationMethods(citationId, call));
@@ -400,7 +410,7 @@ function buildMethodCatalog(rows: readonly CitationRow[]): MethodCatalogEntry[] 
       const entry = getOrAdd(byName, key, () => ({
         codeCounts: new Map(),
         count: 0,
-        name: tidySpaces(methodName),
+        name: tidySpaces(decodeEntities(methodName)),
         spellings: new Set(),
       }));
       entry.spellings.add(methodName);

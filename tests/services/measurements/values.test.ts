@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { analysisRecordSchema } from '@/services/earthchem/earthchem-schemas.js';
 import {
   convertUnit,
+  isMassFraction,
   mergeEqualRepeats,
   readMeasurements,
   readNumber,
@@ -183,6 +184,67 @@ describe('a mass fraction', () => {
   it('keeps 12 significant digits', () => {
     expect(convertUnit('Ni', 1.234567890123456, 'ppm').value).toBe(1.23456789012);
   });
+
+  it('recognizes mass fractions inside and outside isotope groups', () => {
+    for (const [code, group] of [
+      ['La139', 'IS'],
+      ['Pb208', 'IS'],
+      ['Be9', 'IR'],
+      ['Y89', 'IR'],
+      ['Pb206', 'IR'],
+      ['Th232', 'IR'],
+      ['U238', 'IR'],
+      ['Ra', 'US'],
+      ['Ra226', 'US'],
+      ['Pa231', 'US'],
+      ['He', 'NGAS'],
+      ['He4', 'NGAS'],
+      ['H3', 'NGAS'],
+      ['MgO', 'MAJ'],
+      ['Ni', 'TE'],
+      ['Os(I)', 'TE'],
+      ['N(A)', 'RT'],
+      ['H2', 'VO'],
+    ] as const) {
+      expect(isMassFraction(code, group), `${group}:${code}`).toBe(true);
+    }
+
+    for (const [code, group] of [
+      ['MU_Nd142', 'IS'],
+      ['E_Mo94', 'IS'],
+      ['DELTA_O18', 'IS'],
+      ['CAP_DELTA_O17', 'IS'],
+      ['F(Mg)', 'IS'],
+      ['N15Ex', 'IS'],
+      ['D', 'IS'],
+      ['D47', 'IS'],
+      ['Pb207_Pb206', 'IR'],
+      ['Al26cos', 'IR'],
+      ['U234_U238_ACTIVITY', 'US'],
+      ['He4(NCC)', 'NGAS'],
+      ['Ar40_RG', 'NGAS'],
+      ['Xe136_Xe129 ', 'NGAS'],
+    ] as const) {
+      expect(isMassFraction(code, group), `${group}:${code}`).toBe(false);
+    }
+  });
+
+  it('converts bare nuclides in isotope groups to ppm and leaves non-mass-fraction codes as recorded', () => {
+    expect(convertUnit('La139', 0.0174, 'wt%', 'IS')).toEqual({ unit: 'ppm', value: 174 });
+    expect(convertUnit('Ra226', 21.1, 'ppb', 'US')).toEqual({ unit: 'ppm', value: 0.0211 });
+    expect(convertUnit('Ra', 0.5, 'wt%', 'US')).toEqual({ unit: 'ppm', value: 5_000 });
+    expect(convertUnit('La139', null, 'wt%', 'IS')).toEqual({ unit: 'ppm', value: null });
+
+    expect(convertUnit('MU_Nd142', -11.1, 'ppm', 'IS')).toEqual({ unit: 'ppm', value: -11.1 });
+    expect(convertUnit('E_Mo94', 1, 'ppt', 'IS')).toEqual({ unit: 'ppt', value: 1 });
+    expect(convertUnit('F(Mg)', 2.5, 'wt%', 'IS')).toEqual({ unit: 'wt%', value: 2.5 });
+    expect(convertUnit('MU_Nd142', null, 'ppm', 'IS')).toEqual({ unit: 'ppm', value: null });
+    expect(convertUnit('MU_Nd142', 4.56, 'Ga', 'IS')).toEqual({ unit: 'Ma', value: 4_560 });
+    expect(convertUnit('E_Mo94', 1.01, 'Not Applicable', 'IS')).toEqual({
+      unit: 'unitless',
+      value: 1.01,
+    });
+  });
 });
 
 describe('an age', () => {
@@ -330,6 +392,186 @@ describe('the values of a recorded analysis', () => {
       'VO/Cl',
       'VO/Cl',
     ]);
+  });
+
+  it('keep recorded mass units on isotope anomalies, ratios, and activities instead of scaling to wt%', () => {
+    const muRecord = recordOf('astromat-search-mu-nd142-3612', '113077-7100-R-25');
+    const muValues = readMeasurements(muRecord.variables, byCode).filter(
+      ({ code }) => code === 'MU_Nd142',
+    );
+    expect(muValues).toMatchObject([
+      { code: 'MU_Nd142', group: 'IS', value: -11.1, unit: 'ppm', method: 'CALC' },
+      { code: 'MU_Nd142', group: 'IS', value: -5.1, unit: 'ppm', method: 'TIMS' },
+    ]);
+
+    const emoPpt = recordOf('astromat-search-e-mo94', '116590-7031-R-38');
+    expect(
+      readMeasurements(emoPpt.variables, byCode).find(({ code }) => code === 'E_Mo94'),
+    ).toMatchObject({
+      code: 'E_Mo94',
+      group: 'IS',
+      value: 1.62,
+      unit: 'ppt',
+    });
+
+    const emoNa = recordOf('astromat-search-e-mo94', '113499-11687-R-2');
+    expect(
+      readMeasurements(emoNa.variables, byCode)
+        .filter(({ code }) => code === 'E_Mo94')
+        .map(({ unit, value }) => ({ unit, value })),
+    ).toEqual([
+      { unit: 'unitless', value: 0.18 },
+      { unit: 'unitless', value: 1.03 },
+    ]);
+
+    const activity = recordOf('petdb-search-isotope-nuclides', '0bf9cf20caf68524a0f79952c10af967');
+    expect(
+      readMeasurements(activity.variables, byCode).find(
+        ({ code }) => code === 'U234_U238_ACTIVITY',
+      ),
+    ).toMatchObject({ code: 'U234_U238_ACTIVITY', group: 'US', value: 0.993, unit: 'ppm' });
+
+    const petdbMu = recordOf('petdb-search-isotope-nuclides', '014f91b3ec6ee70d1e119d5ea91ff65f');
+    expect(
+      readMeasurements(petdbMu.variables, byCode).find(({ code }) => code === 'MU_Nd142'),
+    ).toMatchObject({ code: 'MU_Nd142', group: 'IS', value: 0.9, unit: 'ppm' });
+
+    const n15ex = recordOf('astromat-search-isotope-edge', '174547-6395-R-1');
+    expect(
+      readMeasurements(n15ex.variables, byCode).find(({ code }) => code === 'N15Ex'),
+    ).toMatchObject({ code: 'N15Ex', group: 'IS', value: 0.0011, unit: 'ppb' });
+
+    const fmg = recordOf('astromat-search-isotope-edge', '113373-4453-M-100');
+    expect(
+      readMeasurements(fmg.variables, byCode).find(({ code }) => code === 'F(Mg)'),
+    ).toMatchObject({ code: 'F(Mg)', group: 'IS', value: -2.3, unit: 'per mil' });
+  });
+
+  it('convert bare elements and bare nuclides in isotope groups to ppm, not wt%', () => {
+    const la139 = recordOf('petdb-search-isotope-nuclides', '01679bea5fdba465f10bc18252560af1');
+    expect(
+      readMeasurements(la139.variables, byCode).find(({ code }) => code === 'La139'),
+    ).toMatchObject({ code: 'La139', group: 'IS', value: 174, unit: 'ppm' });
+
+    const ra226 = recordOf('petdb-search-isotope-nuclides', '01040c54813697c9548372d83c32d262');
+    expect(
+      readMeasurements(ra226.variables, byCode).find(({ code }) => code === 'Ra226'),
+    ).toMatchObject({ code: 'Ra226', group: 'US', value: 0.0000000211, unit: 'ppm' });
+
+    const ra = recordOf('petdb-search-isotope-nuclides', '05b3e5f374c689a72a64313c9edff479');
+    expect(readMeasurements(ra.variables, byCode).find(({ code }) => code === 'Ra')).toMatchObject({
+      code: 'Ra',
+      group: 'US',
+      value: 0.00000005089,
+      unit: 'ppm',
+    });
+  });
+
+  it('distinguish bare nuclides from non-mass-fraction codes in isotope groups without stripping parentheses', () => {
+    // IS:F(Mg) is Mg isotope fractionation, not fluorine — must not convert wt% to ppm.
+    expect(
+      read({ variable: 'F(Mg)', variableGroup: 'IS', value: '0.5', unit: 'wt%' }),
+    ).toMatchObject({
+      unit: 'wt%',
+      value: 0.5,
+    });
+    expect(
+      read({ variable: 'Pb207_Pb206', variableGroup: 'IR', value: '0.0493', unit: 'ppm' }),
+    ).toMatchObject({ unit: 'ppm', value: 0.0493 });
+    expect(
+      read({ variable: 'He4_Ne20', variableGroup: 'NGAS', value: '12', unit: 'ppm' }),
+    ).toMatchObject({ unit: 'ppm', value: 12 });
+    // Ages and Not Applicable still normalize on non-mass-fraction isotope codes.
+    expect(
+      read({ variable: 'MU_Nd142', variableGroup: 'IS', value: '2.5', unit: 'Ga' }),
+    ).toMatchObject({ unit: 'Ma', value: 2_500 });
+    expect(
+      read({ variable: 'MU_Nd142', variableGroup: 'IS', value: '1.2', unit: 'Not Applicable' }),
+    ).toMatchObject({ unit: 'unitless', value: 1.2 });
+
+    // Bare nuclides across all four isotope groups convert mass units to ppm.
+    for (const [group, code] of [
+      ['IS', 'La139'],
+      ['IS', 'Pb208'],
+      ['IR', 'Be9'],
+      ['IR', 'Y89'],
+      ['IR', 'Th232'],
+      ['IR', 'U238'],
+      ['IR', 'Pb206'],
+      ['US', 'Pa231'],
+      ['US', 'Ra226'],
+      ['US', 'Ra'],
+      ['NGAS', 'He4'],
+    ] as const) {
+      expect(
+        read({ variable: code, variableGroup: group, value: '0.5', unit: 'wt%' }),
+      ).toMatchObject({ unit: 'ppm', value: 5_000 });
+    }
+
+    // Outside isotope groups, behavior is unchanged.
+    for (const code of ['H2', 'N2', 'O2']) {
+      expect(
+        read({ variable: code, variableGroup: 'VO', value: '500', unit: 'ppm' }),
+      ).toMatchObject({ unit: 'wt%', value: 0.05 });
+    }
+    for (const [group, code] of [
+      ['TE', 'Os(I)'],
+      ['RT', 'N(A)'],
+      ['RT', 'N(B)'],
+    ] as const) {
+      expect(
+        read({ variable: code, variableGroup: group, value: '0.5', unit: 'wt%' }),
+      ).toMatchObject({ unit: 'ppm', value: 5_000 });
+    }
+  });
+
+  it('decode HTML character references in laboratory and methodName while dropping placeholders', () => {
+    const entry = read({
+      variable: 'MgO',
+      variableGroup: 'MAJ',
+      value: '8.5',
+      unit: 'wt%',
+      laboratory: 'TEXAS A&amp;M &lt;1&gt; <sub>lab</sub>',
+      methodName: 'ICP&#45;MS &amp; TIMS',
+    });
+    expect(entry).toMatchObject({
+      laboratory: 'TEXAS A&M <1> <sub>lab</sub>',
+      methodName: 'ICP-MS & TIMS',
+    });
+
+    const blankEntity = read({
+      variable: 'MgO',
+      variableGroup: 'MAJ',
+      value: '8.5',
+      unit: 'wt%',
+      laboratory: '&nbsp;',
+      methodName: 'UNKNOWN',
+    });
+    expect(blankEntity).not.toHaveProperty('laboratory');
+    expect(blankEntity).not.toHaveProperty('methodName');
+
+    // PetDB record-level methodNote still attaches when both record and value carry entities.
+    const record = analysisRecordSchema.parse({
+      batchId: 'petdb-entity-lab',
+      analysisActionDescription: 'Powdered &amp; fused',
+      methodCode: 'ICPMS',
+      laboratory: 'TEXAS A&amp;M',
+      variables: [
+        {
+          variable: 'Ni',
+          variableGroup: 'TE',
+          value: '100',
+          unit: 'ppm',
+          methodCode: 'ICPMS',
+          laboratory: 'TEXAS A&amp;M',
+        },
+      ],
+    });
+    const [measured] = readMeasurements(record.variables, byCode, record);
+    expect(measured).toMatchObject({
+      laboratory: 'TEXAS A&M',
+      methodNote: 'Powdered & fused',
+    });
   });
 });
 

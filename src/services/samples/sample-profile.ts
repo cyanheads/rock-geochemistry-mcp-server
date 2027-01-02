@@ -3,9 +3,10 @@
  * @module services/samples/sample-profile
  */
 
-import { decodeMarkup } from '../earthchem/decode-markup.js';
+import { decodeEntities, decodeMarkup, decodeTrimmed } from '../earthchem/decode-markup.js';
 import type { SampleRecord } from '../earthchem/earthchem-schemas.js';
 import { withoutPlaceholder } from '../measurements/values.js';
+import { decodeRecordText } from '../publications/publication-index.js';
 import { PATH_SEPARATOR } from '../resolved-query.js';
 import type { DatabaseId, SampleProfile } from '../types.js';
 
@@ -20,13 +21,22 @@ function distinctEntries<T>(entries: readonly T[]): T[] {
  */
 function toNames(record: SampleRecord, database: DatabaseId): SampleProfile['names'] {
   const { rootParent, sampleName, sampleNames } = record;
-  const used = sampleNames.flatMap(({ citationCode: source, sampleName: name }) =>
-    name === undefined
-      ? []
-      : [{ name: name.trim(), ...(source !== undefined && { source: source.trim() }) }],
-  );
+  const used = sampleNames.flatMap(({ citationCode: source, sampleName: name }) => {
+    const decodedName = decodeTrimmed(name);
+    if (decodedName === undefined) return [];
+    const decodedSource = source === undefined ? undefined : decodeRecordText(source);
+    return [
+      {
+        name: decodedName,
+        ...(decodedSource !== undefined && decodedSource !== '' && { source: decodedSource }),
+      },
+    ];
+  });
   const own = [database === 'astromat' ? rootParent : undefined, sampleName]
-    .flatMap((name) => (name === undefined ? [] : [{ name: name.trim() }]))
+    .flatMap((name) => {
+      const decodedName = decodeTrimmed(name);
+      return decodedName === undefined ? [] : [{ name: decodedName }];
+    })
     .filter(({ name }) => !used.some((entry) => entry.name === name));
   return distinctEntries([...own, ...used]);
 }
@@ -35,10 +45,17 @@ function toNames(record: SampleRecord, database: DatabaseId): SampleProfile['nam
 function toClassifications({ sampleTaxons }: SampleRecord): SampleProfile['classifications'] {
   const classified = sampleTaxons.flatMap(({ citationCode: source, name, type }) => {
     const path = [...(type?.split(':') ?? []), name ?? '']
-      .map((part) => part.trim())
+      .map((part) => decodeEntities(part).trim())
       .filter((part) => part !== '')
       .join(PATH_SEPARATOR);
-    return path === '' ? [] : [{ path, ...(source !== undefined && { source: source.trim() }) }];
+    if (path === '') return [];
+    const decodedSource = source === undefined ? undefined : decodeRecordText(source);
+    return [
+      {
+        path,
+        ...(decodedSource !== undefined && decodedSource !== '' && { source: decodedSource }),
+      },
+    ];
   });
   return distinctEntries(classified);
 }
@@ -54,21 +71,37 @@ export function toSampleProfile(record: SampleRecord, database: DatabaseId): Sam
         : rawMax !== undefined
           ? { max: rawMax }
           : undefined;
-  const comment = record.sampleComment?.trim();
-  const expedition = withoutPlaceholder(record.sampleExpedition);
+  const comment =
+    record.sampleComment === undefined
+      ? undefined
+      : withoutPlaceholder(decodeMarkup(record.sampleComment));
+  const expedition = withoutPlaceholder(decodeTrimmed(record.sampleExpedition));
   const geologicAge = record.sampleGeologicAgeAge?.trim();
-  const parent = record.rootParent?.trim();
+  const parent = decodeTrimmed(record.rootParent);
+  const tephra = withoutPlaceholder(decodeTrimmed(record.tephraName));
   const texture = record.sampleRockTexture?.trim();
+  const volcano = withoutPlaceholder(decodeTrimmed(record.tephraVolcanoSource));
+  const volcanoNumber = withoutPlaceholder(decodeTrimmed(record.tephraVolcanoNumber));
   return {
     id: record.sampleId,
     database,
     names: toNames(record, database),
     classifications: toClassifications(record),
-    features: record.sampleGeoFeatures.map(({ name, type }) => ({
-      name: name.trim(),
-      ...(type !== undefined && { type }),
-    })),
-    tectonicSettings: record.sampleGeologicSettings.map((setting) => setting.trim()),
+    features: record.sampleGeoFeatures.flatMap(({ name, type }) => {
+      const decodedName = decodeTrimmed(name);
+      if (decodedName === undefined) return [];
+      const decodedType = decodeTrimmed(type);
+      return [
+        {
+          name: decodedName,
+          ...(decodedType !== undefined && { type: decodedType }),
+        },
+      ];
+    }),
+    tectonicSettings: record.sampleGeologicSettings.flatMap((setting) => {
+      const decoded = decodeTrimmed(setting);
+      return decoded === undefined ? [] : [decoded];
+    }),
     identifiers: record.sampleIdentifiers.map(({ link: url, type = 'unrecorded', value }) => ({
       type,
       value: value.trim(),
@@ -80,6 +113,9 @@ export function toSampleProfile(record: SampleRecord, database: DatabaseId): Sam
     ...(expedition !== undefined && { expedition }),
     ...(geologicAge !== undefined && { geologicAge }),
     ...(texture !== undefined && { texture }),
-    ...(comment !== undefined && { comment: decodeMarkup(comment) }),
+    ...(comment !== undefined && { comment }),
+    ...(tephra !== undefined && { tephra }),
+    ...(volcano !== undefined && { volcano }),
+    ...(volcanoNumber !== undefined && { volcanoNumber }),
   };
 }

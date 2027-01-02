@@ -6,6 +6,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { optionalCall } from '@/services/call.js';
 import {
   createEarthchemClient,
   type EarthchemClient,
@@ -13,7 +14,16 @@ import {
 } from '@/services/earthchem/earthchem-client.js';
 import type { SearchFilters } from '@/services/earthchem/earthchem-parameters.js';
 import type { DatabaseId } from '@/services/types.js';
-import { finish, installFakeNetwork, json, makeCall } from '../../helpers/fake-network.js';
+import {
+  answerAfter,
+  finish,
+  hangs,
+  installFakeNetwork,
+  json,
+  makeCall,
+  status,
+  watch,
+} from '../../helpers/fake-network.js';
 import { recorded, recordedEntry, recordedText } from '../../helpers/recorded.js';
 
 const BASALT: SearchFilters = {
@@ -622,5 +632,291 @@ describe('methods vocabulary', () => {
     );
     expect(error).toBeInstanceOf(Error);
     expect(network.requests).toHaveLength(0);
+  });
+});
+
+describe('optional priority gate', () => {
+  const sampleProfile = () => json(recordedText('petdb-samples-profile'));
+  const sampleId = '827e245c199e5ca0723cddf1c7ce9982';
+
+  it('dispatches a single idle optional request immediately with zero extra delay', async () => {
+    const network = installFakeNetwork(sampleProfile());
+    const { at, value } = await finish(() =>
+      clientFor('petdb').sample(sampleId, optionalCall(makeCall())),
+    );
+    expect(at).toBe(0);
+    expect(value?.sampleId).toBe(sampleId);
+    expect(network.requests.map((req) => req.at)).toEqual([0]);
+  });
+
+  it('lets required calls jump ahead of queued optional requests without hitting queue_full', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork();
+    network.otherwise(({ url }) =>
+      url.pathname.endsWith('/r1') ? answerAfter(3_000, listOf([])) : listOf([]),
+    );
+
+    // One required call occupies t=0 so subsequent optional calls must queue behind the 1 s gap.
+    const r1 = watch(() => client.sample('r1', makeCall()));
+    // 15 optional calls arrive at t=0: first 10 queue, last 5 shed immediately as upstream_busy.
+    const optionals = Array.from({ length: 15 }, (_, index) =>
+      watch(() => client.sample(`o${index}`, optionalCall(makeCall()))),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(optionals.slice(10).every((call) => call.settled())).toBe(true);
+    for (const call of optionals.slice(10)) {
+      expect((await call.outcome).error).toMatchObject({
+        code: JsonRpcErrorCode.RateLimited,
+        data: { reason: 'upstream_busy', database: 'petdb' },
+      });
+    }
+
+    // Two required calls arrive at t=500 behind the 10 queued optional calls and must dispatch FIRST.
+    await vi.advanceTimersByTimeAsync(500);
+    const r2 = watch(() => client.sample('r2', makeCall()));
+    const r3 = watch(() => client.sample('r3', makeCall()));
+
+    await vi.runAllTimersAsync();
+    expect((await r1.outcome).error).toBeUndefined();
+    expect((await r2.outcome).error).toBeUndefined();
+    expect((await r3.outcome).error).toBeUndefined();
+
+    const dispatched = network.requests.map(({ at, url }) => [at, url.pathname.split('/').pop()]);
+    expect(dispatched.slice(0, 4)).toEqual([
+      [0, 'r1'],
+      [1_000, 'r2'],
+      [2_000, 'r3'],
+      [3_000, 'o0'],
+    ]);
+  });
+
+  it('caps optional requests at 1 in flight so the 2nd pacer slot stays free for a required call', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork();
+    network.otherwise(({ url }) =>
+      url.pathname.endsWith('/o1') ? answerAfter(4_000, listOf([])) : listOf([]),
+    );
+
+    const o1 = watch(() => client.sample('o1', optionalCall(makeCall())));
+    const o2 = watch(() => client.sample('o2', optionalCall(makeCall())));
+    await vi.advanceTimersByTimeAsync(1_000);
+    // At t=1_000, o1 is still in flight; o2 must NOT occupy the second concurrency slot.
+    expect(network.requests.map(({ url }) => url.pathname.split('/').pop())).toEqual(['o1']);
+
+    // A required call arriving at t=1_000 takes the free 2nd slot immediately!
+    const req = watch(() => client.sample('req', makeCall()));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(network.requests.map(({ at, url }) => [at, url.pathname.split('/').pop()])).toEqual([
+      [0, 'o1'],
+      [1_000, 'req'],
+    ]);
+
+    await vi.runAllTimersAsync();
+    expect((await o1.outcome).error).toBeUndefined();
+    expect((await req.outcome).error).toBeUndefined();
+    expect((await o2.outcome).error).toBeUndefined();
+    // o2 starts only after o1 completes at t=4_000.
+    expect(network.requests[2]).toMatchObject({ at: 4_000 });
+  });
+
+  it('dispatches a queued optional request after a queued required call starts and leaves a slot free', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork();
+    network.otherwise(({ url }) =>
+      url.pathname.endsWith('/r2') ? answerAfter(8_000, listOf([])) : listOf([]),
+    );
+
+    // r1 completes at t=0, leaving the 1s minStartGap active until t=1_000.
+    const r1 = watch(() => client.sample('r1', makeCall()));
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await r1.outcome).error).toBeUndefined();
+
+    // r2 queues in pacer for t=1_000, then o1 arrives behind r2 at t=300.
+    const r2 = watch(() => client.sample('r2', makeCall()));
+    await vi.advanceTimersByTimeAsync(100);
+    const o1 = watch(() => client.sample('o1', optionalCall(makeCall())));
+
+    await vi.advanceTimersByTimeAsync(2_000);
+    // r2 dispatched at t=1_000 (taking 1 of 2 slots); o1 must still wake up at t=2_000 in slot 2.
+    expect(network.requests.map(({ at, url }) => [at, url.pathname.split('/').pop()])).toEqual([
+      [0, 'r1'],
+      [1_000, 'r2'],
+      [2_000, 'o1'],
+    ]);
+    await vi.runAllTimersAsync();
+    expect((await r2.outcome).error).toBeUndefined();
+    expect((await o1.outcome).error).toBeUndefined();
+  });
+
+  it('sheds optional requests immediately during a 429 cooldown without waiting or sending a fetch', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork(status(429, { 'retry-after': '10' }), sampleProfile());
+
+    // A required call hits 429 at t=0, opening a 10 s cooldown.
+    const req = watch(() => client.sample(sampleId, makeCall()));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(network.requests).toHaveLength(1);
+
+    // Optional call arriving mid-cooldown sheds immediately with the remaining ~8 s retryAfter.
+    const opt = watch(() => client.sample('opt', optionalCall(makeCall())));
+    await vi.advanceTimersByTimeAsync(0);
+    const optOutcome = await opt.outcome;
+    expect(optOutcome.at).toBe(0);
+    expect(optOutcome.error).toMatchObject({
+      code: JsonRpcErrorCode.RateLimited,
+      data: { reason: 'upstream_busy', database: 'petdb', retryAfter: 8 },
+    });
+    expect(network.requests).toHaveLength(1);
+
+    await vi.runAllTimersAsync();
+    expect((await req.outcome).value?.sampleId).toBe(sampleId);
+    expect(network.requests).toHaveLength(2);
+  });
+
+  it('sheds already-queued optional waiters immediately when a 429 triggers cooldown', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork(
+      answerAfter(1_000, status(429, { 'retry-after': '12' })),
+      sampleProfile(),
+    );
+
+    const req = watch(() => client.sample('r1', makeCall()));
+    await vi.advanceTimersByTimeAsync(200);
+    const opt = watch(() => client.sample('o1', optionalCall(makeCall())));
+    expect(opt.settled()).toBe(false);
+
+    // At t=1_000, r1 receives 429; queued o1 must shed at t=1_000 (at=800 from its start), not wait 5 s.
+    await vi.advanceTimersByTimeAsync(800);
+    expect(opt.settled()).toBe(true);
+    expect(await opt.outcome).toMatchObject({
+      at: 800,
+      error: expect.objectContaining({
+        code: JsonRpcErrorCode.RateLimited,
+        data: expect.objectContaining({ reason: 'upstream_busy', retryAfter: 12 }),
+      }),
+    });
+    expect(network.requests).toHaveLength(1);
+    await vi.runAllTimersAsync();
+    expect((await req.outcome).value?.sampleId).toBe(sampleId);
+    expect(network.requests).toHaveLength(2);
+  });
+
+  it('lets a required call arriving during the 1 s start gap beat an optional call already waiting in the gap', async () => {
+    const client = clientFor('petdb');
+    const network = installFakeNetwork();
+    network.otherwise(() => listOf([]));
+
+    const r1 = watch(() => client.sample('r1', makeCall()));
+    await vi.advanceTimersByTimeAsync(200);
+    expect((await r1.outcome).error).toBeUndefined();
+
+    // o1 arrives at t=200 (held by the 1 s gap), then r2 arrives at t=500.
+    const o1 = watch(() => client.sample('o1', optionalCall(makeCall())));
+    await vi.advanceTimersByTimeAsync(300);
+    const r2 = watch(() => client.sample('r2', makeCall()));
+
+    await vi.runAllTimersAsync();
+    expect((await r2.outcome).error).toBeUndefined();
+    expect((await o1.outcome).error).toBeUndefined();
+    expect(network.requests.map(({ at, url }) => [at, url.pathname.split('/').pop()])).toEqual([
+      [0, 'r1'],
+      [1_000, 'r2'],
+      [2_000, 'o1'],
+    ]);
+  });
+
+  it.each([
+    ['HTTP 503', () => status(503), JsonRpcErrorCode.ServiceUnavailable, 'upstream_unavailable'],
+    ['HTTP 504', () => status(504), JsonRpcErrorCode.Timeout, 'upstream_unavailable'],
+    [
+      'HTTP 429',
+      () => status(429, { 'retry-after': '5' }),
+      JsonRpcErrorCode.RateLimited,
+      'upstream_busy',
+    ],
+    [
+      'network failure',
+      () => new TypeError('fetch failed'),
+      JsonRpcErrorCode.ServiceUnavailable,
+      'upstream_unavailable',
+    ],
+  ])(
+    'skips retries on optional requests for %s while required requests still retry once',
+    async (_name, makeFailure, expectedCode, expectedReason) => {
+      const optClient = clientFor('petdb');
+      const optNetwork = installFakeNetwork(makeFailure(), sampleProfile());
+      const optOutcome = await finish(() => optClient.sample(sampleId, optionalCall(makeCall())));
+      expect(optOutcome.error).toMatchObject({
+        code: expectedCode,
+        data: { reason: expectedReason, database: 'petdb' },
+      });
+      expect(optNetwork.requests).toHaveLength(1);
+
+      const reqClient = clientFor('petdb');
+      const reqNetwork = installFakeNetwork(makeFailure(), sampleProfile());
+      const reqOutcome = await finish(() => reqClient.sample(sampleId, makeCall()));
+      expect(reqOutcome.value?.sampleId).toBe(sampleId);
+      expect(reqNetwork.requests).toHaveLength(2);
+    },
+  );
+
+  it('bounds optional queue waits, respects shorter budgets and zero budget, and cleans up on abort and dispose', async () => {
+    // Zero budget sends nothing and throws Timeout.
+    const zeroClient = clientFor('petdb');
+    const zeroNetwork = installFakeNetwork(sampleProfile());
+    const zeroOutcome = await finish(() =>
+      zeroClient.sample(sampleId, optionalCall(makeCall({ budgetMs: 0 }))),
+    );
+    expect(zeroOutcome.error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+    expect(zeroNetwork.requests).toHaveLength(0);
+
+    // Optional wait cap (5 s) sheds behind two hanging required calls; shorter budget (2 s) times out.
+    const busyClient = clientFor('petdb');
+    const busyNetwork = installFakeNetwork();
+    busyNetwork.otherwise(() => hangs);
+    watch(() => busyClient.sample('r1', makeCall()));
+    watch(() => busyClient.sample('r2', makeCall()));
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const abortController = new AbortController();
+    const abortReason = new Error('optional caller cancelled');
+    const aborted = watch(() =>
+      busyClient.sample('o-abort', optionalCall(makeCall({ signal: abortController.signal }))),
+    );
+    const shortBudget = watch(() =>
+      busyClient.sample('o-short', optionalCall(makeCall({ budgetMs: 2_000 }))),
+    );
+    const capped = watch(() => busyClient.sample('o-cap', optionalCall(makeCall())));
+
+    await vi.advanceTimersByTimeAsync(500);
+    abortController.abort(abortReason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await aborted.outcome).toMatchObject({ at: 500, error: abortReason });
+
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(await shortBudget.outcome).toMatchObject({
+      at: 2_000,
+      error: expect.objectContaining({ code: JsonRpcErrorCode.Timeout }),
+    });
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(await capped.outcome).toMatchObject({
+      at: 5_000,
+      error: expect.objectContaining({
+        code: JsonRpcErrorCode.RateLimited,
+        data: expect.objectContaining({ reason: 'upstream_busy' }),
+      }),
+    });
+
+    // dispose() rejects queued optional waiters cleanly without sending them.
+    const queuedForDispose = watch(() => busyClient.sample('o-dispose', optionalCall(makeCall())));
+    busyClient.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(queuedForDispose.settled()).toBe(true);
+    expect((await queuedForDispose.outcome).error).toMatchObject({
+      code: JsonRpcErrorCode.RequestCancelled,
+    });
+    expect(busyNetwork.requests).toHaveLength(2);
+    await vi.runAllTimersAsync();
   });
 });

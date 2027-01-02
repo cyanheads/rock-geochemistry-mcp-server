@@ -251,6 +251,10 @@ export const publicationRefSchema = z.object({
   code: z.string().describe('Short citation, such as "GOSS, 2010".'),
   year: z.number().optional().describe('Publication year.'),
   doi: z.string().optional().describe('DOI, when the database has one.'),
+  bibcode: z
+    .string()
+    .optional()
+    .describe('ADS bibcode, when the paper has no DOI and the database records one.'),
 });
 
 /** One entry of `citation`: how to cite one database and the papers behind a result. */
@@ -398,6 +402,12 @@ export function toScan(status: ScanStatus): ScanOutput {
 
 /** Fills the fields of {@link publicationRefSchema}. */
 export function toPublication(ref: PublicationRef): z.output<typeof publicationRefSchema> {
-  const { citationNumber, code, doi, year } = ref;
-  return { citation_number: citationNumber, code, year, doi };
+  const { bibcode, citationNumber, code, doi, year } = ref;
+  return {
+    citation_number: citationNumber,
+    code,
+    ...(year !== undefined && { year }),
+    ...(doi !== undefined && { doi }),
+    ...(doi === undefined && bibcode !== undefined && { bibcode }),
+  };
 }

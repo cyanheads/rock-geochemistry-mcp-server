@@ -34,6 +34,12 @@ export interface Call {
   readonly deadline: number;
   /** Includes losses from cached dependencies, once per list. */
   readonly discarded: Set<Discarded>;
+  /**
+   * True for best-effort secondary lookups (such as alternative-form counts or empty-result hints)
+   * that yield to required calls in the host pacer, shed immediately during a cooldown, and skip
+   * retries.
+   */
+  readonly optional?: boolean;
 }
 
 /* ------------------------------------------------------------------ */
@@ -201,6 +207,9 @@ export interface ResolvedMaterial {
  * nickel is filed in both `MAJ` and `TE`. In any other group, the group is part of the variable.
  */
 export const MASS_FRACTION_GROUPS = ['MAJ', 'TE', 'REE', 'VO', 'SPEC'] as const;
+
+/** Variable groups whose codes name isotopes, isotope ratios, anomalies, or noble gases. */
+export const ISOTOPE_GROUPS = ['IR', 'IS', 'NGAS', 'US'] as const;
 
 /** One variable a call reads. An input such as `REE` gives several. */
 export interface ResolvedVariable {
@@ -436,10 +445,18 @@ export interface AnalysisSample {
   readonly name?: string;
   /** The specimen, dredge haul, or drill hole the sample came from. */
   readonly parent?: string;
+  /** Sample description, markup decoded. PetDB only. */
+  readonly sampleComment?: string;
   readonly tectonicSettings: readonly string[];
+  /** Tephra bed name. PetDB only. */
+  readonly tephra?: string;
   readonly texture?: string;
   /** Classification from the root: `['igneous', 'volcanic', 'mafic', 'BASALT']`. Empty when unrecorded. */
   readonly typePath: readonly string[];
+  /** Source volcano of a tephra sample. PetDB only. */
+  readonly volcano?: string;
+  /** Smithsonian volcano number, as text. PetDB only. */
+  readonly volcanoNumber?: string;
 }
 
 /** The paper an analysis came from, as its record cites it. */
@@ -671,7 +688,13 @@ export interface SampleProfile {
   readonly names: readonly { readonly name: string; readonly source?: string }[];
   readonly parent?: string;
   readonly tectonicSettings: readonly string[];
+  /** Tephra bed name. PetDB only. */
+  readonly tephra?: string;
   readonly texture?: string;
+  /** Source volcano of a tephra sample. PetDB only. */
+  readonly volcano?: string;
+  /** Smithsonian volcano number, as text. PetDB only. */
+  readonly volcanoNumber?: string;
 }
 
 /** What a sample name or ID led to. */
@@ -776,6 +799,11 @@ export interface DatabaseStatus {
  * `Timeout`. The reasons listed below are those a method adds.
  */
 export interface DatabaseSource {
+  /**
+   * Whether `citationNumber` exists in this database. Checks any cached publication index without
+   * loading it, otherwise probes the database's analysis records.
+   */
+  hasCitation(citationNumber: number, call: Call): Promise<boolean>;
   readonly id: DatabaseId;
 
   /** Method notes of one paper, by `PublicationRef.citationId`. Empty when it has none. */

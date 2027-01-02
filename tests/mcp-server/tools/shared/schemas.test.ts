@@ -14,6 +14,7 @@ import {
   noticesTrailer,
   optionalVariables,
   provenanceSchema,
+  publicationRefSchema,
   requiredVariables,
   resolvedSchema,
   scanSchema,
@@ -347,6 +348,39 @@ it('fills a paper, without the fields the database lacks', () => {
     citation_number: 6,
     code: 'CLAGUE, 1981',
   });
+});
+
+it('emits bibcode only when doi is absent and omits the key when doi is present (#40)', () => {
+  const noDoi = toPublication({
+    bibcode: '1972afls.conf..206C',
+    citationNumber: 90,
+    code: 'CHRISTIAN,1972',
+    year: 1972,
+  });
+  expect(noDoi).toEqual({
+    bibcode: '1972afls.conf..206C',
+    citation_number: 90,
+    code: 'CHRISTIAN,1972',
+    year: 1972,
+  });
+  expect(noDoi).not.toHaveProperty('doi');
+  expect(publicationRefSchema.safeParse(noDoi).success).toBe(true);
+
+  const both = toPublication({
+    bibcode: '1973E&PSL..18..237C',
+    citationNumber: 84,
+    code: 'CHAPPELL,1973',
+    doi: '10.1016/0012-821x(73)90062-9',
+    year: 1973,
+  });
+  expect(both).toEqual({
+    citation_number: 84,
+    code: 'CHAPPELL,1973',
+    doi: '10.1016/0012-821x(73)90062-9',
+    year: 1973,
+  });
+  expect(both).not.toHaveProperty('bibcode');
+  expect(publicationRefSchema.shape.bibcode.description).toMatch(/no DOI/i);
 });
 
 it('reads provenance back from storage as it was written', () => {

@@ -142,18 +142,36 @@ describe('a term that matches nothing', () => {
     expect(message).not.toMatch(/nearest/i);
   });
 
+  it('has a recovery of its own for samples, which has no vocabulary', () => {
+    const { data } = unknownTerm({ database: 'petdb', field: 'samples', input: 'Allende' });
+    expect(data).toMatchObject({
+      recovery: {
+        hint: 'Call rockchem_search_samples with part of the name as name, then use an id it returns. Lunar samples and meteorites need database astromat.',
+      },
+    });
+  });
+
   it.each([
     [
-      'samples',
-      'Call rockchem_search_samples with part of the name as name, then use an id it returns. Lunar samples and meteorites need database astromat.',
+      'petdb',
+      'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
     ],
     [
-      'publication',
-      'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+      'astromat',
+      "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.",
     ],
-  ] as const)('has a recovery of its own for %s, which has no vocabulary', (field, hint) => {
-    const { data } = unknownTerm({ database: 'petdb', field, input: 'Allende' });
+  ] as const)('has a database-aware publication recovery on %s (#37, #38)', (database, hint) => {
+    const { data } = unknownTerm({ database, field: 'publication', input: '999999' });
     expect(data).toMatchObject({ recovery: { hint } });
+    expect(hint).not.toContain('and the same database');
+
+    const overridden = unknownTerm({
+      database,
+      field: 'publication',
+      hint: 'Custom hint.',
+      input: '999999',
+    });
+    expect(overridden.data).toMatchObject({ recovery: { hint: 'Custom hint.' } });
   });
 });
 

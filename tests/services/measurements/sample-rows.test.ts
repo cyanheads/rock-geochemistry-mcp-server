@@ -104,6 +104,47 @@ describe('a row for each sample', () => {
     });
   });
 
+  it('aggregates sampleComment, tephra, volcano, and volcanoNumber via mostCommon across partial-null analyses (#41)', async () => {
+    const { rows } = await table([
+      analysed('a', 'A', [mgo(1)], { sample: {} }),
+      analysed('b', 'A', [mgo(2)], {
+        sample: {
+          sampleComment: 'RING TRENCH GROUP',
+          tephra: 'A01_A8',
+          volcano: 'ALUTO',
+          volcanoNumber: '221270',
+        },
+      }),
+      analysed('c', 'A', [mgo(3)], {
+        sample: {
+          sampleComment: 'RING TRENCH GROUP',
+          volcano: 'ALUTO',
+          volcanoNumber: '221270',
+        },
+      }),
+      analysed('d', 'A', [mgo(4)], {
+        sample: {
+          sampleComment: 'MINOR NOTE',
+          tephra: 'B02',
+          volcano: 'SUSWA',
+          volcanoNumber: '222110',
+        },
+      }),
+    ]);
+    // Partial-null analyses do not overwrite recorded values; ties break deterministically by compareText.
+    expect(rows[0]).toMatchObject({
+      sampleComment: 'RING TRENCH GROUP',
+      tephra: 'A01_A8',
+      volcano: 'ALUTO',
+      volcanoNumber: '221270',
+    });
+
+    const { rows: empty } = await table([analysed('e', 'E', [mgo(5)])]);
+    for (const field of ['sampleComment', 'tephra', 'volcano', 'volcanoNumber']) {
+      expect(empty[0]).not.toHaveProperty(field);
+    }
+  });
+
   it('leaves a variable without a value out, and never makes it zero', async () => {
     expect(valuesOf(await table([analysed('a', 'A', [mgo(0)])]))).toEqual([{ MgO: 0 }]);
   });
@@ -228,6 +269,60 @@ describe('a row for each analysis', () => {
     ]) {
       expect(rows[2]).not.toHaveProperty(absent);
     }
+  });
+
+  it('sorts joined laboratories deterministically by code unit while keeping methods array order (#36)', async () => {
+    const { rows } = await table(
+      [
+        analysed('a', 'A', [
+          mgo(7.5, { laboratory: 'ZHEJIANG UNIVERSITY', method: 'LA-ICPMS' }),
+          strontium(0.703, {
+            laboratory: 'THE SECOND INSTITUTE OF OCEANOGRAPHY',
+            method: 'EMP',
+          }),
+        ]),
+        analysed('b', 'B', [
+          mgo(8.1, { laboratory: 'UNIVERSITY OF TASMANIA', method: 'XRF' }),
+          strontium(0.704, { laboratory: 'MONASH UNIVERSITY', method: 'TIMS' }),
+        ]),
+        analysed('c', 'C', [
+          mgo(8.5, { laboratory: 'oceanic lab', method: 'EMP' }),
+          strontium(0.705, { laboratory: 'SPREADING LAB', method: 'LA-ICPMS' }),
+        ]),
+      ],
+      { per: 'analysis' },
+    );
+    expect(rows.map((row) => (row.per === 'analysis' ? row.laboratory : undefined))).toEqual([
+      'THE SECOND INSTITUTE OF OCEANOGRAPHY | ZHEJIANG UNIVERSITY',
+      'MONASH UNIVERSITY | UNIVERSITY OF TASMANIA',
+      // Code-unit order: uppercase 'S' (83) precedes lowercase 'o' (111).
+      'SPREADING LAB | oceanic lab',
+    ]);
+    // Inline rows[].methods preserves existing record order.
+    expect(rows[0]?.methods).toEqual(['LA-ICPMS', 'EMP']);
+    expect(rows[1]?.methods).toEqual(['XRF', 'TIMS']);
+  });
+
+  it('carries sampleComment, tephra, volcano, and volcanoNumber onto per-analysis rows (#41)', async () => {
+    const { rows } = await table(
+      [
+        analysed('a', 'A', [mgo(7.4)], {
+          sample: {
+            sampleComment: 'PUMICE #3',
+            tephra: 'PUMICE #3',
+            volcano: 'BOSET-BERICHA',
+            volcanoNumber: '221210',
+          },
+        }),
+      ],
+      { per: 'analysis' },
+    );
+    expect(rows[0]).toMatchObject({
+      sampleComment: 'PUMICE #3',
+      tephra: 'PUMICE #3',
+      volcano: 'BOSET-BERICHA',
+      volcanoNumber: '221210',
+    });
   });
 });
 

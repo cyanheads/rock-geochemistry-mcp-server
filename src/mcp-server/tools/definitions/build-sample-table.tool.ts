@@ -33,14 +33,20 @@ import {
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
 import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
-import { explainEmpty } from '../shared/empty-result.js';
+import { explainEmpty, verifyCitation } from '../shared/empty-result.js';
 import {
   analysisFilterFields,
   filterAliases,
   filterNotices,
   readFilters,
 } from '../shared/filters.js';
-import { ironFormsSchema, otherIronForms, renderIronForms } from '../shared/iron-forms.js';
+import {
+  ironFormsSchema,
+  otherFormsSchema,
+  otherVariableForms,
+  renderIronForms,
+  renderOtherForms,
+} from '../shared/iron-forms.js';
 import { notices } from '../shared/notices.js';
 import {
   type Column,
@@ -210,6 +216,7 @@ const COLUMNS: readonly Column<Row>[] = [
     heading: 'doi',
     read: ({ publication }) => (publication?.doi === undefined ? '' : doiLink(publication.doi)),
   },
+  { heading: 'bibcode', read: ({ publication }) => cell(publication?.bibcode) },
 ];
 
 /** `7.41 (n 1)`, or `7.41 (n 3, 7.2 to 7.6)` with the smallest and the largest. */
@@ -307,7 +314,7 @@ function analysesBehind(
 
 /** `rockchem_build_sample_table`. */
 export const buildSampleTable = tool('rockchem_build_sample_table', {
-  description: `Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. For iron, reports other forms under the same non-variable filters. ${HOW_TO_READ_ON}`,
+  description: `Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. Reports other recorded forms (iron forms, oxide/element pairs, and E_/MU_ isotope anomalies) under the same non-variable filters. ${HOW_TO_READ_ON}`,
   annotations: { readOnlyHint: true, openWorldHint: true },
 
   input: z.object({
@@ -371,6 +378,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       .optional()
       .describe('Where the full table is staged. Absent when nothing was staged.'),
     iron_forms: ironFormsSchema,
+    other_forms: otherFormsSchema,
     scan: z.array(scanSchema).describe('What was read, by database.'),
     resolved: resolvedSchema,
     similar_not_included: similarSchema,
@@ -515,6 +523,13 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       { ...call, deadline: call.deadline - STAGING_MS },
     );
     const { readAt, status } = scanned;
+    const citationNotice =
+      status.analysesUsed === 0 &&
+      status.analysesRead === 0 &&
+      status.setAside.length === 0 &&
+      status.matchingApprox === 0
+        ? await verifyCitation(source, query, call)
+        : undefined;
 
     const variables = query.variables.map(({ id }) => id);
     const all = attributeValues(scanned.analyses, variables);
@@ -555,7 +570,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
     const found = new Set(table.samplesPerVariable.map(({ variable }) => variable));
     const missing = variables.filter((variable) => !found.has(variable));
     const facts = await describeAnalyses(values, variables, ctx.signal);
-    const iron = await otherIronForms(source, query, call);
+    const forms = await otherVariableForms(source, query, call);
     const inSeveralUnits = facts.variables
       .filter(({ units }) => units.length > 1)
       .map(({ variable }) => variable);
@@ -583,8 +598,9 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       ...(status.analysesUsed === 0
         ? [await explainEmpty(source, query, status, call)]
         : aboutRows()),
+      ...(citationNotice === undefined ? [] : [citationNotice]),
       ...valueNotices(status, facts),
-      ...iron.notices,
+      ...forms.notices,
     ];
     if (said.length > 0) ctx.enrich({ notices: said });
 
@@ -610,7 +626,8 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       scan,
       resolved,
       similar_not_included: toSimilar(query.similar),
-      ...(iron.forms && { iron_forms: iron.forms }),
+      ...(forms.ironForms && { iron_forms: forms.ironForms }),
+      ...(forms.otherForms && { other_forms: forms.otherForms }),
       citation,
       ...(nextOffset < rows.length && { next_offset: nextOffset }),
     };
@@ -648,6 +665,7 @@ export const buildSampleTable = tool('rockchem_build_sample_table', {
       renderScan(scan),
       renderSimilar(result.similar_not_included),
       renderIronForms(result.iron_forms),
+      renderOtherForms(result.other_forms),
       renderCitations(citation),
     ];
     return [{ type: 'text', text: joinSections(sections) }];

@@ -12,7 +12,8 @@ import {
   createEarthchemClient,
   type EarthchemClient,
 } from '@/services/earthchem/earthchem-client.js';
-import { createScanService } from '@/services/earthchem/scan-service.js';
+import { analysisRecordSchema } from '@/services/earthchem/earthchem-schemas.js';
+import { createScanCache, createScanService } from '@/services/earthchem/scan-service.js';
 import type { Call, DatabaseId, ResolvedQuery, ScanOptions, ScanStatus } from '@/services/types.js';
 import { createVocabularyService } from '@/services/vocabulary/vocabulary-service.js';
 import { node, query, term, variable } from '../../helpers/builders.js';
@@ -697,5 +698,53 @@ describe('a variable whose code cannot be sent', () => {
     expect(
       outcome.value?.analyses.map(({ measurements }) => measurements.map(({ code }) => code)),
     ).toEqual([['FO[EM]'], ['FO[EM]'], ['FO[EM]']]);
+  });
+});
+
+describe('scan cache memory weight (#41)', () => {
+  it('accounts for sample.sampleComment size so large sample descriptions evict older cached scans', async () => {
+    const comment = 'X'.repeat(60_000);
+    const makeRecords = (withComment: boolean) =>
+      Array.from({ length: 1_000 }, (_, index) =>
+        analysisRecordSchema.parse({
+          batchId: hexId(index),
+          ...(withComment && { sampleComment: comment }),
+          variables: [],
+        }),
+      );
+
+    const runPair = async (withComment: boolean) => {
+      const records = makeRecords(withComment);
+      const searchResults = vi.fn<EarthchemClient['searchResults']>(async () => ({
+        malformedAt: [],
+        matchingApprox: records.length,
+        records,
+      }));
+      const fake = installFakeDatabase({ analyses: rawRecords(1) });
+      const real = createEarthchemClient('petdb');
+      clients.push(real);
+      const client = { ...real, searchResults };
+      const cache = createScanCache();
+      const service = createScanService(client, createVocabularyService(client), cache);
+      const scanFor = (name: string) =>
+        finish(() =>
+          service.scan(
+            anything('petdb', { terms: { expeditions: [term(name, [name])] }, variables: [] }),
+            scanOptions({ maxAnalyses: 2_000 }),
+            makeCall(),
+          ),
+        );
+      await scanFor('A');
+      await scanFor('B');
+      searchResults.mockClear();
+      await scanFor('A');
+      expect(fake.network.requests).toHaveLength(1);
+      return searchResults.mock.calls.length;
+    };
+
+    // Without sampleComment, two 1,000-analysis scans weigh ~2.8 MB total and both stay cached.
+    expect(await runPair(false)).toBe(0);
+    // With a 60,000-char sampleComment (~120 MB per scan), the second scan evicts the first.
+    expect(await runPair(true)).toBe(1);
   });
 });

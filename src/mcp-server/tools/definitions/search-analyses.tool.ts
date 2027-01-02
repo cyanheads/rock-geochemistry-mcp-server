@@ -16,7 +16,7 @@ import { decodeCursor, encodeCursor, MAX_CURSOR_LENGTH } from '../shared/analysi
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
 import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit } from '../shared/count-limit.js';
-import { explainEmpty } from '../shared/empty-result.js';
+import { explainEmpty, isPublicationOnlySearch, verifyCitation } from '../shared/empty-result.js';
 import {
   analysisFilterFields,
   filterAliases,
@@ -78,7 +78,7 @@ const valueSchema = z
     unit: z
       .string()
       .describe(
-        'Unit of value: ppm for elements and wt% for other mass fractions. A unit that cannot be converted stays as recorded.',
+        'Unit of value: ppm for elements (and bare elements or nuclides in isotope groups) and wt% for other mass fractions. Non-mass-fraction codes in isotope groups (anomalies, deltas, ratios) and units that cannot be converted stay as recorded.',
       ),
     reported_value: z
       .string()
@@ -124,6 +124,18 @@ const analysisSchema = z
         type: z.string().optional().describe('Rock or meteorite type, as a path.'),
         latitude: z.number().optional().describe('Decimal degrees.'),
         longitude: z.number().optional().describe('Decimal degrees.'),
+        sample_comment: z
+          .string()
+          .optional()
+          .describe(
+            'Sample description with markup decoded and line breaks preserved. PetDB only.',
+          ),
+        tephra: z.string().optional().describe('Tephra bed name. PetDB only.'),
+        volcano: z.string().optional().describe('Source volcano of a tephra sample. PetDB only.'),
+        volcano_number: z
+          .string()
+          .optional()
+          .describe('Smithsonian volcano number, as text. PetDB only.'),
       })
       .describe('The sample.'),
     material: z.string().optional().describe('Material as recorded, such as WHOLE ROCK.'),
@@ -175,10 +187,11 @@ const analysisSchema = z
       .array(valueSchema)
       .describe('Recorded values matching the selected variables, methods and laboratories.'),
     publication: publicationRefSchema
-      .omit({ doi: true })
+      .omit({ doi: true, bibcode: true })
       .extend({
         title: z.string().optional().describe('Title of the paper.'),
         doi: publicationRefSchema.shape.doi,
+        bibcode: publicationRefSchema.shape.bibcode,
       })
       .optional()
       .describe('Source paper. Absent when the record names none.'),
@@ -244,7 +257,18 @@ function toAnalysis(
     spot,
     temperature,
   } = analysis;
-  const { id, latitude, longitude, name, parent, typePath } = sample;
+  const {
+    id,
+    latitude,
+    longitude,
+    name,
+    parent,
+    sampleComment,
+    tephra,
+    typePath,
+    volcano,
+    volcanoNumber,
+  } = sample;
   return {
     analysis_id: analysis.analysisId,
     database: analysis.database,
@@ -255,6 +279,10 @@ function toAnalysis(
       ...(typePath.length > 0 && { type: typePath.join(PATH_SEPARATOR) }),
       ...(latitude !== undefined && { latitude }),
       ...(longitude !== undefined && { longitude }),
+      ...(sampleComment !== undefined && { sample_comment: sampleComment }),
+      ...(tephra !== undefined && { tephra }),
+      ...(volcano !== undefined && { volcano }),
+      ...(volcanoNumber !== undefined && { volcano_number: volcanoNumber }),
     },
     ...(recordedMaterial !== undefined && { material: recordedMaterial }),
     ...toSubstance(analysis),
@@ -319,6 +347,10 @@ function renderAnalysis(analysis: AnalysisOutput): string {
     type: orAbsent(sample.type),
     latitude: orAbsent(sample.latitude),
     longitude: orAbsent(sample.longitude),
+    sample_comment: orAbsent(sample.sample_comment),
+    tephra: orAbsent(sample.tephra),
+    volcano: orAbsent(sample.volcano),
+    volcano_number: orAbsent(sample.volcano_number),
   });
   const materialLine = factLine({
     Database: analysis.database,
@@ -345,6 +377,7 @@ function renderAnalysis(analysis: AnalysisOutput): string {
       year: orAbsent(publication.year),
       title: orAbsent(publication.title),
       doi: publication.doi && doiLink(publication.doi),
+      bibcode: orAbsent(publication.bibcode),
     });
   return joinSections([
     `## Analysis ${idSpan(analysis.analysis_id)}`,
@@ -535,7 +568,18 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
     const position = cursor === undefined ? {} : decodeCursor(cursor, query);
     if (!position) throw invalidCursor();
     const page = await source.page(query, { limit: limit.value, position }, call);
-    const { analyses, analysesRead, malformed, next } = page;
+    const { analyses, analysesRead, malformed, matchingApprox, next } = page;
+    const citationNotice =
+      cursor === undefined &&
+      analyses.length === 0 &&
+      !next &&
+      analysesRead === 0 &&
+      malformed === 0 &&
+      matchingApprox === 0
+        ? await verifyCitation(source, query, call, {
+            alreadyProbedAlone: isPublicationOnlySearch(query),
+          })
+        : undefined;
 
     const said = [
       ...(limit.notice === undefined ? [] : [limit.notice]),
@@ -550,6 +594,7 @@ export const searchAnalyses = tool('rockchem_search_analyses', {
               : notices.noMoreAnalyses,
           ]
         : []),
+      ...(citationNotice === undefined ? [] : [citationNotice]),
       ...coordinateNotices(
         analyses.map(({ sample }) => ({ latitude: sample.latitude, sampleKey: sample.key })),
       ),

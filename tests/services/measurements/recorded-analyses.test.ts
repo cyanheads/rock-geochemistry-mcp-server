@@ -88,3 +88,39 @@ describe('Apollo 15 sample 15555', () => {
     expect(row).toMatchObject({ publication: { citationNumber: 90, year: 1972 } });
   });
 });
+
+describe('Astromat publication 3612 MU_Nd142', () => {
+  const muRecords = recorded('astromat-search-mu-nd142-3612').data.map((entry) =>
+    analysisRecordSchema.parse(entry),
+  );
+  const byCode = (_group: string, code: string) => code;
+
+  it('summarizes MU_Nd142 in ppm with median -9.1 across 23 samples and 31 analyses', async () => {
+    const reduced = muRecords.map((record) => reduceRecord(record, 'astromat', byCode));
+    const analyses = await finishScan(
+      reduced,
+      [{ code: 'MU_Nd142', groups: ['IS'], id: 'MU_Nd142', input: 'MU_Nd142' }],
+      byCode,
+    );
+    const values = attributeValues(analyses, ['MU_Nd142']);
+    const [row] = await summarize(values, {
+      per: 'sample',
+      sampled: false,
+      variables: ['MU_Nd142'],
+    });
+    expect(row).toMatchObject({
+      variable: 'MU_Nd142',
+      unit: 'ppm',
+      n: 23,
+      nSamples: 23,
+      nAnalyses: 31,
+      median: -9.1,
+      min: -39.55,
+      max: -0.1,
+    });
+    const facts = await describeAnalyses(values, ['MU_Nd142']);
+    expect(facts.variables).toMatchObject([
+      { variable: 'MU_Nd142', aboveWhole: 0, unlikelyUnits: [], units: ['ppm'] },
+    ]);
+  });
+});

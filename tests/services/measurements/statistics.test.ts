@@ -751,6 +751,28 @@ describe('what the notices report', () => {
     // An age is no share of anything.
     const age = [analysed('a', 'A', [measurement('AGE', 4_560, { unit: 'Ma' })])];
     expect((await facts(age, 'AGE')).aboveWhole).toBe(0);
+    // Non-mass-fraction isotope codes keep wt%/ppm as recorded and are never shares of a whole.
+    const anomaly = [
+      analysed('m1', 's1', [
+        measurement('MU_Nd142', 150, { group: 'IS', reportedUnit: 'wt%', unit: 'wt%' }),
+      ]),
+      analysed('m2', 's2', [
+        measurement('MU_Nd142', 2_000_000, { group: 'IS', reportedUnit: 'ppm', unit: 'ppm' }),
+      ]),
+    ];
+    expect((await facts(anomaly, 'MU_Nd142')).aboveWhole).toBe(0);
+    // Bare nuclides in isotope groups remain mass fractions, even when variable ID is disambiguated.
+    const nuclide = [
+      analysed('l1', 's1', [
+        measurement('La139', 1_000_001, {
+          group: 'IS',
+          reportedUnit: 'ppm',
+          unit: 'ppm',
+          variable: 'IS:La139',
+        }),
+      ]),
+    ];
+    expect((await facts(nuclide, 'IS:La139')).aboveWhole).toBe(1);
   });
 
   it('gives the zeros, and the units by number of values', async () => {
@@ -849,6 +871,52 @@ describe('what the notices report', () => {
       expect((await facts(ages, 'AGE')).unlikelyUnits).toEqual([]);
       const moles = [...recorded('wt%', [1, 1]), ...recorded('mol%', [0.0001], { unit: 'mol%' })];
       expect((await facts(moles, 'K2O')).unlikelyUnits).toEqual([]);
+    });
+
+    it('ignore non-mass-fraction isotope codes whose mass units stay unconverted, while checking bare nuclides', async () => {
+      const anomaly = [
+        analysed('e1', 's1', [
+          measurement('E_Mo94', 5_000, { group: 'IS', reportedUnit: 'ppm', unit: 'ppm' }),
+        ]),
+        analysed('e2', 's2', [
+          measurement('E_Mo94', 5_000, { group: 'IS', reportedUnit: 'ppm', unit: 'ppm' }),
+        ]),
+        analysed('e3', 's3', [
+          measurement('E_Mo94', 1, { group: 'IS', reportedUnit: 'ppt', unit: 'ppt' }),
+        ]),
+      ];
+      expect((await facts(anomaly, 'E_Mo94')).unlikelyUnits).toEqual([]);
+
+      // Bare nuclides in isotope groups convert to ppm and still flag >1,000x unit mismatches.
+      const nuclide = [
+        analysed('n1', 's1', [
+          measurement('La139', 100, {
+            group: 'IS',
+            reportedUnit: 'ppm',
+            unit: 'ppm',
+            variable: 'IS:La139',
+          }),
+        ]),
+        analysed('n2', 's2', [
+          measurement('La139', 100, {
+            group: 'IS',
+            reportedUnit: 'ppm',
+            unit: 'ppm',
+            variable: 'IS:La139',
+          }),
+        ]),
+        analysed('n3', 's3', [
+          measurement('La139', 1_000_000, {
+            group: 'IS',
+            reportedUnit: 'wt%',
+            unit: 'ppm',
+            variable: 'IS:La139',
+          }),
+        ]),
+      ];
+      expect((await facts(nuclide, 'IS:La139')).unlikelyUnits).toMatchObject([
+        { comparedWith: { count: 2, unit: 'ppm' }, count: 1, isLarger: true, unit: 'wt%' },
+      ]);
     });
   });
 

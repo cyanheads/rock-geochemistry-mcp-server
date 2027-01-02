@@ -4,12 +4,13 @@
  * @module services/canvas/staged-tables
  */
 
+import { compareText, distinct } from '../measurements/order.js';
 import type { RowValue, SampleRow } from '../measurements/sample-rows.js';
 import { PATH_SEPARATOR } from '../resolved-query.js';
 import type {
-  GeoFeature,
   Measurement,
   PerUnit,
+  PublicationRef,
   ReducedAnalysis,
   ResolvedVariable,
 } from '../types.js';
@@ -35,8 +36,12 @@ export interface TableContents<T> {
 
 const LIST_SEPARATOR = ' | ';
 
-function joinNames(features: readonly GeoFeature[]): string {
-  return features.map(({ name }) => name).join(LIST_SEPARATOR);
+function joinSorted(values: readonly (string | undefined)[]): string {
+  return distinct(values).sort(compareText).join(LIST_SEPARATOR);
+}
+
+function bibcodeWithoutDoi(publication: PublicationRef | undefined): string | undefined {
+  return publication?.doi === undefined ? publication?.bibcode : undefined;
 }
 
 /* ------------------------------------------------------------------ */
@@ -66,14 +71,22 @@ const ROW_COLUMNS: readonly StagedColumn<RowSource>[] = [
   { name: 'latitude', type: 'DOUBLE', unit: 'degrees', read: ({ row }) => row.latitude },
   { name: 'longitude', type: 'DOUBLE', unit: 'degrees', read: ({ row }) => row.longitude },
   { name: 'geologic_age', type: 'VARCHAR', read: ({ row }) => row.geologicAge },
+  { name: 'sample_comment', type: 'VARCHAR', read: ({ row }) => row.sampleComment },
+  { name: 'tephra', type: 'VARCHAR', read: ({ row }) => row.tephra },
+  { name: 'volcano', type: 'VARCHAR', read: ({ row }) => row.volcano },
+  { name: 'volcano_number', type: 'VARCHAR', read: ({ row }) => row.volcanoNumber },
   { name: 'n_analyses', type: 'INTEGER', read: ({ row }) => row.nAnalyses },
-  { name: 'features', type: 'VARCHAR', read: ({ row }) => joinNames(row.features) },
+  {
+    name: 'features',
+    type: 'VARCHAR',
+    read: ({ row }) => joinSorted(row.features.map(({ name }) => name)),
+  },
   {
     name: 'tectonic_settings',
     type: 'VARCHAR',
-    read: ({ row }) => row.tectonicSettings.join(LIST_SEPARATOR),
+    read: ({ row }) => joinSorted(row.tectonicSettings),
   },
-  { name: 'methods', type: 'VARCHAR', read: ({ row }) => row.methods.join(LIST_SEPARATOR) },
+  { name: 'methods', type: 'VARCHAR', read: ({ row }) => joinSorted(row.methods) },
 ];
 
 const COLUMNS_BY_UNIT: Readonly<Record<PerUnit, readonly StagedColumn<RowSource>[]>> = {
@@ -107,6 +120,11 @@ const COLUMNS_BY_UNIT: Readonly<Record<PerUnit, readonly StagedColumn<RowSource>
     { name: 'publication', type: 'VARCHAR', read: ofAnalysis((row) => row.publication?.code) },
     { name: 'year', type: 'INTEGER', read: ofAnalysis((row) => row.publication?.year) },
     { name: 'doi', type: 'VARCHAR', read: ofAnalysis((row) => row.publication?.doi) },
+    {
+      name: 'bibcode',
+      type: 'VARCHAR',
+      read: ofAnalysis((row) => bibcodeWithoutDoi(row.publication)),
+    },
   ],
 };
 
@@ -250,15 +268,27 @@ const MEASUREMENT_COLUMNS: readonly StagedColumn<MeasurementSource>[] = [
   {
     name: 'features',
     type: 'VARCHAR',
-    read: ({ analysis }) => joinNames(analysis.sample.features),
+    read: ({ analysis }) => joinSorted(analysis.sample.features.map(({ name }) => name)),
   },
   {
     name: 'tectonic_settings',
     type: 'VARCHAR',
-    read: ({ analysis }) => analysis.sample.tectonicSettings.join(LIST_SEPARATOR),
+    read: ({ analysis }) => joinSorted(analysis.sample.tectonicSettings),
   },
   { name: 'geologic_age', type: 'VARCHAR', read: ({ analysis }) => analysis.sample.geologicAge },
   { name: 'expedition', type: 'VARCHAR', read: ({ analysis }) => analysis.sample.expedition },
+  {
+    name: 'sample_comment',
+    type: 'VARCHAR',
+    read: ({ analysis }) => analysis.sample.sampleComment,
+  },
+  { name: 'tephra', type: 'VARCHAR', read: ({ analysis }) => analysis.sample.tephra },
+  { name: 'volcano', type: 'VARCHAR', read: ({ analysis }) => analysis.sample.volcano },
+  {
+    name: 'volcano_number',
+    type: 'VARCHAR',
+    read: ({ analysis }) => analysis.sample.volcanoNumber,
+  },
   {
     name: 'citation_number',
     type: 'INTEGER',
@@ -267,6 +297,11 @@ const MEASUREMENT_COLUMNS: readonly StagedColumn<MeasurementSource>[] = [
   { name: 'publication', type: 'VARCHAR', read: ({ analysis }) => analysis.publication?.code },
   { name: 'year', type: 'INTEGER', read: ({ analysis }) => analysis.publication?.year },
   { name: 'doi', type: 'VARCHAR', read: ({ analysis }) => analysis.publication?.doi },
+  {
+    name: 'bibcode',
+    type: 'VARCHAR',
+    read: ({ analysis }) => bibcodeWithoutDoi(analysis.publication),
+  },
   { name: 'data_source', type: 'VARCHAR', read: ({ analysis }) => analysis.dataSource },
 ];
 

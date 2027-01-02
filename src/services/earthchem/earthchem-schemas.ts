@@ -173,6 +173,7 @@ export const analysisRecordSchema = z.object({
   numberOfReplicates: optionalText,
   rimCore: optionalText,
   rootParent: optionalText,
+  sampleComment: optionalText,
   sampleExpedition: optionalText,
   sampleGeoFeatures: geoFeatures,
   sampleGeologicAgeAge: optionalText,
@@ -185,6 +186,9 @@ export const analysisRecordSchema = z.object({
   sampleTaxon: optionalText,
   spotId: optionalText,
   temperature: optionalText,
+  tephraName: optionalText,
+  tephraVolcanoNumber: optionalText,
+  tephraVolcanoSource: optionalText,
   variables: z.array(recordedValueSchema),
 });
 
@@ -315,6 +319,9 @@ export const sampleRecordSchema = z.object({
   sampleTaxons: optionalList(
     z.object({ citationCode: optionalText, name: optionalText, type: optionalText }),
   ),
+  tephraName: optionalText,
+  tephraVolcanoNumber: optionalText,
+  tephraVolcanoSource: optionalText,
 });
 
 /** One sample's record. */

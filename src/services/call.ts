@@ -22,6 +22,14 @@ export function remainingMs(call: Call): number {
   return Math.max(0, call.deadline - Date.now());
 }
 
+/**
+ * Marks a call as best-effort optional work on the same budget and loss tracker. Optional requests
+ * yield to required calls in the host pacer, shed immediately during a cooldown, and skip retries.
+ */
+export function optionalCall(call: Call): Call {
+  return { ...call, optional: true };
+}
+
 /** Isolates a lookup's losses from other filters resolving in parallel on the same clock. */
 export async function readLookup<T>(call: Call, read: (lookup: Call) => Promise<T>) {
   const lookup: Call = { ...call, discarded: new Set() };

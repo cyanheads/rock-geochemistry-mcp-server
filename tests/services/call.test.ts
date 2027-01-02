@@ -5,7 +5,7 @@
 
 import { createMockContext } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { remainingMs, startCall } from '@/services/call.js';
+import { optionalCall, readLookup, remainingMs, startCall } from '@/services/call.js';
 
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date('2026-12-23T12:00:00Z') });
@@ -31,4 +31,33 @@ it('counts down to zero and stays there', () => {
   expect(remainingMs(call)).toBe(0);
   vi.advanceTimersByTime(60_000);
   expect(remainingMs(call)).toBe(0);
+});
+
+it('isolates lookup losses from parallel work while forwarding them to the parent call', async () => {
+  const call = startCall(createMockContext());
+  call.discarded.add({ source: 'other', count: 5 });
+  const result = await readLookup(call, async (lookup) => {
+    expect(lookup.deadline).toBe(call.deadline);
+    expect(lookup.discarded).not.toBe(call.discarded);
+    lookup.discarded.add({ source: 'vocab', count: 2 });
+    return 'ok';
+  });
+  expect(result).toEqual({ value: 'ok', unread: 2 });
+  expect(call.discarded.size).toBe(2);
+});
+
+it('marks a call as optional while sharing the same context, deadline, and loss set', async () => {
+  const call = startCall(createMockContext());
+  const optional = optionalCall(call);
+  expect(optional.optional).toBe(true);
+  expect(call.optional).toBeUndefined();
+  expect(optional.ctx).toBe(call.ctx);
+  expect(optional.deadline).toBe(call.deadline);
+  expect(optional.discarded).toBe(call.discarded);
+
+  await readLookup(optional, async (lookup) => {
+    expect(lookup.optional).toBe(true);
+    lookup.discarded.add({ source: 'vocab', count: 1 });
+  });
+  expect(call.discarded.size).toBe(1);
 });

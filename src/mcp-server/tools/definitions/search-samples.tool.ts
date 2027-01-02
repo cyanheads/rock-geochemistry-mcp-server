@@ -11,6 +11,7 @@ import type { ListedSample, SampleListing } from '../../../services/types.js';
 import { buildCitation, describeQuery, renderCitations } from '../shared/citation.js';
 import { coordinateNotices } from '../shared/coordinate-notices.js';
 import { countLimit, offsetInput } from '../shared/count-limit.js';
+import { isPublicationOnlySearch, verifyCitation } from '../shared/empty-result.js';
 import {
   filterAliases,
   filterNotices,
@@ -271,6 +272,12 @@ export const searchSamples = tool('rockchem_search_samples', {
     const query = await source.resolve(filters, call);
     const listing = await source.samples(query, call);
     const { publications, readAt, samples } = listing;
+    const citationNotice =
+      samples.length === 0 && call.discarded.size === 0
+        ? await verifyCitation(source, query, call, {
+            alreadyProbedAlone: listing.source === 'scan' && isPublicationOnlySearch(query),
+          })
+        : undefined;
     const page = samples.slice(offset, offset + limit.value);
     const nextOffset = offset + limit.value;
 
@@ -279,6 +286,7 @@ export const searchSamples = tool('rockchem_search_samples', {
       ...filterNotices(query, { materialDefaulted }),
       ...notices.discardedEntries(call.discarded),
       ...(call.discarded.size === 0 && samples.length === 0 ? [emptyTexts.noSamples] : []),
+      ...(citationNotice === undefined ? [] : [citationNotice]),
       ...(samples.length > 0 && page.length === 0
         ? [notices.pastTheEnd({ offset, total: samples.length })]
         : []),

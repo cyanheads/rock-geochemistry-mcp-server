@@ -5,8 +5,8 @@
  */
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import { readLookup } from '../../../services/call.js';
-import { isUnavailable } from '../../../services/errors.js';
+import { optionalCall, readLookup } from '../../../services/call.js';
+import { isUnavailable, unknownTerm } from '../../../services/errors.js';
 import { activeFilters, isNarrowed, omitFilters } from '../../../services/resolved-query.js';
 import type {
   AnalysisPage,
@@ -16,7 +16,7 @@ import type {
   ResolvedQuery,
   ScanStatus,
 } from '../../../services/types.js';
-import { emptyTexts } from './notices.js';
+import { emptyTexts, notices } from './notices.js';
 
 /** Most counts one explanation asks for. Each is a request to the database. */
 const MAX_COUNTS = 4;
@@ -63,11 +63,58 @@ async function countValues(
   query: ResolvedQuery,
   call: Call,
 ): Promise<number | undefined> {
-  const { value, unread } = await readLookup(call, (lookup) =>
+  const { value, unread } = await readLookup(optionalCall(call), (lookup) =>
     source.terms('variables', query, lookup),
   );
   if (unread > 0) return;
   return value.reduce((sum, { approxValues }) => sum + approxValues, 0);
+}
+
+/**
+ * Whether `query` filters exclusively by a single unchecked citation number (no DOI, no other
+ * filters, no author-derived citations), so a `/search/results` read for `query` has already
+ * probed that citation alone.
+ */
+export function isPublicationOnlySearch(query: ResolvedQuery): boolean {
+  const [paper, ...others] = query.publications;
+  if (paper === undefined || others.length > 0 || paper.doi !== undefined) return false;
+  if (query.authorCitations !== undefined || query.years !== undefined) return false;
+  const filters = activeFilters(query);
+  return filters.length === 1 && filters[0] === 'publication';
+}
+
+/**
+ * Verifies an unchecked citation number after an empty read. Returns an unchecked-citation notice
+ * when the probe cannot reach the database, `undefined` when the citation exists or needs no
+ * check, and throws `unknown_term` when no analysis matches that citation in this database.
+ *
+ * @param options.alreadyProbedAlone - Set when the caller already ran `/search/results` with this
+ * citation as the sole filter and observed zero matches and zero malformed records.
+ * @throws `unknown_term` when the citation number does not exist in `query.database`; rethrows
+ * caller cancellation and non-availability errors untouched.
+ */
+export async function verifyCitation(
+  source: DatabaseSource,
+  query: ResolvedQuery,
+  call: Call,
+  options?: { readonly alreadyProbedAlone?: boolean },
+): Promise<string | undefined> {
+  const [paper, ...others] = query.publications;
+  if (paper === undefined || others.length > 0 || paper.doi !== undefined) return;
+  if (options?.alreadyProbedAlone === true) {
+    throw unknownTerm({ database: query.database, field: 'publication', input: paper.input });
+  }
+  let exists: boolean;
+  try {
+    exists = await source.hasCitation(paper.citationNumber, call);
+  } catch (error) {
+    if (call.ctx.signal.aborted || !isCountUnavailable(error)) throw error;
+    return notices.citationUnchecked(paper.citationNumber);
+  }
+  if (!exists) {
+    throw unknownTerm({ database: query.database, field: 'publication', input: paper.input });
+  }
+  return;
 }
 
 /**

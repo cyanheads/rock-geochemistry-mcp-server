@@ -43,7 +43,9 @@ const STARTED_AT = Date.parse('2026-12-23T12:00:00Z');
 
 /* What the design words for this tool. */
 const NOTHING =
-  'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing.';
+  'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing. Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+const NOTHING_ASTROMAT =
+  "No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing. Papers on Earth's rocks are in database petdb.";
 const BOUNDING_BOX = "Counts cover the area's bounding box.";
 const EVERY_LONGITUDE =
   'Counts go beyond the area, because the database counts every longitude for an area that reaches latitude 70 north or south.';
@@ -1180,7 +1182,7 @@ describe('decoded publication markup', () => {
     const answer = await search({ authors: ['del&#317;angelo, L. N.'] });
     expect(numbersOf(answer.data)).toEqual([2120]);
     expect(answer.data.resolved.filters).toEqual([
-      { filter: 'authors', input: 'del&#317;angelo, L. N.', terms: ['del&#317;angelo, L. N.'] },
+      { filter: 'authors', input: 'del&#317;angelo, L. N.', terms: ['delĽangelo, L. N.'] },
     ]);
     expect(answer.data.publications[0]?.authors).toContain('DelĽAngelo, L. N.');
     const [, paperSection = ''] = answer.text.split('## ');
@@ -1332,5 +1334,37 @@ describe('digraph author separation in search_publications', () => {
     expect(await find({ database: 'astromat', authors: ['Wänke, H.'] })).toEqual([
       91_003, 91_002, 91_001,
     ]);
+  });
+});
+
+describe('database-aware empty notice (#38)', () => {
+  it('points petdb misses to astromat and astromat misses to petdb on both surfaces without probing /search/results', async () => {
+    const petdbMiss = await search({ query: 'Ryugu' });
+    expect(petdbMiss.data).toMatchObject({ publications: [], total: 0 });
+    expect(petdbMiss.notices).toEqual([NOTHING]);
+    expect(petdbMiss.seen).toContain(NOTHING);
+
+    const astromatMiss = await search({ database: 'astromat', query: 'Gakkel' });
+    expect(astromatMiss.data).toMatchObject({ publications: [], total: 0 });
+    expect(astromatMiss.notices).toEqual([NOTHING_ASTROMAT]);
+    expect(astromatMiss.seen).toContain(NOTHING_ASTROMAT);
+
+    // Unknown citation numbers stay total: 0 with no /search/results probe.
+    const petdbUnknownCitation = await search({ publication: '999999' });
+    expect(petdbUnknownCitation.data).toMatchObject({ publications: [], total: 0 });
+    expect(petdbUnknownCitation.notices).toEqual([NOTHING]);
+
+    const astromatUnknownCitation = await search({
+      database: 'astromat',
+      publication: '999999',
+    });
+    expect(astromatUnknownCitation.data).toMatchObject({ publications: [], total: 0 });
+    expect(astromatUnknownCitation.notices).toEqual([NOTHING_ASTROMAT]);
+
+    expect(sentTo(network).some(([route]) => route === '/search/results')).toBe(false);
+  });
+
+  it('keeps "the same database" in the tool description for reading values of a returned paper', () => {
+    expect(searchPublications.description).toContain('the same database');
   });
 });

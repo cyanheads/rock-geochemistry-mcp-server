@@ -104,6 +104,13 @@ function useDatabase(options: FakeDatabaseOptions): void {
   database = installFakeDatabase(options);
 }
 
+/** Empty scoped variable list so tests focusing on unrelated notices see no extra forms. */
+function noScopedVariables({ parameters, url }: SentRequest): Response | undefined {
+  const { size: _size, ...filters } = parameters;
+  if (!url.pathname.endsWith('/variables') || Object.keys(filters).length === 0) return;
+  return json({ status: 'success', data: [] });
+}
+
 /** A scoped variable list with one iron form and an unrelated oxide. */
 function ironVocabulary({ parameters, url }: SentRequest): Response | undefined {
   if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
@@ -463,6 +470,10 @@ describe('a row for each analysis', () => {
         'rim_core',
         'inclusion_size',
         'mineral_size',
+        'sample_comment',
+        'tephra',
+        'volcano',
+        'volcano_number',
       ]) {
         expect(data.rows[0]).not.toHaveProperty(stagedOnly);
       }
@@ -534,7 +545,7 @@ describe('require_all', () => {
   });
 
   it('leaves no row per analysis where the variables were measured apart, and says so', async () => {
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
     const { data, notices, text } = await build({ ...INPUT, per: 'analysis', require_all: true });
     expect(data).toMatchObject({
       rows: [],
@@ -553,7 +564,7 @@ describe('require_all', () => {
   });
 
   it('leaves no row per sample where none has every variable, and says so', async () => {
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
     const { data, notices } = await build({
       ...INPUT,
       variables: ['MgO', 'La', 'LOI'],
@@ -615,7 +626,10 @@ describe('require_all', () => {
     // Made up: a zero, an average, and a reported pair in samples without SiO2.
     const odd = { calcAvg: 'Y', variables: [rawValue('MgO', 0), rawValue('MgO', 1)] };
     const whole = { variables: [rawValue('MgO', 7), rawValue('SiO2', 50)] };
-    useDatabase({ analyses: rawRecords(3, (index) => (index === 0 ? whole : odd)) });
+    useDatabase({
+      analyses: rawRecords(3, (index) => (index === 0 ? whole : odd)),
+      other: noScopedVariables,
+    });
     const input = { features: ['East Pacific Rise'], material: 'rock', variables: ['MgO', 'SiO2'] };
     const all = await build(input);
     expect(all.notices).toEqual(
@@ -639,7 +653,7 @@ describe('the staged tables', () => {
   };
 
   it('are named on both surfaces, with a random ending and the time they last', async () => {
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
     const { data, notices, text } = await build(THREE);
     const { canvas_id, expires_at, measurements_table, rows_table } = canvasOf(data);
     expect(rows_table).toMatch(/^samples_[0-9a-z]{5}$/);
@@ -678,7 +692,16 @@ describe('the staged tables', () => {
       });
       // Only the Canadian peridotite has values from two papers.
       const publications = row.sample_key === KOP ? 2 : 1;
-      return { geologic_age: null, ...row, publications, ...Object.fromEntries(columns) };
+      return {
+        geologic_age: null,
+        sample_comment: null,
+        tephra: null,
+        volcano: null,
+        volcano_number: null,
+        ...row,
+        publications,
+        ...Object.fromEntries(columns),
+      };
     });
     expect(rows).toEqual(
       expected.toSorted((a, b) => (String(a.sample_key) < String(b.sample_key) ? -1 : 1)),
@@ -926,7 +949,7 @@ describe('the staged tables', () => {
   });
 
   it('are not made for a later page, whatever canvas is named', async () => {
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
     const { data, notices } = await build({ ...THREE, offset: 5, canvas_id: 'AbCdEf1234' });
     expect(data.rows).toHaveLength(2);
     expect(data).not.toHaveProperty('canvas');
@@ -1137,7 +1160,7 @@ describe('a canvas', () => {
     ['that the server was started without', () => undefined],
   ])('%s leaves the rows alone, and a notice says to page them', async (_which, make) => {
     initCanvasBridge(make(), ABSOLUTE_CAP_MS);
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
     for (const more of [{}, { canvas_id: 'AbCdEf1234' }]) {
       const { data, notices, text } = await build({ ...INPUT, ...more, limit: 4 });
       expect(data).toMatchObject({ total_rows: 6, next_offset: 4 });
@@ -1177,7 +1200,7 @@ describe('a canvas', () => {
           tool.errors,
         ]);
         expect(contract).not.toMatch(/dataframe/i);
-        useDatabase({ analyses: THIRTEEN });
+        useDatabase({ analyses: THIRTEEN, other: noScopedVariables });
         const { data, notices, text } = await succeed<Table>(tool, { ...INPUT, limit: 4 });
         expect(data).toMatchObject({ total_rows: 6, next_offset: 4 });
         expect(data).not.toHaveProperty('canvas');
@@ -1199,7 +1222,7 @@ describe('pages', () => {
   const upTo = (first: number, last: number) =>
     Array.from({ length: last - first + 1 }, (_, index) => (first + index) / 10);
 
-  beforeEach(() => useDatabase({ analyses: MANY }));
+  beforeEach(() => useDatabase({ analyses: MANY, other: noScopedVariables }));
 
   it.each([
     ['10 rows by default', {}, 10],
@@ -1284,6 +1307,13 @@ describe('what is sent', () => {
       ['/vocabularies/analysisTypes', {}],
       ['/vocabularies/geoFeatures', {}],
       ['/vocabularies/variables', {}],
+      [
+        '/vocabularies/variables',
+        {
+          analysisTypes: 'rock',
+          geoFeatures: 'SPREADING_CENTER::[EAST PACIFIC RISE]',
+        },
+      ],
     ]);
   });
 
@@ -1325,9 +1355,9 @@ describe('notices', () => {
   const PLACE = { features: ['East Pacific Rise'] };
   const MGO = { ...PLACE, material: 'rock', variables: ['MgO'] };
 
-  /** The notices of a call, without the one about the staged table. */
+  /** The notices of a call, without the one about the staged table or unrelated scoped forms. */
   async function said(input: Arguments, analyses: readonly unknown[]) {
-    useDatabase({ analyses });
+    useDatabase({ analyses, other: noScopedVariables });
     const { data, notices } = await build(input);
     const [first, ...others] = notices;
     expect(first).toBe(staged(canvasOf(data)));
@@ -1433,6 +1463,10 @@ describe('notices', () => {
       analyses: rawRecords(2_001),
       // The first page takes 25 s, so there is no time left for one more.
       search: (page, index) => (index === 0 ? answerAfter(25_000, page) : page),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures
+          ? json({ status: 'success', data: [] })
+          : undefined,
     });
     const { data, notices } = await build(MGO);
     expect(data.scan).toMatchObject([{ status: 'sampled', stopped_by: 'time' }]);
@@ -1537,7 +1571,13 @@ describe('notices', () => {
 
   it('no value could be read at all', async () => {
     const comma = { ...rawValue('MgO', 5_456), value: '54,56' };
-    useDatabase({ analyses: rawRecords(2, () => ({ variables: [comma] })) });
+    useDatabase({
+      analyses: rawRecords(2, () => ({ variables: [comma] })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures
+          ? json({ status: 'success', data: [] })
+          : undefined,
+    });
     const { data, notices } = await build(MGO);
     expect(data).toMatchObject({ rows: [], total_rows: 0, total_samples: 0 });
     expect(data).not.toHaveProperty('canvas');
@@ -1744,7 +1784,7 @@ describe('an empty table', () => {
   });
 
   it('says when only part was read, and none of that passed', async () => {
-    useDatabase({ analyses: THIRTEEN });
+    useDatabase({ analyses: THIRTEEN, other: countsOf(() => 0) });
     const near = { latitude: -80, longitude: 0, radius_km: 1 };
     const { data, notices } = await build({ ...INPUT, max_analyses: 10, near });
     expect(data.scan).toMatchObject([{ status: 'sampled', analyses_used: 0 }]);
@@ -2050,7 +2090,7 @@ describe('failures', () => {
     expectFailure(paper, {
       code: NotFound,
       reason: 'unknown_term',
-      hint: 'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+      hint: 'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
     });
     installNamedSamples({});
     const sample = await fail({ variables: ['MgO'], samples: ['zzqx'] });
@@ -2253,7 +2293,7 @@ it('is declared as the design says', () => {
   expect(buildSampleTable.name).toBe('rockchem_build_sample_table');
   expect(buildSampleTable.annotations).toEqual({ readOnlyHint: true, openWorldHint: true });
   expect(buildSampleTable.description).toBe(
-    'Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. For iron, reports other forms under the same non-variable filters. Returns a preview and stages the full table, plus one row per measurement, on a canvas that rockchem_dataframe_describe and rockchem_dataframe_query read. The measurement rows name the paper of each value, by sample_key, with method_note when recorded.',
+    'Build a table with the requested variables side by side, for plots, correlations, and SQL. One row per sample merges its separate analyses. Set per to analysis for one row per analysis, which keeps values measured together, such as one garnet grain or one split of a rock, with its laboratory, method, and paper. Reports other recorded forms (iron forms, oxide/element pairs, and E_/MU_ isotope anomalies) under the same non-variable filters. Returns a preview and stages the full table, plus one row per measurement, on a canvas that rockchem_dataframe_describe and rockchem_dataframe_query read. The measurement rows name the paper of each value, by sample_key, with method_note when recorded.',
   );
   expect(buildSampleTable.errors?.map(({ code, reason }) => [reason, code])).toEqual([
     ['limit_above_cap', ValidationError],
@@ -2300,31 +2340,61 @@ describe('both surfaces', () => {
         measured('SiO2', 49.94, { methodCode: 'X_R_F', laboratory: 'Lab [2]' }),
       ],
     },
-    { ...GLASS, batchId: hexId(2), variables: [measured('MgO', 7.7), measured('SiO2', 50)] },
+    {
+      ...GLASS,
+      batchId: hexId(2),
+      citationNum: 5073,
+      citationCode: 'Other, 1972',
+      citationPublicationYear: 1972,
+      citationIdentifiers: [{ identifierType: 'BIBCODE', identifier: '1972LPSC....3..100O' }],
+      variables: [measured('MgO', 7.7), measured('SiO2', 50)],
+    },
     { ...GLASS, batchId: hexId(3), variables: [measured('MgO', 7.7, { value: '7,71' })] },
     { ...GLASS, batchId: hexId(4), variables: null },
     { ...GLASS, batchId: hexId(5), sampleGeometry: { coordinates: [0, 0], type: 'point' } },
-    { ...GLASS, batchId: hexId(6) },
+    { ...GLASS, batchId: hexId(6), variables: [measured('MgO', 7.6), measured('SiO2', 50.1)] },
   ];
 
   const RICH = {
     features: ['Juan de Fuca'],
     near: { latitude: 45.95, longitude: -130, radius_km: 500 },
-    year_from: 2_000,
+    year_from: 1_970,
     year_to: 2_030,
     variables: ['MgO', 'SiO2', 'eNd', 'FeO'],
     per: 'analysis',
     max_analyses: 4,
-    limit: 1,
+    limit: 2,
   };
 
   it('hold the same when every field is there', async () => {
-    useDatabase({ analyses: FULL, other: ironVocabulary });
-    const answer = await build(RICH);
+    useDatabase({
+      analyses: [
+        ...FULL,
+        { ...GLASS, batchId: hexId(7), variables: [measured('MgO', 7.6), measured('SiO2', 50.1)] },
+      ],
+      other: ({ parameters, url }) => {
+        if (!url.pathname.endsWith('/variables') || !parameters.geoFeatures) return;
+        return json({
+          status: 'success',
+          data: [
+            {
+              name: 'MAJ',
+              docCount: 38,
+              subValues: [
+                { name: 'Fe2O3', docCount: 20 },
+                { name: 'Mg', docCount: 10 },
+                { name: 'MgO', docCount: 8 },
+              ],
+            },
+          ],
+        });
+      },
+    });
+    const answer = await build({ ...RICH, max_analyses: 5 });
     const { data } = answer;
     expect(data).toMatchObject({
-      total_rows: 2,
-      next_offset: 1,
+      total_rows: 3,
+      next_offset: 2,
       scan: [
         {
           status: 'sampled',
@@ -2343,7 +2413,7 @@ describe('both surfaces', () => {
       geologic_age: 'Late | *Pleistocene*, < 1',
       is_average: true,
       methods: ['EMP', 'X_R_F'],
-      laboratory: 'UC | DAVIS *new* | Lab [2]',
+      laboratory: 'Lab [2] | UC | DAVIS *new*',
       publication: {
         citation_number: 5072,
         code: 'Portner | *Dreyer*, 2025',
@@ -2368,7 +2438,7 @@ describe('both surfaces', () => {
       parent: 'WFL|2011*',
       geologic_age: 'Late | *Pleistocene*, < 1',
       methods: 'EMP, X_R_F',
-      laboratory: 'UC | DAVIS *new* | Lab [2]',
+      laboratory: 'Lab [2] | UC | DAVIS *new*',
       publication: 'Portner | *Dreyer*, 2025',
     });
   });
@@ -2411,5 +2481,179 @@ describe('both surfaces', () => {
       });
       expectBothSurfaces(buildSampleTable, answer as never);
     }
+  });
+});
+
+describe('other recorded variable forms (#35), bibcode column (#40), and unknown citation (#37)', () => {
+  const OTHER_NOTICE =
+    'Other recorded forms of these variables exist under the same filters and are left out of this result. other_forms lists them.';
+  const OTHER_UNCOUNTED =
+    'Other recorded forms of these variables could not be counted under these filters.';
+  const IRON_NOTICE =
+    'Iron is recorded in several forms that are not interchangeable. iron_forms lists the others.';
+  const PETDB_PUB_HINT =
+    'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+
+  const scopedVariableRequests = () =>
+    sentTo(database.network).filter(
+      ([route, filters]) => route === '/vocabularies/variables' && Object.keys(filters).length > 0,
+    );
+
+  it('shares 1 scoped lookup for iron_forms and other_forms, works across require_all/offset/empty/brackets, and degrades cleanly (#35)', async () => {
+    const hawaiiOlivineVocab = recorded('petdb-vocabularies-variables-olivine-hawaii');
+    useDatabase({
+      analyses: rawRecords(2, (index) => ({
+        analysisType: 'Mineral Analysis',
+        analyzedMaterialName: 'OLIVINE',
+        variables: [
+          rawValue('FeO', 10 + index),
+          ...(index === 0
+            ? [{ ...rawValue('Ni', 2500, 'TE'), unit: 'ppm', displayUnit: 'ppm' }]
+            : []),
+        ],
+      })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures
+          ? json(hawaiiOlivineVocab)
+          : undefined,
+    });
+    const both = await build({
+      features: ['East Pacific Rise'],
+      minerals: ['olivine'],
+      variables: ['FeO', 'Ni'],
+      require_all: true,
+    });
+    expect(scopedVariableRequests()).toHaveLength(1);
+    expect(both.data.total_rows).toBe(1);
+    expect(both.data.iron_forms).toEqual([{ variable: 'FeOT', approx_values: 57 }]);
+    expect(both.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 902 },
+    ]);
+    expect(both.notices).toContain(IRON_NOTICE);
+    expect(both.notices).toContain(OTHER_NOTICE);
+    expect(both.text).toContain('**Other forms:**\n- NiO for Ni (about 902 values)');
+    expectBothSurfaces(buildSampleTable, both as never);
+
+    // Offset past end and bracketed variable FO[EM].
+    const past = await build({
+      features: ['East Pacific Rise'],
+      minerals: ['olivine'],
+      variables: ['Ni', 'FO[EM]'],
+      offset: 99,
+    });
+    expect(past.data.other_forms).toEqual([
+      { for_variable: 'Ni', variable: 'NiO', approx_values: 902 },
+    ]);
+
+    // 503 failure keeps staged table and emits otherFormsUncounted.
+    useDatabase({
+      analyses: rawRecords(1, () => ({ variables: [rawValue('Ni', 200, 'TE')] })),
+      other: ({ parameters, url }) =>
+        url.pathname.endsWith('/variables') && parameters.geoFeatures ? status(503) : undefined,
+    });
+    const degraded = await build({ features: ['East Pacific Rise'], variables: ['Ni'] });
+    expect(degraded.data.total_rows).toBe(1);
+    expect(degraded.data.canvas).toBeDefined();
+    expect(degraded.data).not.toHaveProperty('other_forms');
+    expect(degraded.notices).toContain(OTHER_UNCOUNTED);
+  });
+
+  it('renders plain escaped bibcode column after doi only for non-DOI rows and omits column when all rows have DOI (#40)', async () => {
+    useDatabase({ analyses: APOLLO });
+    const answer = await build({
+      ...APOLLO_INPUT,
+      variables: ['MgO'],
+      per: 'analysis',
+      limit: 25,
+    });
+    const [, rowsTable = []] = tablesOf(answer.text);
+    const christianRow = rowsTable.find((row) => row.citation_number === '90');
+    const chappellRow = rowsTable.find((row) => row.citation_number === '84');
+    expect(christianRow).toBeDefined();
+    expect(christianRow?.bibcode).toBe('1972afls.conf..206C');
+    expect(christianRow?.doi).toBe('');
+    expect(chappellRow).toBeDefined();
+    expect(chappellRow?.bibcode).toBe('');
+    expect(chappellRow?.doi).toContain('10.1016/0012-821x(73)90062-9');
+    // Plain escaped text — no link on bibcode.
+    expect(answer.text).not.toContain('[1972afls.conf..206C](');
+    // Column ordering: bibcode immediately follows doi.
+    const tableHeader =
+      answer.text.split('\n').find((line) => line.startsWith('| analysis_id |')) ?? '';
+    expect(tableHeader).toContain('| doi | bibcode |');
+    expectBothSurfaces(buildSampleTable, answer as never);
+
+    // When every row on the page has a DOI, bibcode column is omitted.
+    useDatabase({ analyses: [recordedEntry('petdb-search-rock-two-variables')] });
+    const doiOnly = await build({
+      features: ['Juan de Fuca'],
+      variables: ['MgO'],
+      per: 'analysis',
+    });
+    const doiHeader =
+      doiOnly.text.split('\n').find((line) => line.startsWith('| analysis_id |')) ?? '';
+    expect(doiHeader).toContain('| doi |');
+    expect(doiHeader).not.toContain('| bibcode |');
+  });
+
+  it('verifies unknown citation on empty scan before other_forms/explainEmpty using full call budget (#37)', async () => {
+    useDatabase({
+      analyses: [],
+      other: ({ parameters, url }) => {
+        if (
+          url.pathname.endsWith('/vocabularies/variables') &&
+          Object.keys(parameters).some((key) => key !== 'size')
+        ) {
+          throw new Error('Scoped variable counts must not run for an unknown citation');
+        }
+        return;
+      },
+    });
+    const failure = await fail({ variables: ['MgO'], publication: '999999' });
+    expectFailure(failure, { code: NotFound, hint: PETDB_PUB_HINT, reason: 'unknown_term' });
+    expect(failure.data).toMatchObject({ field: 'publication', input: '999999' });
+    expect(database.searches()).toEqual([
+      {
+        analysisTypes: 'rock',
+        citation: 'citationNum::[999999]',
+        size: '2000',
+        variables: 'MAJ::[MgO]',
+      },
+      { citation: 'citationNum::[999999]', size: '1' },
+    ]);
+
+    // require_all: true emptying rows when analysesRead > 0 must NOT trigger a citation probe.
+    useDatabase({ analyses: rawRecords(1, () => ({ variables: [rawValue('MgO', 7)] })) });
+    const noAll = await build({
+      publication: '999999',
+      variables: ['MgO', 'La'],
+      require_all: true,
+    });
+    expect(noAll.data.rows).toEqual([]);
+    expect(database.searches()).toHaveLength(1);
+
+    // Transient probe outage degrades to citationUnchecked on both surfaces.
+    useDatabase({
+      analyses: [],
+      search: (page, index) => (index >= 1 ? status(503) : page),
+      other: noScopedVariables,
+    });
+    const unchecked = await build({ variables: ['MgO'], publication: '#999999' });
+    const notice =
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.';
+    expect(unchecked.data.rows).toEqual([]);
+    expect(unchecked.notices).toContain(notice);
+    expect(unchecked.seen).toContain(notice);
+    expectBothSurfaces(buildSampleTable, unchecked as never);
+
+    // Cancellation during probe rethrows RequestCancelled.
+    const signals: AbortSignal[] = [];
+    useDatabase({
+      analyses: [],
+      search: (page, index) => (index >= 1 ? holds(signals) : page),
+    });
+    const cancelled = await fail({ variables: ['MgO'], publication: '999999' }, leavesAfter(6_000));
+    expect(cancelled.code).toBe(RequestCancelled);
+    expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
   });
 });

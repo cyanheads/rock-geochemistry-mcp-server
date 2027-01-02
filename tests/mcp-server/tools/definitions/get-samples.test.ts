@@ -351,6 +351,12 @@ describe('a sample of Astromat', () => {
     // Day and Ryder have four analyses each. The others have fewer.
     expect(papers.slice(0, 2).map(({ citation_number }) => citation_number)).toEqual([112, 549]);
     expect(papers[0]).toMatchObject({ code: 'DAY,2007', year: 2007, n_analyses: 4 });
+    // #40: non-DOI papers carry bibcode while DOI papers (including those with both) omit it.
+    const byNum = new Map(papers.map((paper) => [paper.citation_number, paper]));
+    expect(byNum.get(90)).toMatchObject({ bibcode: '1972afls.conf..206C' });
+    expect(byNum.get(338)).toMatchObject({ bibcode: '1972afls.conf..131L' });
+    expect(byNum.get(84)).not.toHaveProperty('bibcode');
+    expect(byNum.get(112)).not.toHaveProperty('bibcode');
   });
 
   it('takes one request each for its name, its profile, and its analyses', async () => {
@@ -487,6 +493,40 @@ describe('a sample of PetDB', () => {
       [`/samples/${ALV_526_6}`, {}],
       ['/search/results', { sample: `id::[${ALV_526_6}]` }],
     ]);
+  });
+
+  it('includes tephra, volcano, and volcano_number on PetDB profiles and omits them on Astromat (#41)', async () => {
+    const merId = '046a6204f43432f0f7869ac1eab012d9';
+    const suswaId = '6314e826f99be7f90ee94cefef033f16';
+    useSamples({
+      analyses: entriesOf('petdb-search-ear-tephra'),
+      profiles: [
+        recordedEntry('petdb-samples-profile-mer108c'),
+        recordedEntry('petdb-samples-profile-suswa'),
+      ],
+    });
+    const answer = await ask({ samples: [merId, suswaId] });
+    const [mer, suswa] = answer.data.results;
+    expect(mer?.sample).toMatchObject({
+      comment: 'PUMICE #3',
+      tephra: 'PUMICE #3',
+      volcano: 'BOSET-BERICHA',
+      volcano_number: '221210',
+    });
+    expect(suswa?.sample).toMatchObject({
+      comment: 'RING TRENCH GROUP',
+      volcano: 'SUSWA',
+      volcano_number: '222110',
+    });
+    expect(suswa?.sample).not.toHaveProperty('tephra');
+    expectBothSurfaces(getSamples, { ...answer, result: undefined as never });
+
+    useSamples(ASTROMAT);
+    const apollo = await askOne({ samples: ['15555'] });
+    expect(apollo.result.sample).not.toHaveProperty('comment');
+    expect(apollo.result.sample).not.toHaveProperty('tephra');
+    expect(apollo.result.sample).not.toHaveProperty('volcano');
+    expect(apollo.result.sample).not.toHaveProperty('volcano_number');
   });
 });
 
@@ -1333,6 +1373,9 @@ describe('an answer with everything in it', () => {
     sampleGeologicAgeAge: '1.2 | 3 *Ma*',
     sampleRockTexture: '# glassy\naphyric',
     sampleExpedition: '[ALV0526]',
+    tephraName: 'PUMICE | #3 *bed*',
+    tephraVolcanoSource: 'BOSET & BERICHA',
+    tephraVolcanoNumber: '221210',
     rootParent: 'ALV*0526*|006',
     sampleName: MARKDOWN,
     sampleNames: [{ sampleName: MARKDOWN, citationCode: 'O*NEIL* | CO, 1979' }],
@@ -1354,7 +1397,20 @@ describe('an answer with everything in it', () => {
         ...(PETDB.analyses ?? []),
         {
           ...analysis,
+          batchId: hexId(8),
+          citationNum: 5072,
+          citationCode: 'Portner, 2025',
+          citationPublicationYear: 2025,
+          citationIdentifiers: [{ identifierType: 'DOI', identifier: '10.1029/2025gc012229' }],
+          variables: [{ ...rawValue('U', 2, 'TE'), unit: 'ppm', displayUnit: 'ppm' }],
+        },
+        {
+          ...analysis,
           batchId: hexId(9),
+          citationNum: 90,
+          citationCode: 'CHRISTIAN,1972',
+          citationPublicationYear: 1972,
+          citationIdentifiers: [{ identifierType: 'BIBCODE', identifier: '1973E&PSL..18..237C' }],
           variables: [
             { ...rawValue('U', 1, 'TE'), unit: 'ppm', displayUnit: 'ppm' },
             { ...rawValue('U', 5_456, 'TE'), value: '54,56', unit: 'ppm', displayUnit: 'ppm' },
@@ -1392,6 +1448,9 @@ describe('an answer with everything in it', () => {
       geologic_age: '1.2 | 3 *Ma*',
       texture: '# glassy\naphyric',
       expedition: '[ALV0526]',
+      tephra: 'PUMICE | #3 *bed*',
+      volcano: 'BOSET & BERICHA',
+      volcano_number: '221210',
     });
     expect(data.deferred).toEqual(['q|6*']);
     expect(notices).toEqual([

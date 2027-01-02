@@ -159,6 +159,17 @@ export function createEarthchemSource(
   return {
     id: database,
     unsupportedFilters: [...unsupported.keys()],
+
+    async hasCitation(citationNumber, call) {
+      if (publications.hasCachedCitation(citationNumber)) return true;
+      const { malformedAt, matchingApprox, records } = await client.searchResults(
+        { citations: [citationNumber] },
+        { size: 1 },
+        call,
+      );
+      return records.length > 0 || malformedAt.length > 0 || matchingApprox > 0;
+    },
+
     methodNotes: (citationId, call) => publications.methodNotes(citationId, call),
     page: (query, request, call) => scans.page(query, request, call),
     publications: (call) => publications.index(call),

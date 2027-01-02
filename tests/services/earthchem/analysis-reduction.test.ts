@@ -41,18 +41,154 @@ const melt = () => entry('petdb-search-inclusion', '1fc2a82bd2d0e144003e127a3c1c
 const averaged = () => entry('astromat-search-apollo-15555-whole-rock', '52931-10998-R-27');
 
 describe('every field of a recorded analysis', () => {
-  it('decodes display comments once without changing raw average detection or sample names', () => {
+  it('decodes display comments and sample entities once without changing raw average detection or IDs', () => {
     const raw = {
       batchId: 'A&amp;B',
-      sampleName: 'X&gt;Y',
+      sampleName: 'X&gt;Y <SUB>2</SUB> &amp;lt; {o}',
       analysisComment: 'Pooled &gt;1000 μm\r\n   p<2.2 &amp;gt; m&#101;an of 2',
       variables: [],
     };
     const record = reduce(raw, 'astromat');
     expect(record.analysisId).toBe('A&amp;B');
-    expect(record.sample.name).toBe('X&gt;Y');
+    expect(record.sample.name).toBe('X>Y <SUB>2</SUB> &lt; {o}');
     expect(record.comment).toBe('Pooled >1000 μm\r\n   p<2.2 &gt; mean of 2');
     expect(record.isAverage).toBeUndefined();
+  });
+
+  it('decodes recorded Astromat sample entities and vocabulary-aligned sample fields (#42)', () => {
+    const recorded24149 = reduce(
+      entry('astromat-search-entities-24149-65500', '112113-44-R-9'),
+      'astromat',
+    );
+    expect(recorded24149.sample.name).toBe('24149#<20UM');
+    expect(recorded24149.sample.parent).toBe('24149');
+
+    const recorded65500Gt = reduce(
+      entry('astromat-search-entities-24149-65500', '75228-141-R-2'),
+      'astromat',
+    );
+    expect(recorded65500Gt.sample.name).toBe('65500,4#>150UM');
+
+    const recorded65500Lt = reduce(
+      entry('astromat-search-entities-24149-65500', '75228-141-R-6'),
+      'astromat',
+    );
+    expect(recorded65500Lt.sample.name).toBe('65500,4#<20UM');
+
+    const synthetic = reduce(
+      {
+        batchId: 'entity-1',
+        citationNum: 42,
+        rootParent: 'DRAKE&CURTIS1987 &AMP; SPLIT',
+        sampleExpedition: 'LEG &LT;5&GT;',
+        sampleGeoFeatures: [
+          { name: 'RIDGE &AMP; ARC', type: 'VOLCANIC&nbsp;ARC' },
+          { name: '&nbsp;', type: 'OCEAN' },
+        ],
+        sampleGeologicSettings: ['BACK&AMP;ARC', '&nbsp;'],
+        sampleName: '24149#&LT;20UM',
+        sampleTaxon: 'LUNAR:Soil: &LT;1 MM|SPLIT &GT;150&#956;m',
+        variables: [],
+      },
+      'astromat',
+    );
+    expect(synthetic.sample).toMatchObject({
+      expedition: 'LEG <5>',
+      features: [{ name: 'RIDGE & ARC', type: 'VOLCANIC ARC' }],
+      key: 'astromat:paper:42:24149#<20UM',
+      keyedBy: 'paper_and_name',
+      name: '24149#<20UM',
+      parent: 'DRAKE&CURTIS1987 & SPLIT',
+      tectonicSettings: ['BACK&ARC'],
+      typePath: ['LUNAR', 'Soil', '<1 MM', 'SPLIT >150μm'],
+    });
+    // Entity-only whitespace expedition or sample name becomes absent.
+    const blankAfterDecode = reduce({
+      batchId: 'blank-entity',
+      sampleExpedition: '&nbsp;UNKNOWN&nbsp;',
+      sampleName: '&nbsp;',
+      rootParent: '&nbsp;',
+      variables: [],
+    });
+    expect(blankAfterDecode.sample.name).toBeUndefined();
+    expect(blankAfterDecode.sample.parent).toBeUndefined();
+    expect(blankAfterDecode.sample.expedition).toBeUndefined();
+  });
+
+  it('extracts and decodes sampleComment, tephra, volcano, and volcanoNumber on PetDB and omits them on Astromat (#41)', () => {
+    const ear = recorded('petdb-search-ear-tephra').data.map((raw) => reduce(raw));
+    expect(ear[0]?.sample).toMatchObject({
+      name: 'MER108C',
+      sampleComment: 'PUMICE #3',
+      tephra: 'PUMICE #3',
+      volcano: 'BOSET-BERICHA',
+      volcanoNumber: '221210',
+    });
+    // Real tephra name "NA (#3)" is not dropped as a placeholder.
+    expect(ear[1]?.sample).toMatchObject({
+      name: 'MER010E',
+      sampleComment: 'NA (#3)',
+      tephra: 'NA (#3)',
+      volcano: 'CORBETTI',
+      volcanoNumber: '221290',
+    });
+    expect(ear[2]?.sample).toMatchObject({
+      name: 'WH_160210',
+      volcano: 'ALUTO',
+      volcanoNumber: '221270',
+    });
+    expect(ear[2]?.sample).not.toHaveProperty('sampleComment');
+    expect(ear[2]?.sample).not.toHaveProperty('tephra');
+
+    const harz = recorded('petdb-search-harzburgite-oman').data.map((raw) => reduce(raw));
+    expect(harz[0]?.sample.sampleComment).toBe('PARTIALLY SERPENTINIZED HARZBURGITE');
+    expect(harz[1]?.sample.sampleComment).toBe('HOST IS ALKALINE & APHANITIC');
+
+    // Recorded PetDB fixture carrying NG'EJU TUFF.
+    const tuff = reduce(entry('petdb-search-names-13-2', '4580f314c283c7b073dc5a959a8aeff0'));
+    expect(tuff.sample.sampleComment).toBe("NG'EJU TUFF");
+    expect(tuff.sample.tephra).toBe("NG'EJU TUFF");
+
+    // Markup decoding on sampleComment preserves <1, bare &, and line breaks; entities decode once;
+    // placeholders and empty tags drop cleanly on all four fields.
+    const decoded = reduce({
+      batchId: 's41-markup',
+      sampleComment: 'COLLECTED <1 HR &amp; FRESH\n  SiO<SUB>2</SUB> &amp;gt; 50%',
+      tephraName: ' NG&#39;EJU &AMP; TUFF ',
+      tephraVolcanoSource: ' BOSET &AMP; BERICHA ',
+      tephraVolcanoNumber: ' 221210 ',
+      variables: [],
+    });
+    expect(decoded.sample).toMatchObject({
+      sampleComment: 'COLLECTED <1 HR & FRESH\n  SiO2 &gt; 50%',
+      tephra: "NG'EJU & TUFF",
+      volcano: 'BOSET & BERICHA',
+      volcanoNumber: '221210',
+    });
+
+    for (const placeholder of ['UNKNOWN', 'N/A', 'not given', 'nr', '&nbsp;N/A&nbsp;']) {
+      const dropped = reduce({
+        batchId: `ph-${placeholder}`,
+        sampleComment: placeholder,
+        tephraName: placeholder,
+        tephraVolcanoSource: placeholder,
+        tephraVolcanoNumber: placeholder,
+        variables: [],
+      });
+      expect(dropped.sample).not.toHaveProperty('sampleComment');
+      expect(dropped.sample).not.toHaveProperty('tephra');
+      expect(dropped.sample).not.toHaveProperty('volcano');
+      expect(dropped.sample).not.toHaveProperty('volcanoNumber');
+    }
+    expect(
+      reduce({ batchId: 'empty-tag', sampleComment: '<sub></sub>', variables: [] }).sample,
+    ).not.toHaveProperty('sampleComment');
+
+    const astromat = reduce(averaged(), 'astromat');
+    expect(astromat.sample).not.toHaveProperty('sampleComment');
+    expect(astromat.sample).not.toHaveProperty('tephra');
+    expect(astromat.sample).not.toHaveProperty('volcano');
+    expect(astromat.sample).not.toHaveProperty('volcanoNumber');
   });
 
   it('limits PetDB record notes to the same method and laboratory assignment', () => {

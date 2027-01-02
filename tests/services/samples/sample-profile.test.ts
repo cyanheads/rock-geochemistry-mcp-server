@@ -27,15 +27,53 @@ const BARE = {
 };
 
 describe('a recorded sample of PetDB', () => {
-  it('decodes comments once while leaving identifiers and matching text intact', () => {
+  it('decodes sample entities and citationCode while leaving IDs, tags, and LaTeX intact (#42)', () => {
     const entry = {
       sampleId: 'A&amp;B',
-      sampleName: 'M&lt;X',
+      sampleName: 'M&lt;X <SUB>2</SUB> {o}',
+      rootParent: 'DRAKE&CURTIS1987 &AMP; P&V',
+      sampleExpedition: 'EXP &GT;10',
+      sampleGeoFeatures: [
+        { name: 'NORTH &AMP; SOUTH', type: 'ARC&nbsp;ZONE' },
+        { name: '&nbsp;', type: 'OCEAN' },
+      ],
+      sampleGeologicSettings: ['SPREADING &AMP; RIFT', '&nbsp;'],
+      sampleNames: [
+        { sampleName: '24149#&LT;20UM', citationCode: 'BORGSTR{O}M,1912' },
+        { sampleName: '24149#<20UM', citationCode: 'BORGSTR{O}M,1912' },
+        { sampleName: 'M<X <SUB>2</SUB> {o}', citationCode: 'DEL&#317;ANGELO, 1995' },
+        { sampleName: '65500,4#&GT;150UM', citationCode: '<sub></sub>' },
+      ],
+      sampleTaxons: [
+        {
+          citationCode: 'BORGSTR{O}M,1912',
+          name: 'Soil &LT;1 MM',
+          type: 'LUNAR:REGOLITH &AMP; SOIL',
+        },
+        {
+          citationCode: 'DEL&#317;ANGELO, 1995',
+          name: '&GT;10 MM',
+          type: 'LUNAR',
+        },
+      ],
       sampleComment: 'size &lt;5\n  SiO<SUB>2</SUB> &amp;gt; p<2.2',
     };
-    expect(profileOf(entry)).toMatchObject({
+    expect(profileOf(entry)).toEqual({
+      ...BARE,
       id: 'A&amp;B',
-      names: [{ name: 'M&lt;X' }],
+      parent: 'DRAKE&CURTIS1987 & P&V',
+      expedition: 'EXP >10',
+      features: [{ name: 'NORTH & SOUTH', type: 'ARC ZONE' }],
+      tectonicSettings: ['SPREADING & RIFT'],
+      names: [
+        { name: '24149#<20UM', source: 'BORGSTROM,1912' },
+        { name: 'M<X <SUB>2</SUB> {o}', source: 'DEL\u013dANGELO, 1995' },
+        { name: '65500,4#>150UM' },
+      ],
+      classifications: [
+        { path: 'LUNAR > REGOLITH & SOIL > Soil <1 MM', source: 'BORGSTROM,1912' },
+        { path: 'LUNAR > >10 MM', source: 'DEL\u013dANGELO, 1995' },
+      ],
       comment: 'size <5\n  SiO2 &gt; p<2.2',
     });
   });
@@ -228,6 +266,65 @@ describe('the parts of a profile', () => {
   it.each(['nr', 'UNKNOWN', 'N/A', 'not given'])('leave out the expedition %j', (text) => {
     expect(profileOf({ sampleId: 'made-up', sampleExpedition: text })).toEqual(BARE);
   });
+
+  it('read tephra, volcano, and volcanoNumber on PetDB profiles and omit them on Astromat (#41)', () => {
+    expect(profileOf(recordedEntry('petdb-samples-profile-mer108c'))).toMatchObject({
+      id: '046a6204f43432f0f7869ac1eab012d9',
+      comment: 'PUMICE #3',
+      tephra: 'PUMICE #3',
+      volcano: 'BOSET-BERICHA',
+      volcanoNumber: '221210',
+    });
+    expect(profileOf(recordedEntry('petdb-samples-profile-aluto'))).toMatchObject({
+      id: 'df7e3b8f524c2fc18ed20498ab896719',
+      comment: 'A01_A8',
+      tephra: 'A01_A8',
+      volcano: 'ALUTO',
+      volcanoNumber: '221270',
+    });
+    const suswa = profileOf(recordedEntry('petdb-samples-profile-suswa'));
+    expect(suswa).toMatchObject({
+      id: '6314e826f99be7f90ee94cefef033f16',
+      comment: 'RING TRENCH GROUP',
+      volcano: 'SUSWA',
+      volcanoNumber: '222110',
+    });
+    expect(suswa).not.toHaveProperty('tephra');
+
+    // Decodes HTML entities and keeps non-placeholder values like "NA (#3)" and "NG'EJU TUFF".
+    expect(
+      profileOf({
+        sampleId: 'made-up',
+        sampleComment: 'COLLECTED <1 HR &amp; FRESH\n  LINE 2',
+        tephraName: ' NA (#3) ',
+        tephraVolcanoSource: ' BOSET &AMP; BERICHA ',
+        tephraVolcanoNumber: 221210,
+      }),
+    ).toMatchObject({
+      comment: 'COLLECTED <1 HR & FRESH\n  LINE 2',
+      tephra: 'NA (#3)',
+      volcano: 'BOSET & BERICHA',
+      volcanoNumber: '221210',
+    });
+
+    for (const placeholder of ['UNKNOWN', 'N/A', 'not given', 'nr', '&nbsp;nr&nbsp;']) {
+      expect(
+        profileOf({
+          sampleId: 'made-up',
+          sampleComment: placeholder,
+          tephraName: placeholder,
+          tephraVolcanoSource: placeholder,
+          tephraVolcanoNumber: placeholder,
+        }),
+      ).toEqual(BARE);
+    }
+
+    const apollo = profileOf(recordedEntry('astromat-samples-profile'), 'astromat');
+    expect(apollo).not.toHaveProperty('comment');
+    expect(apollo).not.toHaveProperty('tephra');
+    expect(apollo).not.toHaveProperty('volcano');
+    expect(apollo).not.toHaveProperty('volcanoNumber');
+  });
 });
 
 describe('a field with nothing in it', () => {
@@ -240,6 +337,9 @@ describe('a field with nothing in it', () => {
     'sampleGeologicAgeAge',
     'sampleName',
     'sampleRockTexture',
+    'tephraName',
+    'tephraVolcanoNumber',
+    'tephraVolcanoSource',
   ];
   const LISTS = [
     'sampleGeoFeatures',

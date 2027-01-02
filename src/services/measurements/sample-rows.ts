@@ -48,14 +48,18 @@ interface RowBase {
   /** In a sample row, the name most of its analyses use. In an analysis row, that paper's name. */
   readonly name?: string;
   readonly parent?: string;
+  readonly sampleComment?: string;
   readonly sampleId?: string;
   readonly sampleKey: string;
   /** Classification path joined with ` > `. */
   readonly sampleType?: string;
   readonly substance: string;
   readonly tectonicSettings: readonly string[];
+  readonly tephra?: string;
   /** In the order the variables were asked for. Variables without a value are missing, never zero. */
   readonly values: readonly RowValue[];
+  readonly volcano?: string;
+  readonly volcanoNumber?: string;
 }
 
 /** One row of the table. */
@@ -170,9 +174,13 @@ function describeSample(analyses: readonly ReducedAnalysis[]) {
   const geologicAge = mostCommon(samples.map((sample) => sample.geologicAge));
   const name = mostCommon(samples.map((sample) => sample.name));
   const parent = mostCommon(samples.map((sample) => sample.parent));
+  const sampleComment = mostCommon(samples.map((sample) => sample.sampleComment));
   const sampleType = mostCommon(
     samples.map(({ typePath }) => typePath.join(PATH_SEPARATOR) || undefined),
   );
+  const tephra = mostCommon(samples.map((sample) => sample.tephra));
+  const volcano = mostCommon(samples.map((sample) => sample.volcano));
+  const volcanoNumber = mostCommon(samples.map((sample) => sample.volcanoNumber));
   const located = samples.find(
     ({ latitude, longitude }) => latitude !== undefined && longitude !== undefined,
   );
@@ -182,7 +190,11 @@ function describeSample(analyses: readonly ReducedAnalysis[]) {
     ...(geologicAge !== undefined && { geologicAge }),
     ...(name !== undefined && { name }),
     ...(parent !== undefined && { parent }),
+    ...(sampleComment !== undefined && { sampleComment }),
     ...(sampleType !== undefined && { sampleType }),
+    ...(tephra !== undefined && { tephra }),
+    ...(volcano !== undefined && { volcano }),
+    ...(volcanoNumber !== undefined && { volcanoNumber }),
     ...(located?.latitude !== undefined && { latitude: located.latitude }),
     ...(located?.longitude !== undefined && { longitude: located.longitude }),
   };
@@ -224,7 +236,9 @@ function toRow(
     spot,
     temperature,
   } = analysis;
-  const laboratories = distinct(values.map(({ measurement }) => measurement.laboratory));
+  const laboratories = distinct(values.map(({ measurement }) => measurement.laboratory)).sort(
+    compareText,
+  );
   return {
     ...base,
     per,

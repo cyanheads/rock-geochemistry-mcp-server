@@ -1059,6 +1059,206 @@ describe('methods filter (#9)', () => {
   });
 });
 
+describe('unknown citation number and database-aware publication recovery (#37 and #38)', () => {
+  const PETDB_PUB_HINT =
+    'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.';
+  const ASTROMAT_PUB_HINT =
+    "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.";
+
+  it.each(['999999', 'citation 999999', '0999999', '#999999'])(
+    'probes /search/results on empty PetDB location listing and throws unknown_term preserving %j',
+    async (publication) => {
+      useSamples({
+        locations: [],
+        instead: ({ url }) => {
+          if (url.pathname === '/v5/search/results')
+            return json(recordedText('petdb-search-empty'));
+          return;
+        },
+      });
+      const failure = await fail({ publication });
+      expectFailure(failure, {
+        code: NotFound,
+        hint: PETDB_PUB_HINT,
+        reason: 'unknown_term',
+      });
+      expect(failure.data).toMatchObject({ field: 'publication', input: publication });
+      expect(sent()).toEqual([
+        ['/locations/samples', { citation: 'citationNum::[999999]' }],
+        ['/search/results', { citation: 'citationNum::[999999]' }],
+      ]);
+      const probe = network.requests.find(({ url }) => url.pathname === '/v5/search/results');
+      expect(probe?.parameters.size).toBe('1');
+      expect(sent().some(([route]) => route === '/citations')).toBe(false);
+    },
+  );
+
+  it('keeps normal empty result on PetDB when /locations/samples is empty but citation exists in /search/results (coordinate-less paper)', async () => {
+    useSamples({
+      locations: [],
+      instead: ({ url }) => {
+        if (url.pathname === '/v5/search/results') {
+          return json(recordedText('petdb-search-citation-1307'));
+        }
+        return;
+      },
+    });
+    const { data, notices, seen } = await search({ publication: '1307' });
+    expect(data).toMatchObject({ samples: [], total: 0, total_is_exact: true });
+    expect(notices).toEqual([NOTHING, NO_COORDINATES]);
+    expect(seen).toContain(NOTHING);
+    expect(sent()).toEqual([
+      ['/locations/samples', { citation: 'citationNum::[1307]' }],
+      ['/search/results', { citation: 'citationNum::[1307]' }],
+    ]);
+  });
+
+  it('skips a second /search/results probe on Astromat publication-only empty scan and throws unknown_term', async () => {
+    useSamples({ analyses: [] });
+    const failure = await fail({ database: 'astromat', publication: '999999' });
+    expectFailure(failure, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+    expect(failure.data).toMatchObject({ field: 'publication', input: '999999' });
+    expect(sent()).toEqual([['/search/results', { citation: 'citationNum::[999999]' }]]);
+  });
+
+  it('probes on Astromat filtered empty scan: throws on unknown citation and keeps empty on /citations-omitted citation 575', async () => {
+    useSamples({
+      instead: ({ parameters, url }) => {
+        if (url.pathname !== '/v5/search/results') return;
+        if (parameters.geoFeatures) return json(recordedText('astromat-search-empty'));
+        if (parameters.citation === 'citationNum::[575]') {
+          return json(recordedText('astromat-search-citation-575'));
+        }
+        return json(recordedText('astromat-search-empty'));
+      },
+    });
+
+    const missing = await fail({
+      database: 'astromat',
+      features: ['Australia'],
+      publication: '999999',
+    });
+    expectFailure(missing, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+
+    const valid = await search({
+      database: 'astromat',
+      features: ['Australia'],
+      publication: '575',
+    });
+    expect(valid.data).toMatchObject({ samples: [], total: 0 });
+    expect(valid.notices).toEqual([NOTHING]);
+  });
+
+  it('makes zero citation probe requests when samples exist (even past offset), entries were discarded, DOI resolved, or cached index holds the citation', async () => {
+    // 1. samples.length > 0 with offset past end
+    useSamples(AXIAL);
+    const pastEnd = await search({ publication: '999999', offset: 500 });
+    expect(pastEnd.data.samples).toEqual([]);
+    expect(pastEnd.data.total).toBe(205);
+    expect(sent().some(([route]) => route === '/search/results')).toBe(false);
+
+    // 2. call.discarded.size > 0 (malformed location entry)
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useSamples({
+      instead: ({ url }) => {
+        if (url.pathname === '/v5/locations/samples') {
+          return json({ status: 'success', data: [null] });
+        }
+        return;
+      },
+    });
+    const discarded = await search({ publication: '999999' });
+    expect(discarded.data).toMatchObject({ samples: [], total: 0, total_is_exact: false });
+    expect(sent().some(([route]) => route === '/search/results')).toBe(false);
+
+    // 3. DOI-resolved empty result makes 0 /search/results probes, and warms the index
+    // so a subsequent citation-number check for a cached paper (6) also makes 0 probes.
+    disposeDatabaseSources();
+    initDatabaseSources();
+    useSamples({ locations: [] });
+    const byDoi = await search({ publication: '10.1029/JB086iB10p09469' });
+    expect(byDoi.data.total).toBe(0);
+    expect(sent().some(([route]) => route === '/search/results')).toBe(false);
+
+    const cachedNum = await search({ publication: '6' });
+    expect(cachedNum.data.total).toBe(0);
+    expect(cachedNum.notices).toEqual([NOTHING, NO_COORDINATES]);
+    expect(sent().some(([route]) => route === '/search/results')).toBe(false);
+  });
+
+  it('degrades to empty result plus citationUnchecked notice on transient probe failure on both surfaces', async () => {
+    useSamples({
+      locations: [],
+      instead: ({ url }) => {
+        if (url.pathname === '/v5/search/results') return status(503);
+        return;
+      },
+    });
+    const { data, notices, seen } = await search({ publication: 'citation 999999' });
+    const unchecked =
+      'Could not check whether citation 999999 exists in this database, so this empty result may mean an unknown citation number.';
+    expect(data).toMatchObject({ samples: [], total: 0 });
+    expect(notices).toEqual([NOTHING, unchecked, NO_COORDINATES]);
+    expect(seen).toContain(unchecked);
+  });
+
+  it('rethrows caller cancellation during citation probe', async () => {
+    const signals: AbortSignal[] = [];
+    useSamples({
+      locations: [],
+      instead: ({ url }) => {
+        if (url.pathname === '/v5/search/results') return holds(signals);
+        return;
+      },
+    });
+    const failure = await fail({ publication: '999999' }, leavesAfter(1_500));
+    expect(failure.code).toBe(RequestCancelled);
+    expect(signals).toHaveLength(1);
+    expect(signals[0]?.aborted).toBe(true);
+  });
+
+  it('gives database-aware unknown_term recovery for unknown DOIs and rejected citation inputs', async () => {
+    const petdbDoi = await fail({ publication: '10.1126/sciadv.adi7048' });
+    expectFailure(petdbDoi, {
+      code: NotFound,
+      hint: PETDB_PUB_HINT,
+      reason: 'unknown_term',
+    });
+
+    const astromatDoi = await fail({
+      database: 'astromat',
+      publication: '10.1038/nature01704',
+    });
+    expectFailure(astromatDoi, {
+      code: NotFound,
+      hint: ASTROMAT_PUB_HINT,
+      reason: 'unknown_term',
+    });
+
+    for (const invalid of ['-1', 'not-a-citation', '99999999999999999999']) {
+      disposeDatabaseSources();
+      initDatabaseSources();
+      useSamples({});
+      const rejected = await fail({ publication: invalid });
+      expectFailure(rejected, {
+        code: NotFound,
+        hint: PETDB_PUB_HINT,
+        reason: 'unknown_term',
+      });
+      expect(sentTo(network)).toEqual([]);
+    }
+  });
+});
+
 it('is declared as the design says', () => {
   expect(searchSamples.annotations).toEqual({
     readOnlyHint: true,

@@ -4,9 +4,10 @@
  * @module tests/services/shared-cache
  */
 
-import { JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
+import { invalidParams, JsonRpcErrorCode, McpError, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { tooBroad, upstreamUnavailable } from '@/services/errors.js';
+import { optionalCall } from '@/services/call.js';
+import { tooBroad, upstreamBusy, upstreamUnavailable } from '@/services/errors.js';
 import { createSharedCache } from '@/services/shared-cache.js';
 import type { Call } from '@/services/types.js';
 import { makeCall, watch } from '../helpers/fake-network.js';
@@ -316,5 +317,140 @@ describe('the time budgets of callers that share a load', () => {
     expect(at).toBe(5_000);
     expect(error).toBeInstanceOf(McpError);
     expect(error).toMatchObject({ code: JsonRpcErrorCode.Timeout });
+  });
+});
+
+describe('peek', () => {
+  it('returns cached values without starting a load, and undefined on miss or in-flight load', async () => {
+    const cache = cacheOf();
+    expect(cache.peek('missing')).toBeUndefined();
+
+    const inFlight = watch(() => cache.get('pending', makeCall(), slowLoad('loaded', 1_000)));
+    expect(cache.peek('pending')).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await inFlight.outcome).value).toBe('loaded');
+    expect(cache.peek('pending')).toBe('loaded');
+
+    await cache.get('empty', makeCall(), async () => '');
+    expect(cache.peek('empty')).toBe('');
+  });
+
+  it('drops an expired entry on peek and does not refresh LRU order', async () => {
+    const cache = cacheOf({ maxWeight: 2 });
+    await cache.get('a', makeCall(), async () => 'a1');
+    await cache.get('b', makeCall(), async () => 'b1');
+    // Peeking `a` must not promote it ahead of `b`.
+    expect(cache.peek('a')).toBe('a1');
+    await cache.get('c', makeCall(), async () => 'c1');
+    expect(cache.peek('a')).toBeUndefined();
+    expect(cache.peek('b')).toBe('b1');
+    expect(cache.peek('c')).toBe('c1');
+
+    await vi.advanceTimersByTimeAsync(HOUR_MS);
+    expect(cache.peek('b')).toBeUndefined();
+  });
+});
+
+describe('optional-load isolation', () => {
+  it('forwards optional flag to the loader and lets a joining required caller reuse a successful optional load', async () => {
+    const cache = cacheOf();
+    const seenOptional: (boolean | undefined)[] = [];
+    const load = vi.fn(async (call: Call) => {
+      seenOptional.push(call.optional);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      return 'shared';
+    });
+    const opt = watch(() => cache.get('key', optionalCall(makeCall()), load));
+    const req = watch(() => cache.get('key', makeCall(), load));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await opt.outcome).value).toBe('shared');
+    expect((await req.outcome).value).toBe('shared');
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(seenOptional).toEqual([true]);
+  });
+
+  it.each([
+    [
+      'upstream_busy',
+      () => upstreamBusy({ database: 'petdb', cause: new Error('shed'), retryAfterSeconds: 5 }),
+    ],
+    [
+      'upstream_unavailable',
+      () => upstreamUnavailable({ database: 'petdb', cause: new Error('503') }),
+    ],
+    ['timeout', () => timeout('optional timed out')],
+  ])(
+    'retries transparently as required when a joining required caller sees an optional load fail with %s',
+    async (_name, makeError) => {
+      const cache = cacheOf();
+      const seenOptional: (boolean | undefined)[] = [];
+      const load = vi.fn(async (call: Call) => {
+        seenOptional.push(call.optional);
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        if (call.optional) throw makeError();
+        return 'required-value';
+      });
+      const opt = watch(() => cache.get('key', optionalCall(makeCall()), load));
+      const req1 = watch(() => cache.get('key', makeCall(), load));
+      const req2 = watch(() => cache.get('key', makeCall(), load));
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect((await opt.outcome).error).toBeInstanceOf(McpError);
+      expect((await req1.outcome).value).toBe('required-value');
+      expect((await req2.outcome).value).toBe('required-value');
+      // One failed optional load + one shared required retry for both required callers.
+      expect(load).toHaveBeenCalledTimes(2);
+      expect(seenOptional).toEqual([true, undefined]);
+    },
+  );
+
+  it('does not retry when a second optional caller joins a failing optional load', async () => {
+    const cache = cacheOf();
+    const error = upstreamBusy({
+      database: 'petdb',
+      cause: new Error('shed'),
+      retryAfterSeconds: 5,
+    });
+    const load = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      throw error;
+    });
+    const opt1 = watch(() => cache.get('key', optionalCall(makeCall()), load));
+    const opt2 = watch(() => cache.get('key', optionalCall(makeCall()), load));
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await opt1.outcome).error).toBe(error);
+    expect((await opt2.outcome).error).toBe(error);
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry non-availability errors or aborted required callers joining an optional load', async () => {
+    const cache = cacheOf();
+    const badInput = invalidParams('bad parameter');
+    const badLoad = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      throw badInput;
+    });
+    const opt = watch(() => cache.get('bad', optionalCall(makeCall()), badLoad));
+    const req = watch(() => cache.get('bad', makeCall(), badLoad));
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await opt.outcome).error).toBe(badInput);
+    expect((await req.outcome).error).toBe(badInput);
+    expect(badLoad).toHaveBeenCalledTimes(1);
+
+    const abortReason = new Error('client gone');
+    const controller = new AbortController();
+    const slowOpt = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      throw upstreamBusy({ database: 'petdb', cause: new Error('shed'), retryAfterSeconds: 5 });
+    });
+    watch(() => cache.get('abort-key', optionalCall(makeCall()), slowOpt));
+    const abortedReq = watch(() =>
+      cache.get('abort-key', makeCall({ signal: controller.signal }), slowOpt),
+    );
+    await vi.advanceTimersByTimeAsync(200);
+    controller.abort(abortReason);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await abortedReq.outcome).error).toBe(abortReason);
+    expect(slowOpt).toHaveBeenCalledTimes(1);
   });
 });

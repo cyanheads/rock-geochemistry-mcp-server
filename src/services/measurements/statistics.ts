@@ -9,7 +9,7 @@ import type { DatabaseId, Measurement, PerUnit, ReducedAnalysis } from '../types
 import type { AttributedValue, AttributedValues } from './counted-values.js';
 import { compareText, countEach, getOrAdd, rankByCount } from './order.js';
 import { createTurns, type Turns } from './turns.js';
-import { ppmPerUnit, roundNoise } from './values.js';
+import { isMassFraction, ppmPerUnit, roundNoise } from './values.js';
 
 /** How to split rows beyond variable, database, substance, and unit. */
 export interface Grouping {
@@ -378,9 +378,10 @@ const UNIT_TOLERANCE = 1_000;
 
 /** Compares the values by the size of their recorded unit, within each substance. */
 function findUnlikelyUnits(values: readonly AttributedValue[]): UnlikelyUnit[] {
-  // A zero is as likely in one unit as in another.
+  // A zero is as likely in one unit as in another, and non-mass-fraction codes keep raw mass units.
   const sized = values.flatMap(({ analysis: { substance }, measurement }) => {
-    const { reportedUnit = '', value } = measurement;
+    const { code, group, reportedUnit = '', value } = measurement;
+    if (!isMassFraction(code, group)) return [];
     const size = ppmPerUnit(reportedUnit);
     return size !== undefined && value > 0
       ? [{ size, substance, unit: reportedUnit.trim(), value }]
@@ -428,7 +429,8 @@ function describeVariable(variable: string, values: readonly AttributedValue[]):
   return {
     variable,
     aboveWhole: values.filter(
-      ({ measurement: { unit, value } }) => value > (WHOLE.get(unit) ?? Number.POSITIVE_INFINITY),
+      ({ measurement: { code, group, unit, value } }) =>
+        isMassFraction(code, group) && value > (WHOLE.get(unit) ?? Number.POSITIVE_INFINITY),
     ).length,
     calculated: values.filter(({ measurement }) => measurement.method === CALCULATED).length,
     unequalRepeats: withSeveral.length,

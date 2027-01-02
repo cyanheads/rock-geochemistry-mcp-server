@@ -4,6 +4,7 @@
  * @module mcp-server/tools/shared/notices
  */
 
+import { OTHER_DATABASE_PAPERS } from '../../../services/errors.js';
 import type { UnlikelyUnit } from '../../../services/measurements/statistics.js';
 import type { DatabaseId, Discarded, Material } from '../../../services/types.js';
 
@@ -180,6 +181,18 @@ export const notices = {
   /** An iron variable was requested, and the other forms couldn't be counted. */
   ironUncounted:
     'Iron is recorded in several forms that are not interchangeable: FeO, FeOT, Fe2O3, Fe2O3T, Fe, and FeTOT. The others were not counted here.',
+
+  /** Another recorded form of a requested variable exists under the same filters. */
+  otherForms:
+    'Other recorded forms of these variables exist under the same filters and are left out of this result. other_forms lists them.',
+
+  /** Other recorded forms of requested variables could not be counted. */
+  otherFormsUncounted:
+    'Other recorded forms of these variables could not be counted under these filters.',
+
+  /** An unchecked citation number returned no data and could not be verified upstream. */
+  citationUnchecked: (citationNumber: number) =>
+    `Could not check whether citation ${citationNumber} exists in this database, so this empty result may mean an unknown citation number.`,
 
   /** Values were set aside as unreadable. */
   unreadable: (count: number) =>
@@ -373,8 +386,8 @@ export const emptyTexts = {
     'No samples match. Try part of the name, remove one filter, or check names with rockchem_list_terms.',
 
   /** `rockchem_search_publications` found nothing. */
-  noPublications:
-    'No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing.',
+  noPublications: (database: DatabaseId) =>
+    `No papers match. Try fewer title words, or search by what was measured with variables and features. Not every paper has a DOI on record, so try the title if a DOI finds nothing. ${OTHER_DATABASE_PAPERS[database]}`,
 
   /** `rockchem_list_terms` found no name for a query. */
   noTermsForQuery: (search: { readonly field: string; readonly query: string }) =>

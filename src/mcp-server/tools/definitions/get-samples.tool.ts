@@ -216,7 +216,13 @@ const profileSchema = z
     comment: z
       .string()
       .optional()
-      .describe('Sample comment with markup decoded and line breaks preserved.'),
+      .describe('Sample comment with markup decoded and line breaks preserved. PetDB only.'),
+    tephra: z.string().optional().describe('Tephra bed name. PetDB only.'),
+    volcano: z.string().optional().describe('Source volcano of a tephra sample. PetDB only.'),
+    volcano_number: z
+      .string()
+      .optional()
+      .describe('Smithsonian volcano number, as text. PetDB only.'),
     identifiers: z
       .array(
         z
@@ -303,8 +309,19 @@ type CandidateOutput = z.output<typeof candidateSchema>;
 type ResultOutput = z.output<typeof resultSchema>;
 
 function toProfile(profile: SampleProfile): ProfileOutput {
-  const { comment, elevationM, expedition, geologicAge, latitude, longitude, parent, texture } =
-    profile;
+  const {
+    comment,
+    elevationM,
+    expedition,
+    geologicAge,
+    latitude,
+    longitude,
+    parent,
+    tephra,
+    texture,
+    volcano,
+    volcanoNumber,
+  } = profile;
   return {
     id: profile.id,
     database: profile.database,
@@ -320,6 +337,9 @@ function toProfile(profile: SampleProfile): ProfileOutput {
     ...(geologicAge !== undefined && { geologic_age: geologicAge }),
     ...(texture !== undefined && { texture }),
     ...(comment !== undefined && { comment }),
+    ...(tephra !== undefined && { tephra }),
+    ...(volcano !== undefined && { volcano }),
+    ...(volcanoNumber !== undefined && { volcano_number: volcanoNumber }),
     identifiers: [...profile.identifiers],
   };
 }
@@ -460,6 +480,9 @@ const PROFILE_COLUMNS: readonly Column<ProfileOutput>[] = [
   { heading: 'geologic_age', read: ({ geologic_age }) => cell(geologic_age) },
   { heading: 'texture', read: ({ texture }) => cell(texture) },
   { heading: 'comment', read: ({ comment }) => cell(comment) },
+  { heading: 'tephra', read: ({ tephra }) => cell(tephra) },
+  { heading: 'volcano', read: ({ volcano }) => cell(volcano) },
+  { heading: 'volcano_number', read: ({ volcano_number }) => cell(volcano_number) },
 ];
 
 const CANDIDATE_COLUMNS: readonly Column<CandidateOutput>[] = [

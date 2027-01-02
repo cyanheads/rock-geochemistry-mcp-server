@@ -69,6 +69,7 @@ export function renderCitations(citations: readonly CitationOutput[]): string {
           `citation ${paper.citation_number}`,
           paper.year,
           paper.doi && doiLink(paper.doi),
+          paper.bibcode && text(paper.bibcode),
           paper.n_analyses !== undefined &&
             `${paper.n_analyses} ${paper.n_analyses === 1 ? 'analysis' : 'analyses'}`,
         ].filter(Boolean);

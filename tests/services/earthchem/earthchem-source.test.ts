@@ -24,7 +24,7 @@ import {
   resultOf,
   scanOptions,
 } from '../../helpers/fake-database.js';
-import { finish, json, makeCall } from '../../helpers/fake-network.js';
+import { finish, hangs, json, makeCall, status } from '../../helpers/fake-network.js';
 import { recordedText } from '../../helpers/recorded.js';
 import { pathsOf } from '../../helpers/vocabularies.js';
 
@@ -367,7 +367,7 @@ describe('one unknown name among several', () => {
         field: 'publication',
         input: '10.9999/nothing',
         recovery: {
-          hint: 'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+          hint: "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.",
         },
       },
     });
@@ -1072,5 +1072,104 @@ describe('analytical methods filter (#9)', () => {
       code: JsonRpcErrorCode.ValidationError,
       data: { reason: 'unsupported_filter', field: 'methods', database: 'astromat' },
     });
+  });
+});
+
+describe('hasCitation (#37)', () => {
+  it('returns true with 0 requests when the cached publication index already holds the citation', async () => {
+    const { fake, paths, source } = setUp('petdb');
+    await finish(() => source.publications(makeCall()));
+    const countAfterIndex = fake.network.requests.length;
+
+    const hit = resultOf(await finish(() => source.hasCitation(6, makeCall())));
+    expect(hit).toBe(true);
+    expect(fake.network.requests).toHaveLength(countAfterIndex);
+    expect(paths()).not.toContain('search/results');
+  });
+
+  it('probes /v5/search/results with size=1 without loading /citations and treats /citations-omitted Astromat papers as existing', async () => {
+    const { fake, paths, source } = setUp('astromat', {
+      other: ({ parameters, url }) => {
+        if (url.pathname !== '/v5/search/results') return;
+        if (parameters.citation === 'citationNum::[575]') {
+          return json(recordedText('astromat-search-citation-575'));
+        }
+        if (parameters.citation === 'citationNum::[2764]') {
+          return json(recordedText('astromat-search-citation-2764'));
+        }
+        if (parameters.citation === 'citationNum::[7455]') {
+          return json(recordedText('astromat-search-citation-7455'));
+        }
+        return json(recordedText('astromat-search-empty'));
+      },
+    });
+
+    // Cold cache: never loads /citations; probes /v5/search/results?citation=...&size=1.
+    expect(resultOf(await finish(() => source.hasCitation(575, makeCall())))).toBe(true);
+    expect(paths()).toEqual(['search/results']);
+    expect(fake.network.requests[0]?.parameters).toEqual({
+      citation: 'citationNum::[575]',
+      size: '1',
+    });
+
+    // Even after /citations is loaded (which omits 575 and 2764), still falls through to /search/results.
+    await finish(() => source.publications(makeCall()));
+    expect(resultOf(await finish(() => source.hasCitation(2_764, makeCall())))).toBe(true);
+    expect(resultOf(await finish(() => source.hasCitation(7_455, makeCall())))).toBe(true);
+    expect(resultOf(await finish(() => source.hasCitation(999_999, makeCall())))).toBe(false);
+  });
+
+  it('treats malformedAt > 0 or matchingApprox > 0 as existing without adding to call.discarded', async () => {
+    const { source } = setUp('petdb', {
+      other: ({ parameters, url }) => {
+        if (url.pathname !== '/v5/search/results') return;
+        if (parameters.citation === 'citationNum::[1307]') {
+          return json(recordedText('petdb-search-citation-1307'));
+        }
+        if (parameters.citation === 'citationNum::[111]') {
+          return json({
+            status: 'success',
+            count: 0,
+            afterKey: { batchId: 'b1' },
+            data: [{ malformed: true }],
+          });
+        }
+        if (parameters.citation === 'citationNum::[222]') {
+          return json({ status: 'success', count: 3, afterKey: null, data: [] });
+        }
+        return json(recordedText('petdb-search-empty'));
+      },
+    });
+
+    expect(resultOf(await finish(() => source.hasCitation(1_307, makeCall())))).toBe(true);
+
+    const malformedCall = makeCall();
+    expect(resultOf(await finish(() => source.hasCitation(111, malformedCall)))).toBe(true);
+    expect(malformedCall.discarded.size).toBe(0);
+
+    expect(resultOf(await finish(() => source.hasCitation(222, makeCall())))).toBe(true);
+    expect(resultOf(await finish(() => source.hasCitation(999_999, makeCall())))).toBe(false);
+  });
+
+  it('propagates upstream errors and caller aborts so verifyCitation can degrade or rethrow', async () => {
+    const { source: unavailableSource } = setUp('petdb', {
+      other: ({ url }) => (url.pathname === '/v5/search/results' ? status(503) : undefined),
+    });
+    const unavailable = await finish(() => unavailableSource.hasCitation(999_999, makeCall()));
+    expect(unavailable.error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'upstream_unavailable' },
+    });
+
+    const { source: hangingSource } = setUp('petdb', {
+      other: ({ url }) => (url.pathname === '/v5/search/results' ? hangs : undefined),
+    });
+    const caller = new AbortController();
+    const reason = new Error('gone');
+    setTimeout(() => caller.abort(reason), 100);
+    const aborted = await finish(() =>
+      hangingSource.hasCitation(999_999, makeCall({ signal: caller.signal })),
+    );
+    expect(aborted.error).toBe(reason);
   });
 });

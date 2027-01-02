@@ -8,6 +8,7 @@
 
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodeEntities } from '@/services/earthchem/decode-markup.js';
 import {
   createEarthchemClient,
   type EarthchemClient,
@@ -493,16 +494,26 @@ describe('a part of the index that fails', () => {
 });
 
 describe('a citation number', () => {
-  it.each(['5072', ' 5072 ', '#5072', 'citation 5072', 'Citation 5072', '\u00a05072'])(
-    'is read from %j',
-    (text) => {
-      expect(readCitationNumber(text)).toBe(5072);
-    },
-  );
+  it.each([
+    ['5072', 5072],
+    [' 5072 ', 5072],
+    ['#5072', 5072],
+    ['05072', 5072],
+    ['citation 5072', 5072],
+    ['Citation 5072', 5072],
+    ['citation #5072', 5072],
+    ['5072.', 5072],
+    ['\u00a05072', 5072],
+    ['0', 0],
+  ])('is read from %j as %d', (text, expected) => {
+    expect(readCitationNumber(text)).toBe(expected);
+  });
 
   it.each([
     '',
     'citation',
+    '-1',
+    'not-a-citation',
     '5072a',
     '50 72',
     '5,072',
@@ -522,6 +533,35 @@ describe('a citation number', () => {
       expect(value).toEqual([{ citationNumber: 5072, input }]);
     }
     expect(network.requests).toEqual([]);
+  });
+
+  it('hasCachedCitation checks only an already-cached, unexpired index without loading /citations (#37)', async () => {
+    const { network, service } = setUp('petdb');
+
+    // Cold cache: returns false with 0 requests (never triggers /citations).
+    expect(service.hasCachedCitation(4005)).toBe(false);
+    expect(network.requests).toEqual([]);
+
+    // In-flight load: still returns false synchronously without waiting or duplicating requests.
+    const inflightNetwork = installFakeNetwork(hangs, hangs, hangs);
+    const inflightService = serviceFor('petdb');
+    const pending = watch(() => inflightService.index(makeCall()));
+    expect(inflightService.hasCachedCitation(4005)).toBe(false);
+    expect(inflightNetwork.requests).toHaveLength(1);
+    void pending;
+
+    // Warm cache: hits cached papers with 0 extra requests, misses unlisted papers with 0 requests.
+    const warm = setUp('petdb');
+    await finish(() => warm.service.index(makeCall()));
+    const requestsAfterLoad = warm.network.requests.length;
+    expect(warm.service.hasCachedCitation(4005)).toBe(true);
+    expect(warm.service.hasCachedCitation(999_999)).toBe(false);
+    expect(warm.network.requests).toHaveLength(requestsAfterLoad);
+
+    // Expired cache (> 24h): returns false with 0 requests.
+    vi.advanceTimersByTime(24 * HOUR_MS + 1);
+    expect(warm.service.hasCachedCitation(4005)).toBe(false);
+    expect(warm.network.requests).toHaveLength(requestsAfterLoad);
   });
 });
 
@@ -652,22 +692,32 @@ describe('a DOI', () => {
     expect(await numbers('10.1515/zna-1980-0801')).toEqual([2848, 5127]);
   });
 
-  it('that the database lacks is refused with the way to a citation number', async () => {
-    const { service } = setUp('petdb');
-    const { error } = await finish(() => service.resolve('10.1000/not.here', makeCall()));
-    expect(error).toMatchObject({
-      code: JsonRpcErrorCode.NotFound,
-      message: expect.stringContaining('10.1000/not.here'),
-      data: {
-        reason: 'unknown_term',
-        field: 'publication',
-        input: '10.1000/not.here',
-        recovery: {
-          hint: 'Call rockchem_search_publications with title words as query and the same database, then use a citation_number it returns.',
+  it.each([
+    [
+      'petdb',
+      'Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on lunar samples, meteorites, and asteroids are in database astromat.',
+    ],
+    [
+      'astromat',
+      "Call rockchem_search_publications with title words as query, then use a citation_number it returns with the database it was found in (citation numbers belong to one database). Papers on Earth's rocks are in database petdb.",
+    ],
+  ] as const)(
+    'that %s lacks is refused with database-aware recovery (#37, #38)',
+    async (database, hint) => {
+      const { service } = setUp(database);
+      const { error } = await finish(() => service.resolve('10.1000/not.here', makeCall()));
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.NotFound,
+        message: expect.stringContaining('10.1000/not.here'),
+        data: {
+          reason: 'unknown_term',
+          field: 'publication',
+          input: '10.1000/not.here',
+          recovery: { hint },
         },
-      },
-    });
-  });
+      });
+    },
+  );
 
   it.each(['GOSS, 2010', 'basalt', '10.1029', 'https://doi.org/', '1.10.1029/x', 'doi:'])(
     'is not in %j, which is refused without a request',
@@ -1180,6 +1230,73 @@ describe('method catalog derived from /citations (#9)', () => {
     expect(byName.get('MANGANESE-CHROMIUM AGE DETERMINATION')).toEqual(['MN-CR']);
     expect(byName.get('MANGANESE-CHROIMIUM AGE DETERMINATION')).toEqual(['MN-CR']);
     expect(byName.size).toBe(4);
+  });
+
+  it('decodes HTML character references in method catalog names while keeping spellings raw (#42)', async () => {
+    const rows = [
+      {
+        citationId: 'c1',
+        citationNum: 1,
+        citationCode: 'A, 2020',
+        citationTitle: 'Paper 1',
+        citationIdentifiers: [],
+        citationAuthors: [],
+        methods: [
+          { methodCode: 'EMP', methodName: 'MICROPROBE &GT;15KV' },
+          { methodCode: 'XRF', methodName: 'XRF &AMP; ICP' },
+        ],
+      },
+      {
+        citationId: 'c2',
+        citationNum: 2,
+        citationCode: 'B, 2021',
+        citationTitle: 'Paper 2',
+        citationIdentifiers: [],
+        citationAuthors: [],
+        methods: [{ methodCode: 'EMP', methodName: 'MICROPROBE >15KV' }],
+      },
+    ];
+    const network = installFakeNetwork();
+    network.otherwise(({ parameters }) =>
+      json({ status: 'success', data: parameters.analysisTypes === 'rock' ? rows : [] }),
+    );
+    const service = serviceFor('astromat');
+    const { value } = await finish(() => service.index(makeCall()));
+    const byName = new Map((value?.methods ?? []).map((entry) => [entry.name, entry]));
+    expect(byName.get('MICROPROBE >15KV')).toEqual({
+      codes: ['EMP'],
+      count: 2,
+      name: 'MICROPROBE >15KV',
+      spellings: ['MICROPROBE &GT;15KV', 'MICROPROBE >15KV'],
+    });
+    expect(byName.get('XRF & ICP')).toEqual({
+      codes: ['XRF'],
+      count: 1,
+      name: 'XRF & ICP',
+      spellings: ['XRF &AMP; ICP'],
+    });
+  });
+});
+
+describe('decodeEntities (#42)', () => {
+  it('decodes named, decimal, and hex references case-insensitively in one pass', () => {
+    expect(
+      decodeEntities(
+        '24149#&LT;20UM 65500,4#&GT;150UM del&#317;angelo del&#x13d;angelo A&AMP;B &apos;x&apos; &quot;y&quot; a&nbsp;b &#X26;',
+      ),
+    ).toBe('24149#<20UM 65500,4#>150UM del\u013dangelo del\u013dangelo A&B \'x\' "y" a b &');
+    expect(decodeEntities('&amp;lt; &amp;#317;')).toBe('&lt; &#317;');
+  });
+
+  it('leaves formatting tags, literal angle brackets, bare ampersands, LaTeX, and invalid refs untouched', () => {
+    const intact = [
+      'H<SUB>2</SUB>O <b>bold</b>',
+      'LUNAR > Soil: <1 MM',
+      'P&V M&D TEXAS A&M UNIVERSITY DRAKE&CURTIS1987 conglomerate&breccia',
+      'borgstr{o}m, L. H. $\\gamma$',
+      '&#0; &#xd800; &#x110000; &#9999999; &unknown;',
+    ];
+    for (const sample of intact) expect(decodeEntities(sample)).toBe(sample);
   });
 });
 

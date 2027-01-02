@@ -4,6 +4,7 @@
  * @module services/vocabulary/variable-aliases
  */
 
+import { ISOTOPE_GROUPS } from '../types.js';
 import { ELEMENT_NAMES } from './element-names.js';
 import { plainText } from './name-folding.js';
 
@@ -268,7 +269,7 @@ export function namesList(input: string): boolean {
 }
 
 /** Groups whose codes name isotopes. Elsewhere `H2` and `N2` are gases. */
-const ISOTOPE_GROUPS: ReadonlySet<string> = new Set(['IR', 'IS', 'NGAS', 'US']);
+const ISOTOPE_GROUP_SET: ReadonlySet<string> = new Set(ISOTOPE_GROUPS);
 
 /** Groups in which an element symbol isn't the element's concentration. */
 const MINERAL_GROUPS: ReadonlySet<string> = new Set(['EM', 'MODE']);
@@ -293,7 +294,7 @@ function isotopeLabel(group: string, code: string): string | undefined {
   if (ratio) return inForm(ratio);
   if (suffix || MINERAL_GROUPS.has(group)) return;
   if (!mass) return element;
-  return ISOTOPE_GROUPS.has(group) && symbol !== 'D' ? `${element}-${mass}` : undefined;
+  return ISOTOPE_GROUP_SET.has(group) && symbol !== 'D' ? `${element}-${mass}` : undefined;
 }
 
 /**

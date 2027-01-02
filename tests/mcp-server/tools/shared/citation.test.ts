@@ -196,4 +196,64 @@ describe('rendering citations', () => {
     expect(written.split('\n\n')).toHaveLength(2);
     expect(renderCitations([])).toBe('');
   });
+
+  it('includes plain escaped bibcode without a link only for non-DOI papers (#40)', () => {
+    const mixed = buildCitation({
+      database: 'astromat',
+      publications: [
+        {
+          analyses: 2,
+          publication: {
+            bibcode: '1973E&PSL..18..237C',
+            citationNumber: 84,
+            code: 'CHAPPELL,1973',
+            doi: '10.1016/0012-821x(73)90062-9',
+            year: 1973,
+          },
+        },
+        {
+          analyses: 1,
+          publication: {
+            bibcode: '1972afls.conf..206C',
+            citationNumber: 90,
+            code: 'CHRISTIAN,1972',
+            year: 1972,
+          },
+        },
+        {
+          analyses: 1,
+          publication: {
+            bibcode: '1973E&PSL..18..237C',
+            citationNumber: 99,
+            code: 'AMP,1973',
+            year: 1973,
+          },
+        },
+      ],
+      query: 'material: whole_rock',
+      readAt: READ_AT,
+    });
+    expect(mixed.publications[0]).not.toHaveProperty('bibcode');
+    expect(mixed.publications[1]).toMatchObject({ bibcode: '1972afls.conf..206C' });
+    expect(mixed.publications[2]).toMatchObject({ bibcode: '1973E&PSL..18..237C' });
+    expect(citationSchema.safeParse(mixed).success).toBe(true);
+
+    const rendered = renderCitations([mixed]);
+    const lines = rendered.split('\n');
+    const doiLine = lines.find((line) => line.includes('CHAPPELL,1973')) ?? '';
+    const bibLine = lines.find((line) => line.includes('CHRISTIAN,1972')) ?? '';
+    const ampLine = lines.find((line) => line.includes('AMP,1973')) ?? '';
+
+    expect(doiLine).toContain('https://doi.org/');
+    expect(doiLine).not.toContain('1973E&PSL..18..237C');
+    expect(bibLine).toContain('1972afls.conf..206C');
+    expect(bibLine).not.toContain('http');
+    expect(bibLine).not.toContain('](');
+    expect(readBack(ampLine)).toContain('1973E&PSL..18..237C');
+    expect(ampLine).not.toContain('http');
+    expect(ampLine).not.toContain('](');
+
+    const read = readBack(rendered);
+    for (const leaf of leaves(mixed)) expect(read).toContain(leaf);
+  });
 });
