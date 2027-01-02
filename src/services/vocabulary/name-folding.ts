@@ -5,6 +5,8 @@
  * @module services/vocabulary/name-folding
  */
 
+import { decodeEntities } from '../earthchem/decode-markup.js';
+
 /** The spacing acute is here because compatibility folding would split it into a space and an accent. */
 const APOSTROPHES = /[\u0060\u00b4\u02b9\u02bb\u02bc\u2018-\u201b\u2032]/g;
 const QUOTATION_MARKS = /[\u00ab\u00bb\u201c-\u201f\u2033]/g;
@@ -41,13 +43,13 @@ export function tidySpaces(name: string): string {
 }
 
 /**
- * Text with one form for each character people write in several: straight quotes, a hyphen for every
- * dash, digits for subscripts and superscripts, composed accents, and single spaces, trimmed. Case,
- * accents, and punctuation stay.
+ * Text with one form for each character people write in several: decoded HTML character references,
+ * straight quotes, a hyphen for every dash, digits for subscripts and superscripts, composed
+ * accents, and single spaces, trimmed. Case, accents, and punctuation stay.
  */
 export function plainText(text: string): string {
   return tidySpaces(
-    text
+    decodeEntities(text)
       .replace(APOSTROPHES, "'")
       .replace(QUOTATION_MARKS, '"')
       .normalize('NFKC')

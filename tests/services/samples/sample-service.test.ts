@@ -1136,3 +1136,183 @@ describe('batch ID resolution, deduplication, and partial timeout (#10)', () => 
     });
   });
 });
+
+describe('PetDB partial names with swapped separators (#33)', () => {
+  it('keeps ALV-2384 ambiguous with all 4 recorded candidates using 3 lookups', async () => {
+    const { refusal, sent } = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-2384').data,
+    });
+    const error = await refusal('ALV-2384');
+    expect(error.data).toMatchObject({
+      reason: 'ambiguous_term',
+      field: 'samples',
+      input: 'ALV-2384',
+    });
+    const candidateNames = (
+      (error.data?.candidates as readonly { readonly term: string }[]) ?? []
+    ).map(({ term }) => term);
+    expect(candidateNames.toSorted()).toEqual([
+      'ALV 2384-10',
+      'ALV 2384-3',
+      'ALV 2384-9',
+      'ALV2384-001',
+    ]);
+    const lookups = sent().filter(([route]) => route === '/samples/lookup');
+    expect(lookups).toEqual([
+      ['/samples/lookup', { q: 'ALV-2384' }],
+      ['/samples/lookup', { q: 'ALV\u20132384' }],
+      ['/samples/lookup', { q: '2384' }],
+    ]);
+  });
+
+  it('returns all 3 ALV-1647 candidates in find(), rejecting ALV1389-1647, using 3 lookups', async () => {
+    const { find, sent } = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-1647').data,
+    });
+    const match = await find('ALV-1647');
+    expect(match.outcome).toBe('several');
+    if (match.outcome !== 'several') throw new Error(`unexpected outcome ${match.outcome}`);
+    expect(match.total).toBe(3);
+    expect(match.candidates.flatMap(({ names }) => names).toSorted()).toEqual([
+      'ALV 1647 1A',
+      'ALV 1647 3C',
+      'ALV 1647 3E',
+    ]);
+    const lookups = sent().filter(([route]) => route === '/samples/lookup');
+    expect(lookups).toEqual([
+      ['/samples/lookup', { q: 'ALV-1647' }],
+      ['/samples/lookup', { q: 'ALV\u20131647' }],
+      ['/samples/lookup', { q: '1647' }],
+    ]);
+  });
+
+  it('falls back to separator variants when surestPart truncates at 5,000 entries', async () => {
+    const filler = Array.from({ length: 5_000 }, (_, index) =>
+      lookupEntry(`OTHER-2384-${index}`, `fill-${index}`, 1),
+    );
+    const { resolve, sent } = setUp('petdb', {
+      lookup: [...filler, lookupEntry('ALV 2384', 'whole-id', 50)],
+    });
+    const [sample] = await resolve('ALV-2384');
+    expect(sample).toEqual({ id: 'whole-id', input: 'ALV-2384', names: ['ALV 2384'] });
+    const lookups = sent().filter(([route]) => route === '/samples/lookup');
+    expect(lookups).toEqual([
+      ['/samples/lookup', { q: 'ALV-2384' }],
+      ['/samples/lookup', { q: 'ALV\u20132384' }],
+      ['/samples/lookup', { q: '2384' }],
+      ['/samples/lookup', { q: 'ALV 2384' }],
+    ]);
+  });
+
+  it('applies surestPart to plainText so fullwidth inputs resolve consistently without extra lookups', async () => {
+    const { refusal, sent } = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-2384').data,
+    });
+    const error = await refusal('ＡＬＶ-２３８４');
+    expect(error.data).toMatchObject({ reason: 'ambiguous_term' });
+    expect(error.data?.candidates).toHaveLength(4);
+    expect(sent().filter(([route]) => route === '/samples/lookup')).toEqual([
+      ['/samples/lookup', { q: 'ＡＬＶ-２３８４' }],
+      ['/samples/lookup', { q: 'ALV-2384' }],
+      ['/samples/lookup', { q: 'ALV\u20132384' }],
+      ['/samples/lookup', { q: '2384' }],
+    ]);
+
+    const { find, sent: sentPlain } = setUp('petdb', { lookup: [] });
+    expect(await find('１８３９')).toEqual({ outcome: 'none' });
+    // `1839` was already sent as `plain` in spellings(); surestPart(plain) === plain does not re-send it.
+    expect(sentPlain().filter(([route]) => route === '/samples/lookup')).toEqual([
+      ['/samples/lookup', { q: '１８３９' }],
+      ['/samples/lookup', { q: '1839' }],
+    ]);
+  });
+});
+
+describe('HTML character references in sample names (#42)', () => {
+  it('characterizes live bare-ampersand PetDB samples staying intact', async () => {
+    const { resolve } = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-amp').data,
+    });
+    const [pv, md, xh] = await resolve('P&V', 'M&D', 'X-HORIZON/7&8');
+    expect(pv?.names).toEqual(['P&V']);
+    expect(md?.names).toEqual(['M&D']);
+    expect(xh?.names).toEqual(['X-HORIZON/7&8']);
+  });
+
+  it('resolves decoded and raw Astromat entity sample names on both cold and warm catalog', async () => {
+    const lookup = [
+      ...recorded('astromat-samples-lookup-24149').data,
+      ...recorded('astromat-samples-lookup-65500').data,
+    ];
+    for (const [input, id, expectedName] of [
+      ['24149#<20UM', 'UdlLlnQBpybrwNsBrm9k', '24149#<20UM'],
+      ['24149#&LT;20UM', 'UdlLlnQBpybrwNsBrm9k', '24149#<20UM'],
+      ['２４１４９#&lt;20um', 'UdlLlnQBpybrwNsBrm9k', '24149#<20UM'],
+      ['65500,4#>150UM', '1djelHQBpybrwNsBqme0', '65500,4#>150UM'],
+      ['65500,4#&GT;150UM', '1djelHQBpybrwNsBqme0', '65500,4#>150UM'],
+    ] as const) {
+      const { resolve } = setUp('astromat', { lookup });
+      const [sample] = await resolve(input);
+      expect(sample).toEqual({
+        id,
+        input,
+        names: [expectedName, expectedName.startsWith('24149') ? '24149' : '65500'],
+      });
+    }
+
+    // Normal input without entities sends one lookup, zero extra requests.
+    const { resolve, sent } = setUp('astromat', { lookup });
+    const [plainSample] = await resolve('24149');
+    expect(plainSample?.names).toEqual(['24149', '24149#<20UM']);
+    expect(sent()).toEqual([['/samples/lookup', { q: '24149' }]]);
+  });
+
+  it('matches entity-bearing PetDB sample names in readNamed, lookUpMeant, and find while sending raw upstream names', async () => {
+    const rawName = 'X-100&LT;20UM';
+    const rawParent = 'PARENT&AMP;1';
+    const holds: NamedSamples = {
+      analyses: [
+        namedAnalysis(rawName, 'id-a', 12, { rootParent: rawParent }),
+        namedAnalysis(rawName, 'id-b', 8, { rootParent: 'PARENT&AMP;2' }),
+      ],
+      lookup: [lookupEntry(rawName, 'id-a', 20, rawParent)],
+    };
+
+    // Raw input hits readNamed directly and keeps both namesakes with decoded names and parents.
+    const rawRun = setUp('petdb', holds);
+    expect(await rawRun.find(rawName)).toEqual({
+      outcome: 'several',
+      total: 2,
+      candidates: [
+        { id: 'id-a', names: ['X-100<20UM'], parent: 'PARENT&1', valueCount: 12 },
+        { id: 'id-b', names: ['X-100<20UM'], parent: 'PARENT&2', valueCount: 8 },
+      ],
+    });
+    expect(rawRun.sent()).toEqual([['/search/results', { sampleNames: rawName }]]);
+
+    // Decoded input AND swapped-separator decoded input resolve via lookUpMeant, sending raw sampleNames=.
+    for (const input of ['X-100<20UM', 'X 100<20UM']) {
+      const decodedRun = setUp('petdb', holds);
+      const error = await decodedRun.refusal(input);
+      expect(error.data).toMatchObject({
+        reason: 'ambiguous_term',
+        candidates: [
+          { id: 'id-a', parent: 'PARENT&1', term: 'X-100<20UM' },
+          { id: 'id-b', parent: 'PARENT&2', term: 'X-100<20UM' },
+        ],
+      });
+      expect(decodedRun.sent().at(-1)).toEqual(['/search/results', { sampleNames: rawName }]);
+    }
+
+    // Single unique PetDB sample with entity resolves on both raw and decoded inputs in locateBatch.
+    const uniqueHolds: NamedSamples = {
+      analyses: [namedAnalysis(rawName, 'id-a', 12, { rootParent: rawParent })],
+      lookup: [lookupEntry(rawName, 'id-a', 12, rawParent)],
+    };
+    const batch = setUp('petdb', uniqueHolds);
+    expect(await batch.resolve(rawName, 'X-100<20UM')).toEqual([
+      { id: 'id-a', input: rawName, names: ['X-100<20UM'] },
+      { id: 'id-a', input: 'X-100<20UM', names: ['X-100<20UM'] },
+    ]);
+  });
+});

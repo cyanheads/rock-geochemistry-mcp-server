@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { decodeEntities } from '@/services/earthchem/decode-markup.js';
 import {
   bareForm,
   editDistance,
@@ -164,5 +165,110 @@ describe('umlaut and digraph folding', () => {
     expect(umlautBareForms('Baur')).toEqual(['baur']);
     // Bounds pathological inputs with many umlauts to all-plain + all-digraph.
     expect(umlautBareForms('\u00e4\u00f6\u00fc\u00e4\u00f6')).toEqual(['aouao', 'aeoeueaeoe']);
+  });
+});
+
+describe('HTML character references in plainText (#42)', () => {
+  it('characterizes bare ampersands, literal angle brackets, tags, and LaTeX braces staying intact', () => {
+    expect(plainText('P&V')).toBe('P&V');
+    expect(plainText('TEXAS A&M UNIVERSITY')).toBe('TEXAS A&M UNIVERSITY');
+    expect(plainText('LUNAR > Soil: <1 MM')).toBe('LUNAR > Soil: <1 MM');
+    expect(plainText('borgstr{o}m, L. H.')).toBe('borgstr{o}m, L. H.');
+    expect(plainText('H<SUB>2</SUB>O')).toBe('H<SUB>2</SUB>O');
+  });
+
+  it.each([
+    ['decimal author entity', 'del&#317;angelo, L. N.', 'del\u013dangelo, L. N.'],
+    ['hex author entity', 'del&#x13d;angelo, L. N.', 'del\u013dangelo, L. N.'],
+    ['uppercase LT entity', '24149#&LT;20UM', '24149#<20UM'],
+    ['uppercase GT entity', '65500,4#&GT;150UM', '65500,4#>150UM'],
+    [
+      'named amp/apos/quot/nbsp',
+      'A&AMP;B &apos;C&apos; &QUOT;D&QUOT; E&nbsp;F',
+      'A&B \'C\' "D" E F',
+    ],
+    ['numeric curly apostrophe and en dash', 'O&#8217;Neill &#8211; 1', "O'Neill - 1"],
+    ['numeric subscript digit', 'SiO&#8322;', 'SiO2'],
+    ['fullwidth + entity combination', '２４１４９#&lt;20um', '24149#<20UM'],
+  ])('matches decoded and raw forms for %s', (_what, raw, decoded) => {
+    expect(exactForm(raw)).toBe(exactForm(decoded));
+    expect(looseForm(raw)).toBe(looseForm(decoded));
+  });
+
+  it('decodes character references once and keeps invalid or non-entity markup literal', () => {
+    expect(plainText('&amp;lt;')).toBe('&lt;');
+    expect(plainText('&#0; &#xd800; &#x110000; &#9999999; &unknown;')).toBe(
+      '&#0; &#xd800; &#x110000; &#9999999; &unknown;',
+    );
+  });
+
+  it('scales linearly across 64x span (5k to 320k) on worst-case entity and line-break shapes', {
+    timeout: 0,
+  }, () => {
+    const shapes: readonly (readonly [string, (n: number) => string])[] = [
+      ['bare-amp', (n) => '&'.repeat(n)],
+      ['open-amp', (n) => '&amp'.repeat(Math.ceil(n / 4)).slice(0, n)],
+      ['open-dec', (n) => '&#123456'.repeat(Math.ceil(n / 8)).slice(0, n)],
+      ['open-hex', (n) => '&#x1a2b3c'.repeat(Math.ceil(n / 9)).slice(0, n)],
+      ['entity-newline', (n) => `${'&amp; x'.repeat(n)}\ny`],
+      ['crlf-spaces', (n) => '  \r\n'.repeat(n)],
+    ];
+
+    function measureUs(run: () => void): number {
+      const start = process.threadCpuUsage();
+      run();
+      const delta = process.threadCpuUsage(start);
+      return delta.user + delta.system;
+    }
+
+    function medianUs(run: () => void, samples = 5): number {
+      const results = Array.from({ length: samples }, () => measureUs(run)).toSorted(
+        (a, b) => a - b,
+      );
+      return results[Math.floor(results.length / 2)] ?? 0;
+    }
+
+    const BASE = 5_000;
+    const SIZES = [10_000, 20_000, 40_000, 80_000, 160_000, 320_000] as const;
+
+    for (const [fnName, fn] of [
+      ['decodeEntities', decodeEntities],
+      ['plainText', plainText],
+    ] as const) {
+      for (const [shapeName, make] of shapes) {
+        const small = make(BASE);
+        const full = make(SIZES.at(-1) as number);
+        // Warm up JIT/regex compilation for this function and shape.
+        fn(small);
+        fn(full);
+
+        const baseProbeUs = measureUs(() => fn(small));
+        const baseReps =
+          baseProbeUs < 1_000 ? Math.min(40, Math.ceil(2_000 / Math.max(1, baseProbeUs))) : 1;
+
+        let slowestBaseUs = 0;
+        let lastSizeUs = 0;
+        for (const size of SIZES) {
+          const input = size === SIZES.at(-1) ? full : make(size);
+          const baseUs =
+            medianUs(() => {
+              for (let i = 0; i < baseReps; i++) fn(small);
+            }) / baseReps;
+          if (baseUs > slowestBaseUs) slowestBaseUs = baseUs;
+
+          const sizeProbeUs = measureUs(() => fn(input));
+          const sizeReps =
+            sizeProbeUs < 1_000 ? Math.min(20, Math.ceil(2_000 / Math.max(1, sizeProbeUs))) : 1;
+          lastSizeUs =
+            medianUs(() => {
+              for (let i = 0; i < sizeReps; i++) fn(input);
+            }) / sizeReps;
+        }
+
+        const spanRatio = lastSizeUs / Math.max(1, slowestBaseUs);
+        // For O(n), 64x span (5k -> 320k) scales ~64x; for O(n^2), it would scale ~4096x.
+        expect(spanRatio, `${fnName} ${shapeName} 64x span ratio`).toBeLessThan(256);
+      }
+    }
   });
 });

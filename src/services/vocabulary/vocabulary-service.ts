@@ -5,6 +5,7 @@
  */
 
 import { readLookup } from '../call.js';
+import { decodeEntities } from '../earthchem/decode-markup.js';
 import type { EarthchemClient, VocabularyField } from '../earthchem/earthchem-client.js';
 import type { SearchFilters } from '../earthchem/earthchem-parameters.js';
 import type { VocabularyEntry } from '../earthchem/earthchem-schemas.js';
@@ -223,10 +224,11 @@ function* flatten(
   parent?: VocabularyNode,
 ): Generator<VocabularyNode> {
   for (const { children, name, values } of entries) {
+    const display = tidySpaces(decodeEntities(name));
     const node: VocabularyNode = {
       approxValues: values,
       isBranch: children !== undefined,
-      path: parent ? [...parent.path, tidySpaces(name)] : [tidySpaces(name)],
+      path: parent ? [...parent.path, display] : [display],
       spellings: [parent ? [...parent.spellings[0], name] : [name]],
     };
     yield node;

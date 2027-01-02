@@ -962,3 +962,86 @@ describe('unsafe authors and PetDB comma laboratories in sample listings (#2)', 
     });
   });
 });
+
+describe('PetDB partial listing with swapped separators (#33)', () => {
+  it('lists all 8 ALV-1839 samples using 3 /samples/lookup requests and merges ALV1839-21 / ALV 1839-21', async () => {
+    const { list, sent } = setUp('petdb', {
+      lookup: recorded('petdb-samples-lookup-1839').data,
+    });
+    const listing = await list({ sampleName: 'ALV-1839' });
+    expect(listing.coverage).toEqual({ exact: true });
+    expect(listing.samples).toHaveLength(8);
+    expect(listing.samples.flatMap(({ names }) => names).toSorted()).toEqual([
+      'ALV 1839-21',
+      'ALV1839-10',
+      'ALV1839-14',
+      'ALV1839-18',
+      'ALV1839-2',
+      'ALV1839-21',
+      'ALV1839-24',
+      'ALV1839-3',
+      'ALV1839-8',
+    ]);
+    const merged21 = listing.samples.find(({ id }) => id === '98272a513b7e9c569b6f3640d5407d8c');
+    expect(merged21?.names.toSorted()).toEqual(['ALV 1839-21', 'ALV1839-21']);
+    expect(merged21?.valueCount).toBe(38);
+    const lookups = sent().filter(([route]) => route === '/samples/lookup');
+    expect(lookups).toEqual([
+      ['/samples/lookup', { q: 'ALV-1839' }],
+      ['/samples/lookup', { q: 'ALV\u20131839' }],
+      ['/samples/lookup', { q: '1839' }],
+    ]);
+  });
+
+  it('merges separator variants when surestPart hits the 5,000 lookup cap and reports limit coverage', async () => {
+    const filler = Array.from({ length: 5_000 }, (_, index) =>
+      lookupEntry(`OTHER-1839-${index}`, `fill-${index}`, 1),
+    );
+    const { list, sent } = setUp('petdb', {
+      lookup: [...filler, lookupEntry('ALV 1839-21', 'alv-21', 10)],
+    });
+    const listing = await list({ sampleName: 'ALV-1839' });
+    expect(listing.coverage).toEqual({ exact: false, limit: 5_000, reason: 'limit' });
+    expect(ids(listing)).toEqual(['alv-21']);
+    expect(sent().filter(([route]) => route === '/samples/lookup')).toEqual([
+      ['/samples/lookup', { q: 'ALV-1839' }],
+      ['/samples/lookup', { q: 'ALV\u20131839' }],
+      ['/samples/lookup', { q: '1839' }],
+      ['/samples/lookup', { q: 'ALV 1839' }],
+    ]);
+  });
+});
+
+describe('HTML character references in sample listings (#42)', () => {
+  it('decodes sample names and parents from lookup, location listings, and scans while sending raw sampleNames=', async () => {
+    const astromat = setUp('astromat', {
+      lookup: [
+        ...recorded('astromat-samples-lookup-24149').data,
+        ...recorded('astromat-samples-lookup-65500').data,
+      ],
+    });
+    const listed24149 = await astromat.list({ sampleName: '24149' });
+    expect(listed24149.samples[0]?.names).toEqual(['24149', '24149#<20UM']);
+
+    const listed65500 = await astromat.list({ sampleName: '65500' });
+    expect(listed65500.samples[0]?.names).toEqual(['65500', '65500,4#>150UM']);
+
+    const rawName = 'X-100&LT;20UM';
+    const petdb = setUp('petdb', {
+      lookup: [lookupEntry(rawName, 'id-a', 15, 'PARENT&AMP;1')],
+      locations: [
+        locationEntry('PARENT&AMP;1', [{ id: 'id-a', name: rawName, values: 10 }]),
+        locationEntry('PARENT&AMP;2', [{ id: 'id-b', name: rawName, values: 5 }]),
+      ],
+    });
+    const petdbListed = await petdb.list({ sampleName: 'X-100<20UM' });
+    expect(petdbListed.samples).toMatchObject([
+      { id: 'id-a', names: ['X-100<20UM'], parent: 'PARENT&1', valueCount: 10 },
+      { id: 'id-b', names: ['X-100<20UM'], parent: 'PARENT&2', valueCount: 5 },
+    ]);
+    expect(petdb.sent().find(([route]) => route === '/locations/samples')).toEqual([
+      '/locations/samples',
+      { sampleNames: rawName },
+    ]);
+  });
+});

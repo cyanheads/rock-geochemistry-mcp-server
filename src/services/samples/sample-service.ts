@@ -6,6 +6,7 @@
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { readLookup, remainingMs } from '../call.js';
+import { decodeEntities, decodeTrimmed } from '../earthchem/decode-markup.js';
 import {
   type BoundedList,
   type EarthchemClient,
@@ -289,15 +290,27 @@ export function createSampleService(
       ({ complete, entries } = await lookUpAny(spellings(text, database), call));
       const plain = plainText(text);
       const exact = exactForm(plain);
+      const part = surestPart(plain);
+      let coveredByWider = false;
+      if (entries.length === 0 && part !== undefined && part !== plain) {
+        const wider = await lookUpAny([part], call);
+        coveredByWider = wider.complete;
+        complete &&= wider.complete;
+        const matches = containsAnyForm([text]);
+        entries = wider.entries.filter(({ names }) => names.some(matches));
+      }
       const key = separatorKey(text);
       const parts = plain.split(/[- ]/);
       if (
+        !coveredByWider &&
         parts.length > 1 &&
-        parts.some((part) => /[\p{L}\p{N}]/u.test(part)) &&
+        parts.some((segment) => /[\p{L}\p{N}]/u.test(segment)) &&
         !entries.some(({ names }) => names.some((known) => exactForm(known) === exact))
       ) {
         // One intact component covers mixed separators without enumerating their permutations.
-        const anchor = parts.reduce((best, part) => (part.length > best.length ? part : best));
+        const anchor = parts.reduce((best, segment) =>
+          segment.length > best.length ? segment : best,
+        );
         const variants = [plain.replaceAll(' ', '-'), plain.replaceAll('-', ' ')];
         if (parts.length > 2) variants.push(anchor);
         const other = await lookUpAny(
@@ -312,20 +325,6 @@ export function createSampleService(
           }),
         );
         entries = uniqueEntries([...entries, ...extra]);
-      }
-      const part = surestPart(text);
-      if (entries.length === 0 && part !== undefined && part !== text) {
-        const wider = await lookUpAny([part], call);
-        complete &&= wider.complete;
-        const matches = containsAnyForm([text]);
-        entries = wider.entries.filter(({ names }) =>
-          names.some((known) => {
-            if (!matches(known)) return false;
-            if (!requireDirectMatch) return true;
-            const candidate = separatorKey(known);
-            return candidate === key || !candidate.includes(key);
-          }),
-        );
       }
     }
     return {
@@ -364,14 +363,15 @@ export function createSampleService(
     return [...bySample]
       .flatMap(([id, own]): FoundSample[] => {
         if (id === undefined) return [];
-        const parent = own.find(({ rootParent }) => rootParent !== undefined)?.rootParent?.trim();
-        const used = own.flatMap(({ sampleName }) => sampleName?.trim() ?? []);
+        const parent = decodeTrimmed(
+          own.find(({ rootParent }) => rootParent !== undefined)?.rootParent,
+        );
         const valueCount = own.reduce((sum, { variables }) => sum + variables.length, 0);
         return [
           {
             database,
             id,
-            names: distinct(used),
+            names: distinct(own.map(({ sampleName }) => decodeTrimmed(sampleName))),
             valueCount,
             ...(parent !== undefined && { parent }),
           },
@@ -388,7 +388,8 @@ export function createSampleService(
     const bestRank = recorded.reduce((best, name) => Math.max(best, rank(name)), 0);
     const equal = bestRank > 0 ? recorded.filter((name) => rank(name) === bestRank) : undefined;
     const meant = equal ?? recorded;
-    const has = ({ names }: ListedSample) => meant.some((name) => names.includes(name.trim()));
+    const has = ({ names }: ListedSample) =>
+      meant.some((name) => names.includes(decodeEntities(name).trim()));
     const found = equal ? samples.filter(has) : samples;
     if (meant.length > MAX_CANDIDATES) {
       // The analyses of so many names can be more than one request reads.
@@ -419,7 +420,8 @@ export function createSampleService(
       if (record) return { outcome: 'found', id: record.sampleId, names: [], record };
     }
     const named = await readNamed([text], call);
-    const own = named.filter(({ names }) => names.includes(text));
+    const decodedText = decodeEntities(text).trim();
+    const own = named.filter(({ names }) => names.includes(decodedText));
     return toLocated(own.length > 0 ? own : await lookUpMeant(text, call), text);
   }
 
@@ -510,7 +512,8 @@ export function createSampleService(
         ensureTime();
         const named = await readNamed(unresolvedForNamed, call);
         for (const text of unresolvedForNamed) {
-          const own = named.filter(({ names }) => names.includes(text));
+          const decodedText = decodeEntities(text).trim();
+          const own = named.filter(({ names }) => names.includes(decodedText));
           if (own.length > 0) outcomes.set(text, toLocated(own, text));
         }
       }
@@ -975,11 +978,11 @@ function mergeEntries(entries: readonly LookupEntry[], database: DatabaseId): Fo
   const mostValuesFirst = entries.toSorted((a, b) => b.values - a.values);
   const bySample = Map.groupBy(mostValuesFirst, ({ sampleId }) => sampleId);
   const samples = [...bySample].map(([id, own]): FoundSample => {
-    const parent = own.find((entry) => entry.parent !== undefined)?.parent?.trim();
+    const parent = decodeTrimmed(own.find((entry) => entry.parent !== undefined)?.parent);
     return {
       database,
       id,
-      names: distinct(own.flatMap(({ names }) => names).map((name) => name.trim())),
+      names: distinct(own.flatMap(({ names }) => names).map(decodeTrimmed)),
       valueCount: own.reduce((sum, { values }) => sum + values, 0),
       ...(parent !== undefined && { parent }),
     };
@@ -1064,16 +1067,20 @@ function inOrder(
 
 /** The samples of a location listing, unordered. */
 function toListedSamples(entries: readonly LocationEntry[], database: DatabaseId): ListedSample[] {
-  return entries.flatMap(({ rootParent, samples }) =>
-    samples.map(({ docCount, sampleGeometry, sampleId, sampleName }) => ({
-      database,
-      names: sampleName === undefined ? [] : [sampleName.trim()],
-      valueCount: docCount,
-      ...(sampleId !== undefined && { id: sampleId }),
-      ...(rootParent !== undefined && { parent: rootParent.trim() }),
-      ...sampleGeometry,
-    })),
-  );
+  return entries.flatMap(({ rootParent, samples }) => {
+    const parent = decodeTrimmed(rootParent);
+    return samples.map(({ docCount, sampleGeometry, sampleId, sampleName }) => {
+      const decodedName = decodeTrimmed(sampleName);
+      return {
+        database,
+        names: decodedName === undefined ? [] : [decodedName],
+        valueCount: docCount,
+        ...(sampleId !== undefined && { id: sampleId }),
+        ...(parent !== undefined && { parent }),
+        ...sampleGeometry,
+      };
+    });
+  });
 }
 
 /** One sample from its analyses, the names most of them use first. */

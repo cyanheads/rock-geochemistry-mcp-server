@@ -65,17 +65,31 @@ function decodeHtmlEntity(
 }
 
 /**
+ * Decodes HTML character references only (named, decimal, and hexadecimal), leaving formatting tags,
+ * literal angle brackets, bare ampersands, and LaTeX untouched.
+ */
+export function decodeEntities(value: string): string {
+  if (!value.includes('&')) return value;
+  return value.replace(HTML_ENTITY, decodeHtmlEntity);
+}
+
+/** Decodes HTML character references and trims whitespace, returning `undefined` when absent or blank. */
+export function decodeTrimmed(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const text = decodeEntities(value).trim();
+  return text === '' ? undefined : text;
+}
+
+/**
  * Decodes database markup without collapsing real newlines, for multi-line fields such as
  * method-note descriptions. Runs `\/` → `/` before stripping formatting tags because PetDB stores
  * `<\/SUB>` and `<\/SUP>`, and strips tags before decoding entities so `&lt;sub&gt;` stays literal.
  */
 export function decodeMarkup(value: string): string {
   if (!HAS_MARKUP_TRIGGER.test(value)) return value;
-  return value
-    .replaceAll('\\/', '/')
-    .replace(ESCAPED_LINEBREAK, ' ')
-    .replace(FORMATTING_TAGS, '')
-    .replace(HTML_ENTITY, decodeHtmlEntity)
+  return decodeEntities(
+    value.replaceAll('\\/', '/').replace(ESCAPED_LINEBREAK, ' ').replace(FORMATTING_TAGS, ''),
+  )
     .replace(LATEX_MATH_SUP, '$1')
     .replace(LATEX_MATH_CMD, (match, name: string) => LATEX_MATH_SYMBOLS.get(name) ?? match)
     .replaceAll('~{}', ' ')

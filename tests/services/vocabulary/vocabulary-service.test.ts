@@ -453,4 +453,121 @@ describe('listed terms', () => {
       'BASALTS OF THE EPR ',
     ]);
   });
+
+  it('keeps publication_titles spellings raw for byTitle joins even when they contain entities', () => {
+    const nodes = toNodes([{ name: '85&#730;E GAKKEL RIDGE &AMP; BASALT', values: 5 }]);
+    expect(toTerms('publication_titles', nodes)).toEqual([
+      { approxValues: 5, term: '85&#730;E GAKKEL RIDGE &AMP; BASALT' },
+    ]);
+  });
+});
+
+describe('HTML character references in vocabularies (#42)', () => {
+  it('decodes VocabularyNode.path across multi-level nested trees while keeping spellings raw', () => {
+    const nodes = toNodes([
+      {
+        name: 'LUNAR &AMP; SOLAR',
+        values: 20,
+        children: [
+          {
+            name: 'Soil: &LT;1 MM',
+            values: 12,
+            children: [{ name: 'Split &GT;150&#956;m', values: 4 }],
+          },
+        ],
+      },
+      { name: 'del&#317;angelo, L. N.', values: 62 },
+      { name: 'del\u013dangelo, L. N.', values: 8 },
+      { name: 'TEXAS A&M UNIVERSITY', values: 10 },
+      { name: 'conglomerate&breccia', values: 7 },
+      { name: 'LUNAR > Soil: <1 MM', values: 5 },
+      { name: 'borgstr{o}m, L. H.', values: 30 },
+    ]);
+
+    const byPath = new Map(nodes.map((node) => [node.path.join(' > '), node]));
+    expect(byPath.get('LUNAR & SOLAR > Soil: <1 MM > Split >150μm')).toEqual({
+      approxValues: 4,
+      isBranch: false,
+      path: ['LUNAR & SOLAR', 'Soil: <1 MM', 'Split >150μm'],
+      spellings: [['LUNAR &AMP; SOLAR', 'Soil: &LT;1 MM', 'Split &GT;150&#956;m']],
+    });
+    // Raw entity spelling and decoded spelling merge into one node with both raw spellings kept.
+    expect(byPath.get('del\u013dangelo, L. N.')).toEqual({
+      approxValues: 70,
+      isBranch: false,
+      path: ['del\u013dangelo, L. N.'],
+      spellings: [['del&#317;angelo, L. N.'], ['del\u013dangelo, L. N.']],
+    });
+    // Bare &, literal < / >, and Astromat LaTeX braces stay untouched.
+    expect(byPath.has('TEXAS A&M UNIVERSITY')).toBe(true);
+    expect(byPath.has('conglomerate&breccia')).toBe(true);
+    expect(byPath.has('LUNAR > Soil: <1 MM')).toBe(true);
+    expect(byPath.has('borgstr{o}m, L. H.')).toBe(true);
+  });
+
+  it('resolves decoded, unaccented, and raw author spellings to decoded path with raw spellings', async () => {
+    installFakeNetwork(json(recordedText('petdb-vocabularies-authors')));
+    const service = serviceFor('petdb');
+    for (const input of [
+      'del\u013dangelo, L. N.',
+      'DelLAngelo',
+      'Dellangelo',
+      'del&#317;angelo, L. N.',
+      'del&#x13d;angelo, L. N.',
+    ]) {
+      const { value } = await finish(() => service.resolveTerms('authors', [input], makeCall()));
+      expect(value?.resolved[0]?.nodes).toEqual([
+        {
+          approxValues: 62,
+          isBranch: false,
+          path: ['del\u013dangelo, L. N.'],
+          spellings: [['del&#317;angelo, L. N.']],
+        },
+      ]);
+    }
+  });
+
+  it('emits decoded paths in unknown_term, ambiguous_term, and similar_not_included', async () => {
+    installFakeNetwork(
+      json({
+        status: 'success',
+        data: [
+          {
+            name: 'REGION &AMP; ARC',
+            docCount: 50,
+            subValues: [
+              { name: 'RIDGE &LT;10KM', docCount: 30 },
+              { name: 'RIDGE &GT;10KM', docCount: 20 },
+            ],
+          },
+        ],
+      }),
+    );
+    const service = serviceFor('petdb');
+    const ambiguous = await finish(() => service.resolveTerms('features', ['ridge'], makeCall()));
+    expect(ambiguous.error).toMatchObject({
+      data: {
+        reason: 'ambiguous_term',
+        candidates: [
+          { path: 'REGION & ARC > RIDGE <10KM', term: 'RIDGE <10KM' },
+          { path: 'REGION & ARC > RIDGE >10KM', term: 'RIDGE >10KM' },
+        ],
+      },
+    });
+    expect(ambiguous.error).toBeInstanceOf(Error);
+    expect((ambiguous.error as Error).message).not.toContain('&AMP;');
+    expect((ambiguous.error as Error).message).not.toContain('&LT;');
+
+    const unknown = await finish(() => service.resolveTerms('features', ['ridgex'], makeCall()));
+    expect(unknown.error).toMatchObject({
+      data: {
+        reason: 'unknown_term',
+        candidates: expect.arrayContaining([
+          expect.objectContaining({ path: 'REGION & ARC > RIDGE <10KM' }),
+        ]),
+      },
+    });
+    expect(unknown.error).toBeInstanceOf(Error);
+    expect((unknown.error as Error).message).not.toContain('&LT;');
+  });
 });
